@@ -7,10 +7,10 @@
  * @module @alexi/restframework/filters/filter_backend
  */
 
-import { ForeignKey, type Model, type QuerySet } from "@alexi/db";
+import { ForeignKey, type Model, type QuerySet } from "@alexi/core/db";
 import type { ViewSetContext } from "../viewsets/viewset.ts";
 
-export type { Model, QuerySet } from "@alexi/db";
+export type { Model, QuerySet } from "@alexi/core/db";
 export type { ViewSetContext } from "../viewsets/viewset.ts";
 
 // ============================================================================

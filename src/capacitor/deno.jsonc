@@ -7,6 +7,6 @@
     "./config": "./app.ts"
   },
   "imports": {
-    "@alexi/types": "jsr:@alexi/types@0.53.6"
+    "@alexi/core": "jsr:@alexi/core@0.53.6"
   }
 }

@@ -10,23 +10,23 @@
  * @module @alexi/core/application
  */
 
-import { resolve } from "@alexi/urls";
-import type { URLPattern } from "@alexi/urls";
-import { BaseMiddleware } from "@alexi/middleware";
+import { resolve } from "./urls/mod.ts";
+import type { URLPattern } from "./urls/mod.ts";
+import { BaseMiddleware } from "./middleware/mod.ts";
 import type {
   Middleware,
   MiddlewareClass,
   NextFunction,
-} from "@alexi/middleware";
-import { HttpError } from "@alexi/middleware";
+} from "./middleware/mod.ts";
+import { HttpError } from "./middleware/mod.ts";
 
-export { BaseMiddleware } from "@alexi/middleware";
+export { BaseMiddleware } from "./middleware/mod.ts";
 export type {
   Middleware,
   MiddlewareClass,
   NextFunction,
-} from "@alexi/middleware";
-export type { URLPattern, View } from "@alexi/urls";
+} from "./middleware/mod.ts";
+export type { URLPattern, View } from "./urls/mod.ts";
 
 // ============================================================================
 // Helpers

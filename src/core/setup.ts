@@ -28,10 +28,10 @@
  * ```
  */
 
-import type { DatabaseBackend } from "@alexi/db";
-import { isInitialized, registerBackend } from "@alexi/db";
+import type { DatabaseBackend } from "./db/mod.ts";
+import { isInitialized, registerBackend } from "./db/mod.ts";
 
-export type { DatabaseBackend } from "@alexi/db";
+export type { DatabaseBackend } from "./db/mod.ts";
 
 // =============================================================================
 // Types

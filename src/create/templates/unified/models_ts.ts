@@ -19,7 +19,7 @@ export function generateModelsTs(name: string): string {
 
 import {
   AbstractUser,
-} from "@alexi/auth";
+} from "@alexi/core/auth";
 import {
   AutoField,
   BooleanField,
@@ -29,7 +29,7 @@ import {
   Manager,
   Model,
   TextField,
-} from "@alexi/db";
+} from "@alexi/core/db";
 
 /**
  * User model - extends AbstractUser with project-specific fields.

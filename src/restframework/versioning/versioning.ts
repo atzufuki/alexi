@@ -136,7 +136,7 @@ export abstract class BaseVersioning {
  * @example URL setup
  * ```ts
  * // urls.ts
- * import { path, include } from "@alexi/urls";
+ * import { path, include } from "@alexi/core/urls";
  *
  * export const urlpatterns = [
  *   path("api/:version/", include(router.urls)),

@@ -9,13 +9,14 @@ import {
   assertExists,
 } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import { getWorkerApplication } from "../get_application.ts";
-import { appRegistrationHooks } from "@alexi/types";
+import { apps } from "../apps/mod.ts";
+import { globalAppDirectoriesFinder } from "../staticfiles/finders.ts";
 import {
   globalChainLoader,
   globalFilesystemLoader,
   templateRegistry,
-} from "@alexi/views";
-import type { AppConfig } from "@alexi/types";
+} from "../views/mod.ts";
+import type { AppConfig } from "../apps/mod.ts";
 
 // =============================================================================
 // Helpers
@@ -126,37 +127,24 @@ Deno.test(
 );
 
 Deno.test(
-  "getWorkerApplication: invokes appRegistrationHooks for each installed app",
+  "getWorkerApplication: registers installed apps in AppRegistry and globalAppDirectoriesFinder",
   async () => {
-    const registered: Array<{ name: string; path: string | undefined }> = [];
-
-    const hook = (name: string, path: string | undefined) => {
-      registered.push({ name, path });
+    apps.clear();
+    const app: AppConfig = {
+      name: "registry-test-app",
+      appPath: "/registry/path",
     };
-    appRegistrationHooks.push(hook);
 
-    try {
-      const app: AppConfig = {
-        name: "hook-test-app",
-        appPath: "/hook/path",
-      };
+    await getWorkerApplication({ INSTALLED_APPS: [app] });
 
-      await getWorkerApplication({ INSTALLED_APPS: [app] });
-
-      assertEquals(registered.length >= 1, true);
-      assertEquals(
-        registered.some((r) => r.name === "hook-test-app"),
-        true,
-      );
-      assertEquals(
-        registered.find((r) => r.name === "hook-test-app")?.path,
-        "/hook/path",
-      );
-    } finally {
-      // Remove the hook we added
-      const idx = appRegistrationHooks.indexOf(hook);
-      if (idx !== -1) appRegistrationHooks.splice(idx, 1);
-    }
+    assertEquals(apps.isInstalled("registry-test-app"), true);
+    assertEquals(
+      apps.getAppConfig("registry-test-app")?.appPath,
+      "/registry/path",
+    );
+    assertEquals(apps.ready, true);
+    assertExists(globalAppDirectoriesFinder);
+    apps.clear();
   },
 );
 

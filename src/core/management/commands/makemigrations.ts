@@ -17,7 +17,7 @@ import {
   type Change,
   formatChange,
   StateComparator,
-} from "@alexi/db/migrations";
+} from "../../db/migrations/mod.ts";
 
 // =============================================================================
 // MakemigrationsCommand Class
@@ -301,9 +301,9 @@ ${detectedChanges.map((c) => `  // ${formatChange(c)}`).join("\n")}
  * Created: ${new Date().toISOString()}
  */
 
-import { Migration } from "@alexi/db/migrations";
-import type { MigrationSchemaEditor } from "@alexi/db/migrations";
-// import { Model, AutoField, CharField, ... } from "@alexi/db";
+import { Migration } from "@alexi/core/db/migrations";
+import type { MigrationSchemaEditor } from "@alexi/core/db/migrations";
+// import { Model, AutoField, CharField, ... } from "@alexi/core/db";
 
 // ============================================================================
 // Snapshot Models (frozen at this migration's point in time)

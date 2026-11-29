@@ -21,7 +21,7 @@ export function generateAdminTs(name: string): string {
  * @module ${name}/admin
  */
 
-import { AdminSite, ModelAdmin, register } from "@alexi/admin";
+import { AdminSite, ModelAdmin, register } from "@alexi/core/admin";
 import { PostModel } from "@${name}/models.ts";
 
 /**

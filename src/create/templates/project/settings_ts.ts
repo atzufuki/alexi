@@ -54,20 +54,21 @@ function _generateSettingsContent(name: string): string {
  * @module project/settings
  */
 
-import { DenoKVBackend } from "@alexi/db/backends/denokv";
-import { DbConfig } from "@alexi/db";
-import { mediaFilesMiddleware, StaticfilesConfig } from "@alexi/staticfiles";
+import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
+import { DbConfig } from "@alexi/core/db";
+import { mediaFilesMiddleware, StaticfilesConfig } from "@alexi/core/staticfiles";
+import { BundlerConfig } from "@alexi/bundler";
 import {
   AuthenticationMiddleware,
   AuthConfig,
-} from "@alexi/auth";
-import { AdminConfig } from "@alexi/admin";
+} from "@alexi/core/auth";
+import { AdminConfig } from "@alexi/core/admin";
 import {
   corsMiddleware,
   errorHandlerMiddleware,
   loggingMiddleware,
-} from "@alexi/middleware";
-import { FileSystemStorage } from "@alexi/storage/backends/filesystem";
+} from "@alexi/core/middleware";
+import { FileSystemStorage } from "@alexi/core/storage/backends/filesystem";
 import { ${toPascalCase(name)}Config } from "@${name}/mod.ts";
 import { UserModel } from "@${name}/models.ts";
 
@@ -131,6 +132,7 @@ export const DEFAULT_FILE_STORAGE = new FileSystemStorage({
  */
 export const INSTALLED_APPS = [
   StaticfilesConfig,
+  BundlerConfig,
   DbConfig,
   AuthConfig,
   AdminConfig,
@@ -267,19 +269,20 @@ function _generateProductionSettingsContent(name: string): string {
  * @module project/production
  */
 
-import { DenoKVBackend } from "@alexi/db/backends/denokv";
-import { DbConfig } from "@alexi/db";
-import { StaticfilesConfig } from "@alexi/staticfiles";
+import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
+import { DbConfig } from "@alexi/core/db";
+import { StaticfilesConfig } from "@alexi/core/staticfiles";
+import { BundlerConfig } from "@alexi/bundler";
 import {
   AuthenticationMiddleware,
   AuthConfig,
-} from "@alexi/auth";
-import { AdminConfig } from "@alexi/admin";
+} from "@alexi/core/auth";
+import { AdminConfig } from "@alexi/core/admin";
 import {
   corsMiddleware,
   errorHandlerMiddleware,
   loggingMiddleware,
-} from "@alexi/middleware";
+} from "@alexi/core/middleware";
 import { UserModel } from "@${name}/models.ts";
 import { ${toPascalCase(name)}Config } from "@${name}/mod.ts";
 
@@ -333,6 +336,7 @@ export const DATABASES = {
  */
 export const INSTALLED_APPS = [
   StaticfilesConfig,
+  BundlerConfig,
   DbConfig,
   AuthConfig,
   AdminConfig,

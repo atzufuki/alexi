@@ -392,14 +392,14 @@ Deno.test({
       );
     });
 
-    await t.step("models.ts imports from @alexi/db", async () => {
+    await t.step("models.ts imports from @alexi/core/db", async () => {
       const content = await Deno.readTextFile(
         `${project.path}/src/${project.name}/models.ts`,
       );
       assertEquals(
-        content.includes("@alexi/db"),
+        content.includes("@alexi/core/db"),
         true,
-        "models.ts should import from @alexi/db",
+        "models.ts should import from @alexi/core/db",
       );
     });
 

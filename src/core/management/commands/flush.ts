@@ -14,7 +14,7 @@ import type {
   IArgumentParser,
 } from "../types.ts";
 import { configure } from "../config.ts";
-import { getBackend, getBackendByName } from "@alexi/db";
+import { getBackend, getBackendByName } from "../../db/mod.ts";
 
 // =============================================================================
 // FlushCommand Class

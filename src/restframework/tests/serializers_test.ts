@@ -16,7 +16,7 @@ import {
   Manager,
   Model,
   UUIDField as ModelUUIDField,
-} from "@alexi/db";
+} from "@alexi/core/db";
 
 import {
   BooleanField,

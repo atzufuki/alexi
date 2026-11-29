@@ -19,15 +19,14 @@ import {
   MigrationLoader,
   MigrationSchemaEditor,
   type SQLStatement,
-} from "@alexi/db/migrations";
-import { PostgresMigrationSchemaEditor } from "@alexi/db/migrations/schema";
+} from "../../db/migrations/mod.ts";
 import {
   DatabaseBackend,
   Field,
   getBackend,
   getBackendByName,
   Model,
-} from "@alexi/db";
+} from "../../db/mod.ts";
 
 // =============================================================================
 // SqlmigrateCommand Class
@@ -270,21 +269,23 @@ export class SqlmigrateCommand extends BaseCommand {
     backend: DatabaseBackend,
     _migrationName: string,
   ): IBackendSchemaEditor | null {
-    // Check if backend is PostgreSQL
-    const backendType = backend.constructor.name;
+    // Delegate to the backend's own migration schema editor in dry-run mode
+    // when available (e.g. PostgresBackend, SQLiteBackend).
+    const backendWithEditor = backend as DatabaseBackend & {
+      getMigrationSchemaEditor?: (
+        options?: { dryRun?: boolean },
+      ) => IBackendSchemaEditor;
+    };
 
-    if (backendType === "PostgresBackend" || backendType.includes("Postgres")) {
-      // Get the pool from the backend
-      // deno-lint-ignore no-explicit-any
-      const pool = (backend as any)._pool ?? (backend as any).pool;
-
-      if (pool) {
-        return new PostgresMigrationSchemaEditor(pool, { dryRun: true });
+    if (typeof backendWithEditor.getMigrationSchemaEditor === "function") {
+      try {
+        return backendWithEditor.getMigrationSchemaEditor({ dryRun: true });
+      } catch {
+        // Fall back to generic dry-run schema editor if backend is not connected
       }
     }
 
-    // For other backends, try to use a generic approach
-    // Create a mock schema editor that collects SQL statements
+    // For other backends, use a generic dry-run schema editor that collects SQL
     return new DryRunSchemaEditor();
   }
 

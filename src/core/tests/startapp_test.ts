@@ -279,14 +279,14 @@ Deno.test({
 });
 
 Deno.test({
-  name: "startapp: models.ts imports from @alexi/db",
+  name: "startapp: models.ts imports from @alexi/core/db",
   async fn() {
     await withTempDir(async (dir) => {
       await runStartapp(dir, ["my-app"]);
 
       const modelsTs = await readFile(join(dir, "src/my-app/models.ts"));
 
-      assertMatch(modelsTs, /@alexi\/db/);
+      assertMatch(modelsTs, /@alexi\/core\/db/);
       assertMatch(modelsTs, /class ExampleModel extends Model/);
     });
   },

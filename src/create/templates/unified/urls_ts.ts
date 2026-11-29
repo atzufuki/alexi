@@ -14,7 +14,7 @@ export function generateUrlsTs(name: string): string {
  * @module ${name}/urls
  */
 
-import { path, include } from "@alexi/urls";
+import { path, include } from "@alexi/core/urls";
 import { DefaultRouter } from "@alexi/restframework";
 import { PostViewSet } from "@${name}/viewsets.ts";
 import {

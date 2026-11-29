@@ -6,9 +6,9 @@
  * @module @alexi/restframework/pagination/pagination
  */
 
-import type { Model, QuerySet } from "@alexi/db";
+import type { Model, QuerySet } from "@alexi/core/db";
 
-export type { Model, QuerySet } from "@alexi/db";
+export type { Model, QuerySet } from "@alexi/core/db";
 
 // ============================================================================
 // Types

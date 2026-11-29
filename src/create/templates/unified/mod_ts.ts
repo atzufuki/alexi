@@ -16,7 +16,7 @@ export function generateModTs(name: string): string {
  * @module ${name}
  */
 
-import type { AppConfig } from "@alexi/types";
+import type { AppConfig } from "@alexi/core/apps";
 
 /**
  * App configuration for the ${appName} app.

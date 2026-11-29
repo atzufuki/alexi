@@ -142,47 +142,70 @@ async function patchProjectForLocalAlexi(projectPath: string): Promise<void> {
 
   // Replace JSR imports with local file:// URLs
   const localImports: Record<string, string> = {
-    // Alexi framework modules
+    // Alexi v2 consolidated @alexi/core subpaths
     "@alexi/core": `${alexiRoot}src/core/mod.ts`,
+    "@alexi/core/conf": `${alexiRoot}src/core/conf.ts`,
+    "@alexi/core/apps": `${alexiRoot}src/core/apps/mod.ts`,
+    "@alexi/core/exceptions": `${alexiRoot}src/core/exceptions/mod.ts`,
+    "@alexi/core/signals": `${alexiRoot}src/core/signals/mod.ts`,
+    "@alexi/core/http": `${alexiRoot}src/core/http/mod.ts`,
+    "@alexi/core/urls": `${alexiRoot}src/core/urls/mod.ts`,
+    "@alexi/core/middleware": `${alexiRoot}src/core/middleware/mod.ts`,
     "@alexi/core/management": `${alexiRoot}src/core/management/mod.ts`,
-    "@alexi/db": `${alexiRoot}src/db/mod.ts`,
-    "@alexi/db/backends/denokv": `${alexiRoot}src/db/backends/denokv/mod.ts`,
-    "@alexi/db/backends/indexeddb":
-      `${alexiRoot}src/db/backends/indexeddb/mod.ts`,
-    "@alexi/db/backends/rest": `${alexiRoot}src/db/backends/rest/mod.ts`,
-    "@alexi/db/migrations": `${alexiRoot}src/db/migrations/mod.ts`,
-    "@alexi/db/migrations/schema":
-      `${alexiRoot}src/db/migrations/schema/mod.ts`,
-    "@alexi/urls": `${alexiRoot}src/urls/mod.ts`,
-    "@alexi/middleware": `${alexiRoot}src/middleware/mod.ts`,
-    "@alexi/views": `${alexiRoot}src/views/mod.ts`,
-    "@alexi/webui": `${alexiRoot}src/webui/mod.ts`,
-    "@alexi/webui/launcher": `${alexiRoot}src/webui/launcher.ts`,
-    "@alexi/webui/bindings": `${alexiRoot}src/webui/bindings.ts`,
-    "@alexi/staticfiles": `${alexiRoot}src/staticfiles/mod.ts`,
-    "@alexi/staticfiles/commands":
-      `${alexiRoot}src/staticfiles/commands/mod.ts`,
+    "@alexi/core/db": `${alexiRoot}src/core/db/mod.ts`,
+    "@alexi/core/db/models": `${alexiRoot}src/core/db/models/mod.ts`,
+    "@alexi/core/db/fields": `${alexiRoot}src/core/db/fields/mod.ts`,
+    "@alexi/core/db/query": `${alexiRoot}src/core/db/query/mod.ts`,
+    "@alexi/core/db/setup": `${alexiRoot}src/core/db/setup.ts`,
+    "@alexi/core/db/backends/denokv":
+      `${alexiRoot}src/core/db/backends/denokv/mod.ts`,
+    "@alexi/core/db/backends/indexeddb":
+      `${alexiRoot}src/core/db/backends/indexeddb/mod.ts`,
+    "@alexi/core/db/backends/rest":
+      `${alexiRoot}src/core/db/backends/rest/mod.ts`,
+    "@alexi/core/db/migrations": `${alexiRoot}src/core/db/migrations/mod.ts`,
+    "@alexi/core/db/migrations/schema":
+      `${alexiRoot}src/core/db/migrations/schema/mod.ts`,
+    "@alexi/core/views": `${alexiRoot}src/core/views/mod.ts`,
+    "@alexi/core/staticfiles": `${alexiRoot}src/core/staticfiles/mod.ts`,
+    "@alexi/core/staticfiles/commands":
+      `${alexiRoot}src/core/staticfiles/commands/mod.ts`,
+    "@alexi/core/auth": `${alexiRoot}src/core/auth/mod.ts`,
+    "@alexi/core/auth/jwt": `${alexiRoot}src/core/auth/jwt.ts`,
+    "@alexi/core/admin": `${alexiRoot}src/core/admin/mod.ts`,
+    "@alexi/core/admin/urls": `${alexiRoot}src/core/admin/urls.ts`,
+    "@alexi/core/storage": `${alexiRoot}src/core/storage/mod.ts`,
+    "@alexi/core/storage/backends/firebase":
+      `${alexiRoot}src/core/storage/backends/firebase.ts`,
+    "@alexi/core/storage/backends/filesystem":
+      `${alexiRoot}src/core/storage/backends/filesystem.ts`,
+    "@alexi/core/storage/backends/memory":
+      `${alexiRoot}src/core/storage/backends/memory.ts`,
+    "@alexi/core/storage/backends/s3":
+      `${alexiRoot}src/core/storage/backends/s3.ts`,
+    "@alexi/core/mail": `${alexiRoot}src/core/mail/mod.ts`,
+    "@alexi/core/mail/backends/smtp":
+      `${alexiRoot}src/core/mail/backends/smtp.ts`,
+    "@alexi/core/mail/backends/console":
+      `${alexiRoot}src/core/mail/backends/console.ts`,
+    "@alexi/core/mail/backends/file":
+      `${alexiRoot}src/core/mail/backends/file.ts`,
+    "@alexi/core/mail/backends/memory":
+      `${alexiRoot}src/core/mail/backends/memory.ts`,
+    "@alexi/core/mail/backends/dummy":
+      `${alexiRoot}src/core/mail/backends/dummy.ts`,
+    // Separate ecosystem & host packages
     "@alexi/restframework": `${alexiRoot}src/restframework/mod.ts`,
     "@alexi/restframework/authentication":
       `${alexiRoot}src/restframework/authentication/mod.ts`,
-    "@alexi/auth": `${alexiRoot}src/auth/mod.ts`,
-    "@alexi/auth/jwt": `${alexiRoot}src/auth/jwt.ts`,
-    "@alexi/admin": `${alexiRoot}src/admin/mod.ts`,
-    "@alexi/storage": `${alexiRoot}src/storage/mod.ts`,
-    "@alexi/storage/backends/firebase":
-      `${alexiRoot}src/storage/backends/firebase.ts`,
-    "@alexi/storage/backends/filesystem":
-      `${alexiRoot}src/storage/backends/filesystem.ts`,
-    "@alexi/storage/backends/memory":
-      `${alexiRoot}src/storage/backends/memory.ts`,
-    "@alexi/mail": `${alexiRoot}src/mail/mod.ts`,
-    "@alexi/mail/backends/smtp": `${alexiRoot}src/mail/backends/smtp.ts`,
-    "@alexi/mail/backends/console": `${alexiRoot}src/mail/backends/console.ts`,
-    "@alexi/mail/backends/file": `${alexiRoot}src/mail/backends/file.ts`,
-    "@alexi/mail/backends/memory": `${alexiRoot}src/mail/backends/memory.ts`,
-    "@alexi/mail/backends/dummy": `${alexiRoot}src/mail/backends/dummy.ts`,
+    "@alexi/bundler": `${alexiRoot}src/bundler/mod.ts`,
+    "@alexi/bundler/commands": `${alexiRoot}src/bundler/commands/mod.ts`,
+    "@alexi/db-postgres": `${alexiRoot}src/db-postgres/mod.ts`,
+    "@alexi/db-sqlite": `${alexiRoot}src/db-sqlite/mod.ts`,
+    "@alexi/webui": `${alexiRoot}src/webui/mod.ts`,
+    "@alexi/webui/launcher": `${alexiRoot}src/webui/launcher.ts`,
+    "@alexi/webui/bindings": `${alexiRoot}src/webui/bindings.ts`,
     "@alexi/capacitor": `${alexiRoot}src/capacitor/mod.ts`,
-    "@alexi/types": `${alexiRoot}src/types/mod.ts`,
   };
 
   // Transitive dependencies required by local Alexi modules

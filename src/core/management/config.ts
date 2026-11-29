@@ -11,7 +11,7 @@ import { setup } from "../setup.ts";
 import type { DatabasesConfig } from "../setup.ts";
 import { configureSettings, resetSettings } from "../conf.ts";
 import { toImportUrl } from "./settings_utils.ts";
-import type { AppConfig, InstalledApp } from "@alexi/types";
+import type { AppConfig, InstalledApp } from "../apps/mod.ts";
 
 // =============================================================================
 // Types
