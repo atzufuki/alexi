@@ -12,138 +12,27 @@
  * @module
  */
 
-// Type declarations for IndexedDB APIs (browser environment)
-declare const indexedDB: IDBFactory;
-declare interface IDBFactory {
-  open(name: string, version?: number): IDBOpenDBRequest;
-  deleteDatabase(name: string): IDBOpenDBRequest;
-}
-declare interface IDBDatabase {
-  readonly name: string;
-  readonly version: number;
-  readonly objectStoreNames: DOMStringList;
-  close(): void;
-  createObjectStore(
-    name: string,
-    options?: IDBObjectStoreParameters,
-  ): IDBObjectStore;
-  deleteObjectStore(name: string): void;
-  transaction(
-    storeNames: string | string[],
-    mode?: IDBTransactionMode,
-  ): IDBTransaction;
-}
-declare interface IDBObjectStoreParameters {
-  keyPath?: string | string[] | null;
-  autoIncrement?: boolean;
-}
-declare interface IDBTransaction {
-  readonly objectStoreNames: DOMStringList;
-  readonly mode: IDBTransactionMode;
-  readonly db: IDBDatabase;
-  readonly error: DOMException | null;
-  objectStore(name: string): IDBObjectStore;
-  abort(): void;
-  commit(): void;
-  oncomplete: ((this: IDBTransaction, ev: Event) => unknown) | null;
-  onerror: ((this: IDBTransaction, ev: Event) => unknown) | null;
-  onabort: ((this: IDBTransaction, ev: Event) => unknown) | null;
-}
-declare type IDBTransactionMode = "readonly" | "readwrite" | "versionchange";
-declare interface IDBObjectStore {
-  readonly name: string;
-  readonly keyPath: string | string[] | null;
-  readonly indexNames: DOMStringList;
-  readonly transaction: IDBTransaction;
-  readonly autoIncrement: boolean;
-  add(value: unknown, key?: IDBValidKey): IDBRequest<IDBValidKey>;
-  clear(): IDBRequest<undefined>;
-  count(query?: IDBValidKey | IDBKeyRange): IDBRequest<number>;
-  delete(query: IDBValidKey | IDBKeyRange): IDBRequest<undefined>;
-  get(query: IDBValidKey | IDBKeyRange): IDBRequest<unknown>;
-  getAll(
-    query?: IDBValidKey | IDBKeyRange | null,
-    count?: number,
-  ): IDBRequest<unknown[]>;
-  put(value: unknown, key?: IDBValidKey): IDBRequest<IDBValidKey>;
-  openCursor(
-    query?: IDBValidKey | IDBKeyRange | null,
-    direction?: IDBCursorDirection,
-  ): IDBRequest<IDBCursorWithValue | null>;
-}
-declare type IDBCursorDirection = "next" | "nextunique" | "prev" | "prevunique";
-declare interface IDBCursor {
-  readonly direction: IDBCursorDirection;
-  readonly key: IDBValidKey;
-  readonly primaryKey: IDBValidKey;
-  readonly request: IDBRequest;
-  readonly source: IDBObjectStore | IDBIndex;
-  advance(count: number): void;
-  continue(key?: IDBValidKey): void;
-  continuePrimaryKey(key: IDBValidKey, primaryKey: IDBValidKey): void;
-  delete(): IDBRequest<undefined>;
-  update(value: unknown): IDBRequest<IDBValidKey>;
-}
-declare interface IDBCursorWithValue extends IDBCursor {
-  readonly value: unknown;
-}
-declare interface IDBIndex {
-  readonly name: string;
-  readonly objectStore: IDBObjectStore;
-  readonly keyPath: string | string[];
-  readonly multiEntry: boolean;
-  readonly unique: boolean;
-}
-declare interface IDBRequest<T = unknown> {
-  readonly error: DOMException | null;
-  readonly result: T;
-  readonly source: IDBObjectStore | IDBIndex | IDBCursor | null;
-  readonly readyState: IDBRequestReadyState;
-  readonly transaction: IDBTransaction | null;
-  onsuccess: ((this: IDBRequest<T>, ev: Event) => unknown) | null;
-  onerror: ((this: IDBRequest<T>, ev: Event) => unknown) | null;
-}
-declare interface Event {
-  readonly target: EventTarget | null;
-  readonly type: string;
-  preventDefault(): void;
-  stopPropagation(): void;
-}
-declare interface EventTarget {
-  addEventListener(type: string, listener: EventListener): void;
-  removeEventListener(type: string, listener: EventListener): void;
-  dispatchEvent(event: Event): boolean;
-}
-declare type EventListener = (event: Event) => void;
-declare type IDBRequestReadyState = "pending" | "done";
-declare interface IDBOpenDBRequest extends IDBRequest<IDBDatabase> {
-  onblocked: ((this: IDBOpenDBRequest, ev: Event) => unknown) | null;
-  onupgradeneeded:
-    | ((this: IDBOpenDBRequest, ev: IDBVersionChangeEvent) => unknown)
-    | null;
-}
-declare interface IDBVersionChangeEvent extends Event {
-  readonly oldVersion: number;
-  readonly newVersion: number | null;
-}
-declare type IDBValidKey =
-  | number
-  | string
-  | Date
-  | BufferSource
-  | IDBValidKey[];
-declare interface IDBKeyRange {
-  readonly lower: unknown;
-  readonly upper: unknown;
-  readonly lowerOpen: boolean;
-  readonly upperOpen: boolean;
-  includes(key: unknown): boolean;
-}
-declare interface DOMStringList {
-  readonly length: number;
-  contains(string: string): boolean;
-  item(index: number): string | null;
-  [index: number]: string;
+import type {
+  IDBDatabaseLike as IDBDatabase,
+  IDBFactoryLike as IDBFactory,
+  IDBOpenDBRequestLike as IDBOpenDBRequest,
+  IDBRequestLike as IDBRequest,
+  IDBTransactionLike as IDBTransaction,
+  IDBValidKeyLike as IDBValidKey,
+  IDBVersionChangeEventLike as IDBVersionChangeEvent,
+} from "./idb_types.ts";
+
+// Access global indexedDB factory (browser window, Web Worker, Service Worker, or fake-indexeddb)
+function getIndexedDB(): IDBFactory {
+  const factory = (globalThis as unknown as { indexedDB?: IDBFactory })
+    .indexedDB;
+  if (!factory) {
+    throw new Error(
+      "IndexedDB is not available in this environment. " +
+        "IndexedDBBackend requires a browser, Service Worker, or a polyfill such as fake-indexeddb.",
+    );
+  }
+  return factory;
 }
 
 import type { Model } from "../../models/model.ts";
@@ -157,10 +46,11 @@ import type {
 import {
   DatabaseBackend,
   type DatabaseConfig,
-  type SchemaEditor,
   type Transaction,
 } from "../backend.ts";
 import { evaluateExpression, isFExpression } from "../../query/f.ts";
+import type { IBackendSchemaEditor } from "../../migrations/schema_editor.ts";
+import { IndexedDBSchemaEditor } from "../../migrations/schema/indexeddb.ts";
 
 // ============================================================================
 // IndexedDB Configuration
@@ -274,125 +164,6 @@ class IndexedDBTransaction implements Transaction {
 }
 
 // ============================================================================
-// IndexedDB Schema Editor
-// ============================================================================
-
-/**
- * Schema editor for IndexedDB
- *
- * Note: IndexedDB schema changes (creating/deleting object stores) can only
- * happen during a version upgrade. This editor tracks pending changes and
- * applies them when the database is reopened with a higher version.
- */
-class IndexedDBSchemaEditor implements SchemaEditor {
-  private _db: IDBDatabase;
-  private _pendingChanges: Array<{
-    type: "createStore" | "deleteStore" | "createIndex" | "deleteIndex";
-    storeName: string;
-    indexName?: string;
-    fields?: string[];
-    unique?: boolean;
-  }> = [];
-
-  constructor(db: IDBDatabase) {
-    this._db = db;
-  }
-
-  /**
-   * Get pending schema changes
-   */
-  getPendingChanges(): typeof this._pendingChanges {
-    return [...this._pendingChanges];
-  }
-
-  // deno-lint-ignore require-await
-  async createTable(model: typeof Model): Promise<void> {
-    const tableName = model.getTableName();
-
-    // Check if store already exists
-    if (this._db.objectStoreNames.contains(tableName)) {
-      return;
-    }
-
-    // Queue the change - will be applied on next version upgrade
-    this._pendingChanges.push({
-      type: "createStore",
-      storeName: tableName,
-    });
-  }
-
-  // deno-lint-ignore require-await
-  async dropTable(modelOrTableName: typeof Model | string): Promise<void> {
-    const tableName = typeof modelOrTableName === "string"
-      ? modelOrTableName
-      : modelOrTableName.getTableName();
-
-    if (!this._db.objectStoreNames.contains(tableName)) {
-      return;
-    }
-
-    this._pendingChanges.push({
-      type: "deleteStore",
-      storeName: tableName,
-    });
-  }
-
-  async addField(_model: typeof Model, _fieldName: string): Promise<void> {
-    // No-op for IndexedDB (schema-less within object stores)
-  }
-
-  async removeField(_model: typeof Model, _fieldName: string): Promise<void> {
-    // No-op for IndexedDB (schema-less within object stores)
-  }
-
-  // deno-lint-ignore require-await
-  async createIndex(
-    modelOrTable: typeof Model | string,
-    fields: string[],
-    options?: { name?: string; unique?: boolean; where?: string },
-  ): Promise<void> {
-    const tableName = typeof modelOrTable === "string"
-      ? modelOrTable
-      : modelOrTable.getTableName();
-    const indexName = options?.name ?? `${tableName}_${fields.join("_")}_idx`;
-
-    this._pendingChanges.push({
-      type: "createIndex",
-      storeName: tableName,
-      indexName,
-      fields,
-      unique: options?.unique ?? false,
-    });
-  }
-
-  // deno-lint-ignore require-await
-  async dropIndex(
-    modelOrIndexName: typeof Model | string,
-    indexName?: string,
-  ): Promise<void> {
-    const tableName = typeof modelOrIndexName === "string"
-      ? ""
-      : modelOrIndexName.getTableName();
-    const resolvedIndexName = typeof modelOrIndexName === "string"
-      ? modelOrIndexName
-      : (indexName ?? "");
-
-    this._pendingChanges.push({
-      type: "deleteIndex",
-      storeName: tableName,
-      indexName: resolvedIndexName,
-    });
-  }
-
-  /**
-   * Check if there are pending changes that require a version upgrade
-   */
-  hasPendingChanges(): boolean {
-    return this._pendingChanges.length > 0;
-  }
-}
-
-// ============================================================================
 // IndexedDB Backend
 // ============================================================================
 
@@ -455,11 +226,12 @@ export class IndexedDBBackend extends DatabaseBackend {
     }
 
     // First, open without version to get current version
+    const idb = getIndexedDB();
     const currentVersion = await this._getCurrentVersion();
     this._version = currentVersion || 1;
 
     return new Promise((resolve, reject) => {
-      const request = indexedDB.open(this._config.name, this._version);
+      const request = idb.open(this._config.name, this._version);
 
       request.onerror = () => {
         reject(request.error);
@@ -468,11 +240,7 @@ export class IndexedDBBackend extends DatabaseBackend {
       request.onsuccess = () => {
         this._db = request.result;
         this._connected = true;
-
-        // Track existing store names
-        for (let i = 0; i < this._db.objectStoreNames.length; i++) {
-          this._storeNames.add(this._db.objectStoreNames[i]);
-        }
+        this._syncStoreNames();
 
         // Update version to actual version
         this._version = this._db.version;
@@ -492,13 +260,25 @@ export class IndexedDBBackend extends DatabaseBackend {
   }
 
   /**
+   * Sync the cached set of object store names from the live `IDBDatabase`.
+   */
+  private _syncStoreNames(): void {
+    this._storeNames.clear();
+    if (!this._db) return;
+    for (let i = 0; i < this._db.objectStoreNames.length; i++) {
+      this._storeNames.add(this._db.objectStoreNames[i]);
+    }
+  }
+
+  /**
    * Get the current database version without triggering an upgrade
    */
   // deno-lint-ignore require-await
   private async _getCurrentVersion(): Promise<number> {
+    const idb = getIndexedDB();
     return new Promise((resolve) => {
       // Open without version to get current version
-      const request = indexedDB.open(this._config.name);
+      const request = idb.open(this._config.name);
 
       request.onsuccess = () => {
         const db = request.result;
@@ -525,6 +305,121 @@ export class IndexedDBBackend extends DatabaseBackend {
   }
 
   /**
+   * Execute a structural IndexedDB schema change inside a serialized
+   * `versionchange` upgrade transaction.
+   *
+   * Closes the current connection, opens the database at `version + 1`,
+   * invokes `upgradeFn(db, transaction)` inside `onupgradeneeded`, and updates
+   * the active `IDBDatabase` handle and cached store list upon completion.
+   *
+   * If `upgradeFn` throws or the upgrade transaction aborts, the backend
+   * automatically reopens the database at its previous version so subsequent
+   * operations continue to work.
+   */
+  runSchemaUpgrade(
+    upgradeFn: (db: IDBDatabase, transaction: IDBTransaction) => void,
+  ): Promise<void> {
+    this.ensureConnected();
+
+    const queued = this._ensureStoreQueue.then(() =>
+      this._doRunSchemaUpgrade(upgradeFn)
+    );
+    this._ensureStoreQueue = queued.catch(() => {});
+    return queued;
+  }
+
+  private async _doRunSchemaUpgrade(
+    upgradeFn: (db: IDBDatabase, transaction: IDBTransaction) => void,
+  ): Promise<void> {
+    this.ensureConnected();
+
+    const idb = getIndexedDB();
+    const previousVersion = this._version;
+    const newVersion = this._version + 1;
+    this._db?.close();
+    this._db = null;
+
+    let upgradeError: unknown = null;
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const request = idb.open(this._config.name, newVersion);
+        let settled = false;
+
+        const fail = (err: unknown) => {
+          if (settled) return;
+          settled = true;
+          reject(err);
+        };
+
+        request.onerror = () => {
+          fail(upgradeError ?? request.error);
+        };
+
+        // If another connection holds the database open the upgrade is blocked
+        // indefinitely. Log a warning — the upgrade will eventually proceed once
+        // the blocking connection closes.
+        request.onblocked = () => {
+          console.warn(
+            `[IndexedDB] upgrade to version ${newVersion} is blocked by another open connection — waiting for it to close`,
+          );
+        };
+
+        request.onsuccess = () => {
+          if (settled) {
+            request.result.close();
+            return;
+          }
+          this._db = request.result;
+          this._version = this._db.version;
+          this._syncStoreNames();
+          settled = true;
+          resolve();
+        };
+
+        request.onupgradeneeded = (event: IDBVersionChangeEvent) => {
+          const req = event.target as unknown as IDBOpenDBRequest;
+          const db = req.result;
+          const tx = req.transaction!;
+
+          // Always ensure _meta store exists
+          if (!db.objectStoreNames.contains("_meta")) {
+            db.createObjectStore("_meta", { keyPath: "key" });
+          }
+
+          try {
+            upgradeFn(db, tx);
+          } catch (err) {
+            upgradeError = err;
+            try {
+              tx.abort();
+            } catch {
+              // Transaction may already be aborting
+            }
+          }
+        };
+      });
+    } catch (err) {
+      // Reopen the database at its previous version so the backend remains
+      // connected and usable after a failed/aborted upgrade.
+      await new Promise<void>((resolve) => {
+        const reopen = idb.open(this._config.name, previousVersion);
+        reopen.onsuccess = () => {
+          this._db = reopen.result;
+          this._version = this._db.version;
+          this._syncStoreNames();
+          resolve();
+        };
+        reopen.onerror = () => {
+          this._connected = false;
+          resolve();
+        };
+      });
+      throw err;
+    }
+  }
+
+  /**
    * Ensure an object store exists, creating it if necessary via version upgrade.
    * Calls are serialized via a promise queue to prevent concurrent upgrades from
    * racing to close and reopen the IDB connection.
@@ -532,7 +427,11 @@ export class IndexedDBBackend extends DatabaseBackend {
    * Any caller that needs to use `this._db` after this call must also await
    * `this._ensureStoreQueue` to ensure no concurrent upgrade is in progress.
    */
-  async ensureStore(storeName: string, keyPath = "id"): Promise<void> {
+  async ensureStore(
+    storeName: string,
+    keyPath = "id",
+    autoIncrement = true,
+  ): Promise<void> {
     if (this._storeNames.has(storeName)) {
       // Even if this store already exists, wait for any in-flight upgrade to
       // finish before the caller proceeds to use this._db.
@@ -544,7 +443,7 @@ export class IndexedDBBackend extends DatabaseBackend {
     // The double-check inside _doEnsureStore handles the case where a previous
     // queued call already created this store.
     const queued = this._ensureStoreQueue.then(() =>
-      this._doEnsureStore(storeName, keyPath)
+      this._doEnsureStore(storeName, keyPath, autoIncrement)
     );
     // Keep a reference to the current tail so new callers chain off this.
     this._ensureStoreQueue = queued.catch(() => {});
@@ -555,61 +454,23 @@ export class IndexedDBBackend extends DatabaseBackend {
    * Internal implementation of ensureStore – must only be called from the
    * serialised queue inside ensureStore().
    */
-  // deno-lint-ignore require-await
   private async _doEnsureStore(
     storeName: string,
     keyPath = "id",
+    autoIncrement = true,
   ): Promise<void> {
     // Double-check: a previous queued call may have already created the store.
     if (this._storeNames.has(storeName)) {
       return;
     }
 
-    // Need to upgrade the database version to create new store
-    const newVersion = this._version + 1;
-    this._db?.close();
-
-    return new Promise((resolve, reject) => {
-      const request = indexedDB.open(this._config.name, newVersion);
-
-      request.onerror = () => {
-        reject(request.error);
-      };
-
-      // If another connection holds the database open the upgrade is blocked
-      // indefinitely. Log a warning — the upgrade will eventually proceed once
-      // the blocking connection closes. Rejecting here would be too aggressive
-      // because the connection we just called close() on may still be in the
-      // "closing" state while its transactions commit.
-      request.onblocked = () => {
-        console.warn(
-          `[IndexedDB] upgrade to version ${newVersion} is blocked by another open connection — waiting for it to close`,
-        );
-      };
-
-      request.onsuccess = () => {
-        this._db = request.result;
-        this._version = newVersion;
-        this._storeNames.add(storeName);
-        resolve();
-      };
-
-      request.onupgradeneeded = (event: IDBVersionChangeEvent) => {
-        const db = (event.target as unknown as IDBOpenDBRequest).result;
-
-        // Create the new object store with the model's primary key path
-        if (!db.objectStoreNames.contains(storeName)) {
-          db.createObjectStore(storeName, {
-            keyPath,
-            autoIncrement: true,
-          });
-        }
-
-        // Also ensure _meta store exists
-        if (!db.objectStoreNames.contains("_meta")) {
-          db.createObjectStore("_meta", { keyPath: "key" });
-        }
-      };
+    await this._doRunSchemaUpgrade((db) => {
+      if (!db.objectStoreNames.contains(storeName)) {
+        db.createObjectStore(storeName, {
+          keyPath,
+          autoIncrement,
+        });
+      }
     });
   }
 
@@ -1345,14 +1206,29 @@ export class IndexedDBBackend extends DatabaseBackend {
   // Schema Operations
   // ============================================================================
 
-  getSchemaEditor(): SchemaEditor {
+  /**
+   * Get a hybrid schema editor for this IndexedDB backend.
+   *
+   * Returns an {@link IndexedDBSchemaEditor} implementing both
+   * {@link SchemaEditor} and {@link IBackendSchemaEditor}.
+   */
+  getSchemaEditor(options?: { dryRun?: boolean }): IndexedDBSchemaEditor {
     this.ensureConnected();
-    return new IndexedDBSchemaEditor(this._db!);
+    return new IndexedDBSchemaEditor(this, options);
   }
 
-  // deno-lint-ignore require-await
+  /**
+   * Get a migration-aware schema editor for use with {@link MigrationExecutor}.
+   */
+  getMigrationSchemaEditor(
+    options?: { dryRun?: boolean },
+  ): IBackendSchemaEditor {
+    return this.getSchemaEditor(options);
+  }
+
   async tableExists(tableName: string): Promise<boolean> {
     this.ensureConnected();
+    await this._ensureStoreQueue;
     return this._db!.objectStoreNames.contains(tableName);
   }
 
@@ -1367,11 +1243,16 @@ export class IndexedDBBackend extends DatabaseBackend {
    */
   async flush(): Promise<number> {
     this.ensureConnected();
+    await this._ensureStoreQueue;
     const db = this._db!;
     const storeNames = Array.from(
       { length: db.objectStoreNames.length },
       (_, i) => db.objectStoreNames[i],
     );
+
+    if (storeNames.length === 0) {
+      return 0;
+    }
 
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(storeNames, "readwrite");
@@ -1467,8 +1348,9 @@ export class IndexedDBBackend extends DatabaseBackend {
   async deleteDatabase(): Promise<void> {
     await this.disconnect();
 
+    const idb = getIndexedDB();
     return new Promise((resolve, reject) => {
-      const request = indexedDB.deleteDatabase(this._config.name);
+      const request = idb.deleteDatabase(this._config.name);
 
       request.onsuccess = () => {
         resolve();

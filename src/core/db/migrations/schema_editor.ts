@@ -62,7 +62,8 @@ export type ForwardsOp =
     resolvedIndexName?: string;
   }
   | { type: "dropIndex"; model: typeof Model; indexName: string }
-  | { type: "executeSQL"; sql: string; params?: unknown[] };
+  | { type: "executeSQL"; sql: string; params?: unknown[] }
+  | { type: "runDataMigration"; tableName: string };
 
 // ============================================================================
 // Types
@@ -170,6 +171,19 @@ export interface IBackendSchemaEditor {
     targetColumn: string,
     transform?: string,
   ): Promise<void>;
+  /**
+   * Optional transactional per-record data migration (implemented by NoSQL /
+   * IndexedDB schema editors).
+   *
+   * Return a modified object to update a record, `null` to delete it, or
+   * `undefined` to leave it unchanged.
+   */
+  runDataMigration?(
+    modelOrTable: typeof Model | string,
+    transform: (
+      record: Record<string, unknown>,
+    ) => Record<string, unknown> | null | undefined,
+  ): Promise<number>;
 
   // Constraint operations
   addForeignKey(
@@ -685,6 +699,44 @@ export class MigrationSchemaEditor {
     this._operationLog.push({ type: "executeSQL", sql, params });
   }
 
+  /**
+   * Execute an atomic per-record data migration on backends whose schema editor
+   * supports transactional record transforms (e.g. {@link IndexedDBSchemaEditor}).
+   *
+   * Return a modified record object to update it, `null` to delete it, or
+   * `undefined` to leave it unchanged.
+   *
+   * @param modelOrTable - Model class or table / object store name
+   * @param transform - Per-record transform function
+   * @returns Number of records modified or deleted
+   */
+  async runDataMigration(
+    modelOrTable: typeof Model | string,
+    transform: (
+      record: Record<string, unknown>,
+    ) => Record<string, unknown> | null | undefined,
+  ): Promise<number> {
+    const tableName = typeof modelOrTable === "string"
+      ? modelOrTable
+      : this._getTableName(modelOrTable);
+    this._log(`Running data migration on ${tableName}...`);
+
+    let count = 0;
+    if (!this._recordOnly) {
+      if (typeof this._backendEditor.runDataMigration !== "function") {
+        throw new Error(
+          `Backend '${this._backend.config.engine}' does not support schema.runDataMigration(). ` +
+            `Use a DataMigration with ORM queries or executeSQL() instead.`,
+        );
+      }
+      count = await this._backendEditor.runDataMigration(tableName, transform);
+    }
+
+    this._operationLog.push({ type: "runDataMigration", tableName });
+    this._logVerbose(`  Migrated ${count} record(s) in ${tableName}`);
+    return count;
+  }
+
   // ==========================================================================
   // Backend Selection
   // ==========================================================================
@@ -767,6 +819,14 @@ export class MigrationSchemaEditor {
     if (hasSql) {
       throw new Error(
         "Cannot auto-reverse: migration contains executeSQL() calls. " +
+          "Override backwards() manually or use DataMigration.",
+      );
+    }
+
+    const hasDataMig = log.some((op) => op.type === "runDataMigration");
+    if (hasDataMig) {
+      throw new Error(
+        "Cannot auto-reverse: migration contains runDataMigration() calls. " +
           "Override backwards() manually or use DataMigration.",
       );
     }
@@ -859,7 +919,8 @@ export class MigrationSchemaEditor {
           break;
 
         case "executeSQL":
-          // Should never reach here due to the guard above, but satisfies exhaustiveness.
+        case "runDataMigration":
+          // Should never reach here due to the guards above, but satisfies exhaustiveness.
           break;
       }
     }

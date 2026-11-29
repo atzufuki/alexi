@@ -538,6 +538,18 @@ await backend.connect();
 await setup({ backend });
 ```
 
+### IndexedDB (Browser / Service Worker)
+
+Uses native IndexedDB `versionchange` upgrades for object stores and indexes
+paired with transactional cursor scans for data migrations, tracked in:
+
+- `_alexi_migrations` - Applied migrations (`IndexedDBMigrationRecorder`)
+- `_alexi_deprecations` - Deprecated items (`IndexedDBDeprecationRecorder`)
+
+See the dedicated [IndexedDB Migrations Guide](../indexeddb-migrations.md) for
+the hybrid design, browser/Service Worker startup lifecycle, version-skew
+handling, and REST sync trade-offs.
+
 ### Recorder Factory
 
 The migration system automatically selects the correct recorder based on your
