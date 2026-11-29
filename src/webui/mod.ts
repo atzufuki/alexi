@@ -47,7 +47,7 @@
 // App Config
 // =============================================================================
 
-export { default } from "./app.ts";
+export { default, WebuiConfig } from "./app.ts";
 export { default as appConfig } from "./app.ts";
 
 // =============================================================================

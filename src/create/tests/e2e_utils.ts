@@ -322,6 +322,7 @@ export async function startApiServer(
     stderr: "piped",
     env: {
       ...Deno.env.toObject(),
+      DEBUG: "true",
       CORS_ORIGINS: corsOrigins,
     },
   });

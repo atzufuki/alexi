@@ -174,7 +174,7 @@ export class RunServerCommand extends BaseCommand {
 
       const port = portArg ?? settings.DEFAULT_PORT ?? 8000;
       const host = hostArg ?? settings.DEFAULT_HOST ?? "0.0.0.0";
-      const debug = true; // Dev server is always in debug mode
+      const debug = Boolean(settings.DEBUG ?? false);
 
       // Validate port
       if (port < 1 || port > 65535) {
@@ -290,6 +290,15 @@ export class RunServerCommand extends BaseCommand {
   protected appPaths: Record<string, string> = {};
 
   /**
+   * Resolved directories from `settings.STATICFILES_DIRS`, populated by
+   * `loadInstalledApps()`. Passed directly to `FileSystemFinder` via
+   * `staticFilesMiddleware({ staticFilesDirs })` (NOT wrapped as synthetic
+   * apps under `AppDirectoriesFinder`).
+   * @internal
+   */
+  protected staticFilesDirs: string[] = [];
+
+  /**
    * Load all installed apps' configurations.
    *
    * This populates:
@@ -303,36 +312,41 @@ export class RunServerCommand extends BaseCommand {
   private async loadInstalledApps(
     settings: Record<string, unknown>,
   ): Promise<void> {
+    // Reset collected state so repeated calls in tests are isolated
+    this.appNames = [];
+    this.appPaths = {};
+    this.staticFilesDirs = [];
+
     const installedApps = settings.INSTALLED_APPS as
       | Array<AppImportFn | AppConfig>
       | undefined;
 
-    if (!installedApps || !Array.isArray(installedApps)) return;
-
     // Collect app paths first (needed for APP_DIRS discovery)
     const appPathMap: Record<string, string> = {};
-    for (const entry of installedApps) {
-      // Resolve entry to AppConfig — supports both plain objects and import fns
-      let config: AppConfig | undefined;
-      if (typeof entry === "function") {
-        try {
-          const module = await (entry as AppImportFn)();
-          config = module.default as AppConfig | undefined;
-        } catch {
-          // Skip apps that fail to load
-          continue;
+    if (Array.isArray(installedApps)) {
+      for (const entry of installedApps) {
+        // Resolve entry to AppConfig — supports both plain objects and import fns
+        let config: AppConfig | undefined;
+        if (typeof entry === "function") {
+          try {
+            const module = await (entry as AppImportFn)();
+            config = module.default as AppConfig | undefined;
+          } catch {
+            // Skip apps that fail to load
+            continue;
+          }
+        } else if (entry && typeof entry === "object" && "name" in entry) {
+          config = entry as AppConfig;
         }
-      } else if (entry && typeof entry === "object" && "name" in entry) {
-        config = entry as AppConfig;
-      }
 
-      if (!config?.name) continue;
+        if (!config?.name) continue;
 
-      const appPath = this.resolveAppPath(config);
-      if (appPath) {
-        this.appNames.push(config.name);
-        this.appPaths[config.name] = appPath;
-        appPathMap[config.name] = appPath;
+        const appPath = this.resolveAppPath(config);
+        if (appPath) {
+          this.appNames.push(config.name);
+          this.appPaths[config.name] = appPath;
+          appPathMap[config.name] = appPath;
+        }
       }
     }
 
@@ -406,7 +420,7 @@ export class RunServerCommand extends BaseCommand {
       this.success(`Templates loaded from ${templatesRegistered} app(s)`);
     }
 
-    // Handle explicit STATICFILES_DIRS: add each as a synthetic "app"
+    // Handle explicit STATICFILES_DIRS directly via FileSystemFinder
     const staticfilesDirs = settings.STATICFILES_DIRS as string[] | undefined;
     if (Array.isArray(staticfilesDirs)) {
       for (const dir of staticfilesDirs) {
@@ -432,11 +446,7 @@ export class RunServerCommand extends BaseCommand {
         try {
           const stat = await Deno.stat(resolved);
           if (stat.isDirectory) {
-            // Use a synthetic name based on path; store absolute path directly
-            const syntheticName = `__staticfiles_dir_${this.appNames.length}__`;
-            this.appNames.push(syntheticName);
-            // Store absolute dir path; staticFilesMiddleware resolves via appPaths
-            this.appPaths[syntheticName] = resolved;
+            this.staticFilesDirs.push(resolved);
           }
         } catch {
           // Directory doesn't exist, skip
@@ -444,9 +454,9 @@ export class RunServerCommand extends BaseCommand {
       }
     }
 
-    if (this.appNames.length > 0) {
+    if (this.appNames.length > 0 || this.staticFilesDirs.length > 0) {
       this.success(
-        `Static file serving enabled for ${this.appNames.length} app(s)`,
+        `Static file serving enabled for ${this.appNames.length} app(s) and ${this.staticFilesDirs.length} static dir(s)`,
       );
     }
   }

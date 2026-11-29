@@ -13,7 +13,7 @@ import type {
   CommandResult,
   IArgumentParser,
 } from "../types.ts";
-import { loadSettings } from "../config.ts";
+import { loadSettings } from "../settings_utils.ts";
 
 // =============================================================================
 // Types

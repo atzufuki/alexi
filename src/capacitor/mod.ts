@@ -35,7 +35,7 @@
 // App Config
 // =============================================================================
 
-export { default as appConfig } from "./app.ts";
+export { CapacitorAppConfig, default as appConfig } from "./app.ts";
 
 // =============================================================================
 // Factory + Application

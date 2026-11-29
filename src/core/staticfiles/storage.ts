@@ -1,11 +1,20 @@
 /**
  * Static File Storage
  *
- * Django-style storage backends for static files.
- * Handles reading files in development and production.
+ * Django-style storage backend for static files, unified onto
+ * `@alexi/core/storage`'s {@link Storage} / {@link FileSystemStorage} base
+ * hierarchy so it plugs directly into Django 4.2+ `STORAGES.staticfiles`.
  *
- * @module alexi_staticfiles/storage
+ * @module @alexi/core/staticfiles/storage
  */
+
+import {
+  FileSystemStorage,
+  type FileSystemStorageOptions,
+} from "../storage/backends/filesystem.ts";
+import { conf, isSettingsConfigured } from "../conf.ts";
+
+export { FileSystemStorage, type FileSystemStorageOptions };
 
 // =============================================================================
 // Types
@@ -67,131 +76,139 @@ const CONTENT_TYPES: Record<string, string> = {
  * Static file with content and metadata
  */
 export interface StaticFile {
-  /**
-   * File content as Uint8Array
-   */
+  /** File content as Uint8Array */
   content: Uint8Array;
-
-  /**
-   * Content-Type header value
-   */
+  /** Content-Type header value */
   contentType: string;
-
-  /**
-   * File size in bytes
-   */
+  /** File size in bytes */
   size: number;
-
-  /**
-   * Last modified date (if available)
-   */
+  /** Last modified date (if available) */
   lastModified?: Date;
-
-  /**
-   * ETag for caching (if available)
-   */
+  /** ETag for caching (if available) */
   etag?: string;
 }
 
 /**
- * Storage options
+ * Options for {@link StaticFilesStorage}.
+ *
+ * Accepts either `@alexi/core/storage`'s `location`/`baseUrl` names or
+ * legacy `baseDir`/`urlPrefix` aliases. Defaults to `STATIC_ROOT` /
+ * `STATIC_URL` from active settings when omitted.
  */
 export interface StorageOptions {
-  /**
-   * Base directory for file lookups
-   */
-  baseDir: string;
-
-  /**
-   * URL prefix (e.g., "/static/")
-   */
+  /** Base directory for static files (preferred, mirrors FileSystemStorage) */
+  location?: string;
+  /** URL prefix (e.g., "/static/", preferred, mirrors FileSystemStorage) */
+  baseUrl?: string;
+  /** Legacy alias for `location` */
+  baseDir?: string;
+  /** Legacy alias for `baseUrl` */
   urlPrefix?: string;
+  /** Whether saving overwrites existing files (defaults to `true` for static files) */
+  allowOverwrite?: boolean;
+  /** Whether running in debug/development mode */
+  debug?: boolean;
 }
 
 /**
- * Static file storage interface
+ * Static file storage interface (for backwards-compatible structural typing).
  */
 export interface StaticFileStorage {
-  /**
-   * Read a static file by path
-   *
-   * @param path - Path relative to storage base
-   * @returns StaticFile if found, null otherwise
-   */
+  /** Read a static file by path */
   read(path: string): Promise<StaticFile | null>;
-
-  /**
-   * Check if a file exists
-   *
-   * @param path - Path relative to storage base
-   */
+  /** Check if a file exists */
   exists(path: string): Promise<boolean>;
-
-  /**
-   * Get the URL for a static file
-   *
-   * @param path - Path relative to storage base
-   */
-  url(path: string): string;
+  /** Get the URL for a static file */
+  url(path: string): Promise<string>;
 }
 
 // =============================================================================
-// FileSystemStorage
+// StaticFilesStorage (Unified onto @alexi/core/storage FileSystemStorage)
 // =============================================================================
 
 /**
- * File system based static file storage
+ * Django-style static files storage backed by `@alexi/core/storage`'s
+ * {@link FileSystemStorage} (and therefore a subclass of {@link Storage}).
  *
- * Reads files directly from disk. Used in both development and production.
+ * Inherits path-traversal protection (`safeJoin`), `save()`, `open()`,
+ * `delete()`, `exists()`, `url()`, `size()`, `listdir()`, and `getMetadata()`,
+ * and adds a convenience {@link read} method returning a {@link StaticFile}
+ * with content type and ETag metadata.
  *
- * @example
+ * Can be placed directly in `STORAGES.staticfiles`:
  * ```ts
- * const storage = new FileSystemStorage({
- *   baseDir: "./static",
- *   urlPrefix: "/static/",
- * });
+ * import { StaticFilesStorage } from "@alexi/core/staticfiles";
  *
- * const file = await storage.read("myapp-ui/bundle.js");
- * if (file) {
- *   return new Response(file.content, {
- *     headers: { "Content-Type": file.contentType },
- *   });
- * }
+ * export const STORAGES = {
+ *   staticfiles: new StaticFilesStorage({
+ *     location: "./static",
+ *     baseUrl: "/static/",
+ *   }),
+ * };
  * ```
  */
-export class FileSystemStorage implements StaticFileStorage {
-  private readonly baseDir: string;
-  private readonly urlPrefix: string;
+export class StaticFilesStorage extends FileSystemStorage
+  implements StaticFileStorage {
+  private readonly debug: boolean;
 
-  constructor(options: StorageOptions) {
-    this.baseDir = options.baseDir;
-    this.urlPrefix = options.urlPrefix ?? "/static/";
+  constructor(options: StorageOptions = {}) {
+    const defaultLocation = isSettingsConfigured()
+      ? (conf.STATIC_ROOT ?? "./static")
+      : "./static";
+    const defaultBaseUrl = isSettingsConfigured()
+      ? (conf.STATIC_URL ?? "/static/")
+      : "/static/";
+
+    super({
+      location: options.location ?? options.baseDir ?? defaultLocation,
+      baseUrl: options.baseUrl ?? options.urlPrefix ?? defaultBaseUrl,
+      allowOverwrite: options.allowOverwrite ?? true,
+    });
+
+    this.debug = options.debug ?? false;
   }
 
   /**
-   * Read a static file
+   * Create storage for production (reads from `STATIC_ROOT`).
+   */
+  static forProduction(options: {
+    staticRoot: string;
+    staticUrl?: string;
+  }): StaticFilesStorage {
+    return new StaticFilesStorage({
+      location: options.staticRoot,
+      baseUrl: options.staticUrl ?? "/static/",
+      debug: false,
+    });
+  }
+
+  /**
+   * Read a static file along with Content-Type, size, mtime, and ETag.
+   *
+   * Returns `null` if the file does not exist (throws `SuspiciousFileOperation`
+   * on path traversal attempts, inherited from {@link FileSystemStorage}).
    */
   async read(path: string): Promise<StaticFile | null> {
-    const filePath = this.resolvePath(path);
+    // Let normalizePath / safeJoin validate the path first (throws on traversal)
+    const exists = await this.exists(path);
+    if (!exists) {
+      return null;
+    }
 
     try {
-      const [content, stat] = await Promise.all([
-        Deno.readFile(filePath),
-        Deno.stat(filePath),
+      const [stream, meta] = await Promise.all([
+        this.open(path),
+        this.getMetadata(path),
       ]);
-
-      if (!stat.isFile) {
-        return null;
-      }
-
-      const contentType = this.getContentType(path);
-      const etag = this.generateETag(content);
+      const content = new Uint8Array(await new Response(stream).arrayBuffer());
+      const contentType = getContentType(path);
+      const etag = generateStaticETag(content);
 
       return {
         content,
         contentType,
         size: content.length,
-        lastModified: stat.mtime ?? undefined,
+        lastModified: meta.updatedAt,
         etag,
       };
     } catch {
@@ -199,148 +216,7 @@ export class FileSystemStorage implements StaticFileStorage {
     }
   }
 
-  /**
-   * Check if a file exists
-   */
-  async exists(path: string): Promise<boolean> {
-    const filePath = this.resolvePath(path);
-
-    try {
-      const stat = await Deno.stat(filePath);
-      return stat.isFile;
-    } catch {
-      return false;
-    }
-  }
-
-  /**
-   * Get the URL for a static file
-   */
-  url(path: string): string {
-    const prefix = this.urlPrefix.endsWith("/")
-      ? this.urlPrefix
-      : `${this.urlPrefix}/`;
-    return `${prefix}${path}`;
-  }
-
-  /**
-   * Resolve a path to absolute file path
-   */
-  private resolvePath(path: string): string {
-    // Prevent path traversal attacks
-    const normalized = path
-      .replace(/\\/g, "/")
-      .replace(/\.{2,}/g, "")
-      .replace(/^\/+/, "");
-
-    return `${this.baseDir}/${normalized}`;
-  }
-
-  /**
-   * Get content type from file extension
-   */
-  private getContentType(path: string): string {
-    const ext = this.getExtension(path);
-    return CONTENT_TYPES[ext] ?? "application/octet-stream";
-  }
-
-  /**
-   * Get file extension (lowercase, without dot)
-   */
-  private getExtension(path: string): string {
-    const lastDot = path.lastIndexOf(".");
-    if (lastDot === -1 || lastDot === path.length - 1) {
-      return "";
-    }
-    return path.slice(lastDot + 1).toLowerCase();
-  }
-
-  /**
-   * Generate simple ETag from content
-   */
-  private generateETag(content: Uint8Array): string {
-    // Simple hash based on size and first/last bytes
-    const size = content.length;
-    const first = content.length > 0 ? content[0] : 0;
-    const last = content.length > 0 ? content[content.length - 1] : 0;
-    const hash = ((size * 31 + first) * 31 + last) >>> 0;
-    return `"${hash.toString(16)}"`;
-  }
-}
-
-// =============================================================================
-// StaticFilesStorage (Main Entry Point)
-// =============================================================================
-
-/**
- * Main static files storage
- *
- * In development: reads from app static directories via finders
- * In production: reads from STATIC_ROOT
- *
- * @example
- * ```ts
- * // Development mode
- * const storage = StaticFilesStorage.forDevelopment({
- *   installedApps: settings.INSTALLED_APPS,
- *   appPaths: settings.APP_PATHS,
- *   staticUrl: settings.STATIC_URL,
- * });
- *
- * // Production mode
- * const storage = StaticFilesStorage.forProduction({
- *   staticRoot: settings.STATIC_ROOT,
- *   staticUrl: settings.STATIC_URL,
- * });
- * ```
- */
-export class StaticFilesStorage {
-  private readonly storage: StaticFileStorage;
-  private readonly debug: boolean;
-
-  constructor(storage: StaticFileStorage, debug: boolean = false) {
-    this.storage = storage;
-    this.debug = debug;
-  }
-
-  /**
-   * Create storage for production (reads from STATIC_ROOT)
-   */
-  static forProduction(options: {
-    staticRoot: string;
-    staticUrl?: string;
-  }): StaticFilesStorage {
-    const storage = new FileSystemStorage({
-      baseDir: options.staticRoot,
-      urlPrefix: options.staticUrl ?? "/static/",
-    });
-    return new StaticFilesStorage(storage, false);
-  }
-
-  /**
-   * Read a static file
-   */
-  async read(path: string): Promise<StaticFile | null> {
-    return this.storage.read(path);
-  }
-
-  /**
-   * Check if a file exists
-   */
-  async exists(path: string): Promise<boolean> {
-    return this.storage.exists(path);
-  }
-
-  /**
-   * Get the URL for a static file
-   */
-  url(path: string): string {
-    return this.storage.url(path);
-  }
-
-  /**
-   * Check if in debug mode
-   */
+  /** Whether this storage instance is in debug mode. */
   get isDebug(): boolean {
     return this.debug;
   }
@@ -349,6 +225,17 @@ export class StaticFilesStorage {
 // =============================================================================
 // Utility Functions
 // =============================================================================
+
+/**
+ * Generate a simple ETag from file bytes.
+ */
+function generateStaticETag(content: Uint8Array): string {
+  const size = content.length;
+  const first = content.length > 0 ? content[0] : 0;
+  const last = content.length > 0 ? content[content.length - 1] : 0;
+  const hash = ((size * 31 + first) * 31 + last) >>> 0;
+  return `"${hash.toString(16)}"`;
+}
 
 /**
  * Get content type for a file path

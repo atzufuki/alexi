@@ -1,318 +1,130 @@
 /**
- * Tests for redirect response utilities
+ * Tests for HTTP 301/302 redirect() utility
  *
- * @module @alexi/urls/tests/redirect_test
+ * @module @alexi/core/urls/tests/redirect_test
  */
 
-import { assertEquals, assertStrictEquals } from "@std/assert";
-import {
-  isRedirectResponse,
-  redirect,
-  type RedirectResponse,
-} from "../redirect.ts";
+import { assertEquals, assertInstanceOf } from "@std/assert";
+import { isRedirectResponse, redirect } from "../redirect.ts";
+import { include, path } from "../path.ts";
+import { setUrlConf } from "../resolver.ts";
 
 // ============================================================================
-// redirect() Tests
+// redirect() HTTP Response Tests
 // ============================================================================
 
-Deno.test({
-  name: "redirect: creates redirect response with path",
-  fn() {
-    const response = redirect("/auth/signin/");
+Deno.test("redirect: returns HTTP 302 Response with Location header by default", () => {
+  const response = redirect("/auth/signin/");
 
-    assertEquals(response.__redirect, true);
-    assertEquals(response.path, "/auth/signin/");
-    assertEquals(response.permanent, false);
-  },
+  assertInstanceOf(response, Response);
+  assertEquals(response.status, 302);
+  assertEquals(response.headers.get("Location"), "/auth/signin/");
 });
 
-Deno.test({
-  name: "redirect: creates non-permanent redirect by default",
-  fn() {
-    const response = redirect("/home/");
+Deno.test("redirect: returns HTTP 301 Response when permanent is true", () => {
+  const response = redirect("/new-page/", { permanent: true });
 
-    assertEquals(response.permanent, false);
-  },
+  assertInstanceOf(response, Response);
+  assertEquals(response.status, 301);
+  assertEquals(response.headers.get("Location"), "/new-page/");
 });
 
-Deno.test({
-  name: "redirect: creates permanent redirect when specified",
-  fn() {
-    const response = redirect("/new-page/", { permanent: true });
+Deno.test("redirect: returns HTTP 302 Response when permanent is explicitly false", () => {
+  const response = redirect("/page/", { permanent: false });
 
-    assertEquals(response.__redirect, true);
-    assertEquals(response.path, "/new-page/");
-    assertEquals(response.permanent, true);
-  },
+  assertEquals(response.status, 302);
+  assertEquals(response.headers.get("Location"), "/page/");
 });
 
-Deno.test({
-  name: "redirect: creates non-permanent redirect when explicitly false",
-  fn() {
-    const response = redirect("/page/", { permanent: false });
-
-    assertEquals(response.permanent, false);
-  },
+Deno.test("redirect: preserves various path and URL formats", () => {
+  assertEquals(
+    redirect("/absolute/path/").headers.get("Location"),
+    "/absolute/path/",
+  );
+  assertEquals(
+    redirect("/search/?q=test").headers.get("Location"),
+    "/search/?q=test",
+  );
+  assertEquals(
+    redirect("/page/#section").headers.get("Location"),
+    "/page/#section",
+  );
+  assertEquals(
+    redirect("https://example.com/").headers.get("Location"),
+    "https://example.com/",
+  );
+  assertEquals(
+    redirect("./relative/").headers.get("Location"),
+    "./relative/",
+  );
+  assertEquals(redirect("/").headers.get("Location"), "/");
 });
 
-Deno.test({
-  name: "redirect: preserves various path formats",
-  fn() {
-    // Absolute path
-    assertEquals(redirect("/absolute/path/").path, "/absolute/path/");
+Deno.test("redirect: supports custom extra headers", () => {
+  const response = redirect("/dashboard/", {
+    headers: { "X-Redirect-Reason": "auth" },
+  });
 
-    // Path with query string
-    assertEquals(
-      redirect("/search/?q=test").path,
-      "/search/?q=test",
-    );
-
-    // Path with hash
-    assertEquals(redirect("/page/#section").path, "/page/#section");
-
-    // Path with parameters
-    assertEquals(redirect("/users/123/edit/").path, "/users/123/edit/");
-
-    // External URL (for potential future use)
-    assertEquals(
-      redirect("https://example.com/").path,
-      "https://example.com/",
-    );
-
-    // Relative path
-    assertEquals(redirect("./relative/").path, "./relative/");
-
-    // Root path
-    assertEquals(redirect("/").path, "/");
-
-    // Empty path
-    assertEquals(redirect("").path, "");
-  },
+  assertEquals(response.status, 302);
+  assertEquals(response.headers.get("Location"), "/dashboard/");
+  assertEquals(response.headers.get("X-Redirect-Reason"), "auth");
 });
 
-Deno.test({
-  name: "redirect: response is readonly",
-  fn() {
-    const response = redirect("/test/");
+Deno.test("redirect: reverses named routes against active ROOT_URLCONF", () => {
+  const dummyView = () => new Response("ok");
+  const blogUrls = [
+    path("<int:id>/", dummyView, { name: "detail" }),
+  ];
 
-    // Verify the structure is correct
-    assertEquals(Object.keys(response).sort(), [
-      "__redirect",
-      "path",
-      "permanent",
-    ]);
+  setUrlConf([
+    path("home/", dummyView, { name: "home" }),
+    path("blog/", include(blogUrls, "blog")),
+  ]);
 
-    // TypeScript enforces readonly at compile time,
-    // but we verify the values are as expected
-    assertStrictEquals(response.__redirect, true);
-    assertStrictEquals(response.path, "/test/");
-    assertStrictEquals(response.permanent, false);
-  },
+  try {
+    const r1 = redirect("home");
+    assertEquals(r1.status, 302);
+    assertEquals(r1.headers.get("Location"), "/home/");
+
+    const r2 = redirect("blog:detail", { id: 42 }, { permanent: true });
+    assertEquals(r2.status, 301);
+    assertEquals(r2.headers.get("Location"), "/blog/42/");
+  } finally {
+    setUrlConf(null);
+  }
 });
 
 // ============================================================================
 // isRedirectResponse() Tests
 // ============================================================================
 
-Deno.test({
-  name: "isRedirectResponse: returns true for redirect response",
-  fn() {
-    const response = redirect("/path/");
-
-    assertEquals(isRedirectResponse(response), true);
-  },
+Deno.test("isRedirectResponse: returns true for 301 and 302 redirect Responses", () => {
+  assertEquals(isRedirectResponse(redirect("/path/")), true);
+  assertEquals(
+    isRedirectResponse(redirect("/path/", { permanent: true })),
+    true,
+  );
+  assertEquals(
+    isRedirectResponse(
+      new Response(null, { status: 303, headers: { Location: "/other/" } }),
+    ),
+    true,
+  );
 });
 
-Deno.test({
-  name: "isRedirectResponse: returns true for permanent redirect",
-  fn() {
-    const response = redirect("/path/", { permanent: true });
-
-    assertEquals(isRedirectResponse(response), true);
-  },
-});
-
-Deno.test({
-  name: "isRedirectResponse: returns false for null",
-  fn() {
-    assertEquals(isRedirectResponse(null), false);
-  },
-});
-
-Deno.test({
-  name: "isRedirectResponse: returns false for undefined",
-  fn() {
-    assertEquals(isRedirectResponse(undefined), false);
-  },
-});
-
-Deno.test({
-  name: "isRedirectResponse: returns false for primitive types",
-  fn() {
-    assertEquals(isRedirectResponse("string"), false);
-    assertEquals(isRedirectResponse(123), false);
-    assertEquals(isRedirectResponse(true), false);
-    assertEquals(isRedirectResponse(false), false);
-    assertEquals(isRedirectResponse(Symbol("test")), false);
-    assertEquals(isRedirectResponse(BigInt(123)), false);
-  },
-});
-
-Deno.test({
-  name: "isRedirectResponse: returns false for empty object",
-  fn() {
-    assertEquals(isRedirectResponse({}), false);
-  },
-});
-
-Deno.test({
-  name: "isRedirectResponse: returns false for object without __redirect",
-  fn() {
-    assertEquals(isRedirectResponse({ path: "/test/" }), false);
-    assertEquals(
-      isRedirectResponse({ path: "/test/", permanent: false }),
-      false,
-    );
-  },
-});
-
-Deno.test({
-  name: "isRedirectResponse: returns false for object with __redirect !== true",
-  fn() {
-    assertEquals(
-      isRedirectResponse({ __redirect: false, path: "/test/" }),
-      false,
-    );
-    assertEquals(
-      isRedirectResponse({ __redirect: "true", path: "/test/" }),
-      false,
-    );
-    assertEquals(isRedirectResponse({ __redirect: 1, path: "/test/" }), false);
-    assertEquals(
-      isRedirectResponse({ __redirect: null, path: "/test/" }),
-      false,
-    );
-    assertEquals(
-      isRedirectResponse({ __redirect: undefined, path: "/test/" }),
-      false,
-    );
-  },
-});
-
-Deno.test({
-  name:
-    "isRedirectResponse: returns true for manually constructed redirect response",
-  fn() {
-    const manualResponse: RedirectResponse = {
-      __redirect: true,
-      path: "/manual/",
-      permanent: false,
-    };
-
-    assertEquals(isRedirectResponse(manualResponse), true);
-  },
-});
-
-Deno.test({
-  name: "isRedirectResponse: returns false for array",
-  fn() {
-    assertEquals(isRedirectResponse([]), false);
-    assertEquals(isRedirectResponse([{ __redirect: true }]), false);
-  },
-});
-
-Deno.test({
-  name: "isRedirectResponse: returns false for function",
-  fn() {
-    assertEquals(isRedirectResponse(() => {}), false);
-    assertEquals(isRedirectResponse(function () {}), false);
-  },
-});
-
-Deno.test({
-  name: "isRedirectResponse: returns false for DOM-like objects",
-  fn() {
-    // Simulating a DOM Node-like object
-    const nodeLike = {
-      nodeType: 1,
-      nodeName: "DIV",
-      appendChild: () => {},
-    };
-
-    assertEquals(isRedirectResponse(nodeLike), false);
-  },
-});
-
-// ============================================================================
-// Integration-like Tests (simulating router usage)
-// ============================================================================
-
-Deno.test({
-  name: "redirect: can be used in view function pattern",
-  async fn() {
-    // Simulate a view function that returns redirect
-    const protectedView = async (
-      _ctx: unknown,
-      _params: Record<string, string>,
-    ): Promise<RedirectResponse | { content: string }> => {
-      const isAuthenticated = false; // Simulating unauthenticated user
-
-      if (!isAuthenticated) {
-        return redirect("/auth/signin/");
-      }
-
-      return { content: "Protected content" };
-    };
-
-    const result = await protectedView({}, {});
-
-    // Router would check this
-    if (isRedirectResponse(result)) {
-      assertEquals(result.path, "/auth/signin/");
-    } else {
-      throw new Error("Expected redirect response");
-    }
-  },
-});
-
-Deno.test({
-  name: "redirect: can be distinguished from regular view response",
-  async fn() {
-    // Simulate two different view outcomes
-    const viewWithRedirect = async () => redirect("/other/");
-    const viewWithContent = async () => ({ type: "node", content: "Hello" });
-
-    const result1 = await viewWithRedirect();
-    const result2 = await viewWithContent();
-
-    assertEquals(isRedirectResponse(result1), true);
-    assertEquals(isRedirectResponse(result2), false);
-
-    // Type narrowing works
-    if (isRedirectResponse(result1)) {
-      assertEquals(result1.path, "/other/");
-    }
-  },
-});
-
-Deno.test({
-  name: "redirect: supports post-action redirect pattern",
-  async fn() {
-    // Common pattern: redirect after successful form submission
-    const createItemView = async (
-      _ctx: unknown,
-      _params: Record<string, string>,
-    ): Promise<RedirectResponse> => {
-      // Simulate creating an item
-      const newItemId = 42;
-
-      // Redirect to the detail page
-      return redirect(`/items/${newItemId}/`);
-    };
-
-    const result = await createItemView({}, {});
-
-    assertEquals(isRedirectResponse(result), true);
-    assertEquals(result.path, "/items/42/");
-  },
+Deno.test("isRedirectResponse: returns false for non-redirect Responses and non-Response values", () => {
+  assertEquals(isRedirectResponse(new Response("ok", { status: 200 })), false);
+  assertEquals(
+    isRedirectResponse(new Response(null, { status: 302 })), // no Location header
+    false,
+  );
+  assertEquals(isRedirectResponse(null), false);
+  assertEquals(isRedirectResponse(undefined), false);
+  assertEquals(isRedirectResponse("string"), false);
+  assertEquals(isRedirectResponse(123), false);
+  assertEquals(isRedirectResponse({}), false);
+  assertEquals(
+    isRedirectResponse({ __redirect: true, path: "/old/" }),
+    false,
+  );
 });

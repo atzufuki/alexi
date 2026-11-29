@@ -28,9 +28,11 @@ import type {
   CommandResult,
   IArgumentParser,
 } from "@alexi/core/management";
+import { resolveAppConfig } from "@alexi/core/apps";
 import type {
   AppConfig,
   AssetfilesDirConfig,
+  InstalledApp,
   TemplatesConfig,
 } from "@alexi/core/apps";
 import type * as esbuild from "esbuild";
@@ -209,27 +211,24 @@ export async function scanTemplatesDir(
  */
 export async function collectTemplatesFromConfig(
   templatesConfig: TemplatesConfig[],
-  importFunctions: AppImportFn[],
+  installedApps: InstalledApp[],
   projectRoot: string,
 ): Promise<DiscoveredTemplate[]> {
   const allTemplates: DiscoveredTemplate[] = [];
 
-  // Build a map of appName → absolute appPath for APP_DIRS discovery
+  // Build a list of absolute app directories for APP_DIRS discovery.
+  // Supports both plain AppConfig objects and legacy async import functions.
   const appPaths: string[] = [];
-  for (const importFn of importFunctions) {
+  for (const entry of installedApps) {
     try {
-      const module = await importFn();
-      const config = module.default as AppConfig | undefined;
+      const config = await resolveAppConfig(entry);
       if (!config) continue;
 
-      const appPath = (config.appPath ?? `./src/${config.name}`).replace(
-        /^\.?\//,
-        "",
-      );
-      const absAppDir = isAbsolute(appPath)
-        ? appPath
-        : `${projectRoot}/${appPath}`;
-      appPaths.push(absAppDir);
+      const rawAppPath = config.appPath ?? `./src/${config.name}`;
+      const absAppDir = resolveTemplatesDir(rawAppPath, projectRoot);
+      if (absAppDir) {
+        appPaths.push(absAppDir);
+      }
     } catch {
       // Skip apps that fail to load
     }
@@ -995,7 +994,7 @@ export class BundleCommand extends BaseCommand {
         minify,
         includeCss: !noCss,
         debug,
-        importFunctions: settings.importFunctions,
+        installedApps: settings.installedApps,
         templatesConfig: settings.templatesConfig,
       });
 
@@ -1014,7 +1013,7 @@ export class BundleCommand extends BaseCommand {
           minify,
           includeCss: !noCss,
           debug,
-          importFunctions: settings.importFunctions,
+          installedApps: settings.installedApps,
           templatesConfig: settings.templatesConfig,
         });
         // Keep running until interrupted (only when run as CLI command)
@@ -1054,21 +1053,24 @@ export class BundleCommand extends BaseCommand {
    */
   private async loadSettings(settingsPath?: string): Promise<
     {
-      importFunctions: AppImportFn[];
+      installedApps: InstalledApp[];
       assetfilesDirs: AssetfilesDirConfig[];
       templatesConfig: TemplatesConfig[];
     } | null
   > {
     try {
-      const importFunctions: AppImportFn[] = [];
+      const installedApps: InstalledApp[] = [];
       const assetfilesDirs: AssetfilesDirConfig[] = [];
       const templatesConfig: TemplatesConfig[] = [];
 
       const processSettingsModule = (settings: Record<string, unknown>) => {
-        const installedApps = settings.INSTALLED_APPS ?? [];
-        for (const app of installedApps as unknown[]) {
-          if (typeof app === "function") {
-            importFunctions.push(app as AppImportFn);
+        const rawApps = settings.INSTALLED_APPS ?? [];
+        for (const app of rawApps as unknown[]) {
+          if (
+            typeof app === "function" ||
+            (app && typeof app === "object" && "name" in app)
+          ) {
+            installedApps.push(app as InstalledApp);
           }
         }
         const dirs = settings.ASSETFILES_DIRS;
@@ -1111,11 +1113,11 @@ export class BundleCommand extends BaseCommand {
         }
       }
 
-      if (importFunctions.length === 0 && assetfilesDirs.length === 0) {
+      if (installedApps.length === 0 && assetfilesDirs.length === 0) {
         return null;
       }
 
-      return { importFunctions, assetfilesDirs, templatesConfig };
+      return { installedApps, assetfilesDirs, templatesConfig };
     } catch (error) {
       if (this.watcher === null) {
         // Only log error if not in watch mode (to avoid spam)
@@ -1134,7 +1136,7 @@ export class BundleCommand extends BaseCommand {
    */
   private async findAppsToBuild(
     settings: {
-      importFunctions: AppImportFn[];
+      installedApps: InstalledApp[];
       assetfilesDirs: AssetfilesDirConfig[];
     },
     targetApp?: string,
@@ -1185,7 +1187,7 @@ export class BundleCommand extends BaseCommand {
       minify: boolean;
       includeCss: boolean;
       debug: boolean;
-      importFunctions?: AppImportFn[];
+      installedApps?: InstalledApp[];
       templatesConfig?: TemplatesConfig[];
     },
   ): Promise<BundleResult[]> {
@@ -1207,7 +1209,7 @@ export class BundleCommand extends BaseCommand {
     options: {
       minify: boolean;
       debug: boolean;
-      importFunctions?: AppImportFn[];
+      installedApps?: InstalledApp[];
       templatesConfig?: TemplatesConfig[];
     },
   ): Promise<BundleResult> {
@@ -1222,8 +1224,7 @@ export class BundleCommand extends BaseCommand {
 
       // Determine templates to embed:
       // 1. If target specifies its own templatesDir, use that (ASSETFILES_DIRS style)
-      // 2. Otherwise use TEMPLATES setting (new Django-style) if provided
-      // 3. Otherwise fall back to collecting from all apps via importFunctions (legacy)
+      // 2. Otherwise use TEMPLATES setting (Django-style APP_DIRS + DIRS) if provided
       let templates: DiscoveredTemplate[] = [];
       if (target.templatesDir) {
         const dir = resolveTemplatesDir(target.templatesDir, this.projectRoot);
@@ -1236,12 +1237,11 @@ export class BundleCommand extends BaseCommand {
           }
         }
       } else if (
-        options.templatesConfig && options.templatesConfig.length > 0 &&
-        options.importFunctions && options.importFunctions.length > 0
+        options.templatesConfig && options.templatesConfig.length > 0
       ) {
         templates = await collectTemplatesFromConfig(
           options.templatesConfig,
-          options.importFunctions,
+          options.installedApps ?? [],
           this.projectRoot,
         );
         if (templates.length > 0) {
@@ -1371,7 +1371,7 @@ export class BundleCommand extends BaseCommand {
       minify: boolean;
       includeCss: boolean;
       debug: boolean;
-      importFunctions?: AppImportFn[];
+      installedApps?: InstalledApp[];
       templatesConfig?: TemplatesConfig[];
     },
   ): Promise<void> {
@@ -1539,7 +1539,7 @@ export class BundleCommand extends BaseCommand {
         minify,
         includeCss: true,
         debug,
-        importFunctions: settings.importFunctions,
+        installedApps: settings.installedApps,
         templatesConfig: settings.templatesConfig,
       });
 
@@ -1560,7 +1560,7 @@ export class BundleCommand extends BaseCommand {
         minify,
         includeCss: true,
         debug,
-        importFunctions: settings.importFunctions,
+        installedApps: settings.installedApps,
         templatesConfig: settings.templatesConfig,
       });
 
@@ -1580,7 +1580,7 @@ export class BundleCommand extends BaseCommand {
       minify: boolean;
       includeCss: boolean;
       debug: boolean;
-      importFunctions?: AppImportFn[];
+      installedApps?: InstalledApp[];
       templatesConfig?: TemplatesConfig[];
     },
   ): void {

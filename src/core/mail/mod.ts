@@ -100,4 +100,8 @@ export {
   sendMail,
   sendMassMail,
 } from "./mail.ts";
-export type { MailTuple } from "./mail.ts";
+export type {
+  EmailBackendConstructor,
+  EmailBackendSpec,
+  MailTuple,
+} from "./mail.ts";

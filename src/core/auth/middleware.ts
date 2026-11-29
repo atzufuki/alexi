@@ -85,8 +85,8 @@
 
 import { BaseMiddleware } from "../middleware/mod.ts";
 import type { NextFunction } from "../middleware/mod.ts";
+import { setRequestContext } from "../http/mod.ts";
 import { decodeToken, verifyToken } from "./jwt.ts";
-import { _requestUserInstances, _requestUsers } from "./_auth_store.ts";
 import type { AuthenticatedUser } from "./decorators.ts";
 
 // =============================================================================
@@ -366,7 +366,7 @@ export class AuthenticationMiddleware extends BaseMiddleware {
     const user = await _resolveUser(request, Ctor._decodeOnly);
     const req = request as unknown as Record<string, unknown>;
     if (user) {
-      _requestUsers.set(request, user);
+      setRequestContext(request, { user });
       req["user"] = user; // default: plain AuthenticatedUser
 
       // If a userModel is configured, resolve the full ORM instance and
@@ -383,7 +383,7 @@ export class AuthenticationMiddleware extends BaseMiddleware {
             .first();
         }
         if (instance != null) {
-          _requestUserInstances.set(request, instance);
+          setRequestContext(request, { userInstance: instance });
           req["user"] = instance; // override with ORM instance
         }
       }

@@ -41,6 +41,7 @@ Deno.test("getWorkerApplication: returns Application with no INSTALLED_APPS", as
 Deno.test(
   "getWorkerApplication: calls ready() on each installed app",
   async () => {
+    apps.clear();
     const called: string[] = [];
 
     const appA: AppConfig = {
@@ -59,12 +60,14 @@ Deno.test(
     await getWorkerApplication({ INSTALLED_APPS: [appA, appB] });
 
     assertEquals(called, ["a", "b"]);
+    apps.clear();
   },
 );
 
 Deno.test(
   "getWorkerApplication: registers template dirs when APP_DIRS is true",
   async () => {
+    apps.clear();
     clearFilesystemLoaderDirs();
 
     const app: AppConfig = {
@@ -84,12 +87,14 @@ Deno.test(
     );
 
     clearFilesystemLoaderDirs();
+    apps.clear();
   },
 );
 
 Deno.test(
   "getWorkerApplication: registers TEMPLATES[0].DIRS entries",
   async () => {
+    apps.clear();
     clearFilesystemLoaderDirs();
 
     await getWorkerApplication({
@@ -101,12 +106,14 @@ Deno.test(
     assertEquals(dirs.includes("/custom/templates"), true);
 
     clearFilesystemLoaderDirs();
+    apps.clear();
   },
 );
 
 Deno.test(
   "getWorkerApplication: skips template dir registration when APP_DIRS is false",
   async () => {
+    apps.clear();
     clearFilesystemLoaderDirs();
 
     const app: AppConfig = {
@@ -123,6 +130,7 @@ Deno.test(
     assertEquals(dirs.length, 0);
 
     clearFilesystemLoaderDirs();
+    apps.clear();
   },
 );
 
@@ -151,6 +159,7 @@ Deno.test(
 Deno.test(
   "getWorkerApplication: resolves file:// appPath for template dir registration",
   async () => {
+    apps.clear();
     clearFilesystemLoaderDirs();
 
     const appPath = new URL("./", import.meta.url).href; // file:// URL
@@ -174,5 +183,6 @@ Deno.test(
     assertEquals(dirs.every((d) => !d.startsWith("file://")), true);
 
     clearFilesystemLoaderDirs();
+    apps.clear();
   },
 );

@@ -246,20 +246,153 @@ export interface AppConfig {
 // =============================================================================
 
 /**
+ * Resolve a single `INSTALLED_APPS` entry (either a plain {@link AppConfig}
+ * object or an async import factory function) into its {@link AppConfig}.
+ *
+ * When given an import factory, checks `module.default`, `module.config`,
+ * `module.appConfig`, and finally any exported `*Config` object with a string
+ * `name` property.
+ */
+export async function resolveAppConfig(
+  entry: InstalledApp,
+): Promise<AppConfig | undefined> {
+  if (typeof entry === "function") {
+    const mod = await (entry as () => Promise<
+      { default?: AppConfig; [key: string]: unknown }
+    >)();
+    const candidate = mod.default ?? mod.config ?? mod.appConfig;
+    if (candidate && typeof candidate === "object" && "name" in candidate) {
+      return candidate as AppConfig;
+    }
+    // Fallback: look for a named *Config export matching AppConfig shape
+    for (const [key, val] of Object.entries(mod)) {
+      if (
+        key.endsWith("Config") &&
+        val &&
+        typeof val === "object" &&
+        "name" in val &&
+        typeof (val as Record<string, unknown>).name === "string"
+      ) {
+        return val as AppConfig;
+      }
+    }
+    return undefined;
+  }
+
+  if (entry && typeof entry === "object" && "name" in entry) {
+    return entry as AppConfig;
+  }
+
+  return undefined;
+}
+
+/**
+ * Options for {@link AppRegistry.populate}.
+ */
+export interface PopulateAppsOptions {
+  /**
+   * Optional hook invoked between Phase 1 (all apps loaded and registered) and
+   * Phase 2 (`await app.ready()` called on each app).
+   *
+   * Used internally by `@alexi/core` to register app static/template
+   * directories before `ready()` hooks execute.
+   */
+  onAppsLoaded?: (configs: AppConfig[]) => Promise<void> | void;
+}
+
+/**
  * Central registry of installed Alexi applications.
  *
  * Mirrors Django's `Apps` registry (`django.apps.apps`). Applications are
- * registered during startup (via `getHttpApplication()` /
- * `getWorkerApplication()`) and can be queried from any subsystem without
- * global side-effect hooks.
+ * loaded via {@link populate} using a strict two-phase startup sequence:
+ *
+ * 1. **Phase 1 (load & register):** Every entry in `INSTALLED_APPS` is resolved
+ *    and registered before any `ready()` hook runs (`appsReady === true`).
+ * 2. **Phase 2 (ready):** `await app.ready()` is invoked once per registered
+ *    app in registration order, then `ready` becomes `true`.
+ *
+ * Calling `populate()` again once `ready === true` is an idempotent no-op.
  */
 export class AppRegistry {
   private _configs: Map<string, AppConfig> = new Map();
+  private _appsReady = false;
   private _ready = false;
+  private _loading = false;
 
-  /** Whether application initialization has completed. */
+  /** Whether Phase 1 (app loading & registration) has completed. */
+  get appsReady(): boolean {
+    return this._appsReady;
+  }
+
+  /** Whether full two-phase initialization (`ready()` hooks) has completed. */
   get ready(): boolean {
     return this._ready;
+  }
+
+  /**
+   * Populate the registry with `INSTALLED_APPS` using Django's strict two-phase
+   * startup sequence.
+   *
+   * - Idempotent: if `this.ready` is already `true`, returns the already
+   *   registered configs without re-running any `ready()` hooks.
+   * - Non-reentrant: throws if called recursively while population is already
+   *   in progress.
+   * - Phase 1: resolves and registers ALL apps first so every `ready()` hook
+   *   can inspect the complete set of installed apps via `apps.isInstalled()` /
+   *   `apps.getAppConfig()` / `apps.getAppConfigs()`.
+   * - Phase 2: runs `await app.ready()` once per app in registration order.
+   *
+   * @param installedApps - Entries from `settings.INSTALLED_APPS`
+   * @param options - Optional lifecycle callbacks
+   * @returns The registered `AppConfig` instances in order
+   */
+  async populate(
+    installedApps: InstalledApp[],
+    options?: PopulateAppsOptions,
+  ): Promise<AppConfig[]> {
+    // Idempotency guard: never run ready() twice once populated
+    if (this._ready) {
+      return this.getAppConfigs();
+    }
+
+    if (this._loading) {
+      throw new Error("AppRegistry.populate() is not reentrant.");
+    }
+
+    this._loading = true;
+    try {
+      // Phase 1: resolve and register ALL apps before calling any ready() hook
+      const resolved: AppConfig[] = [];
+      for (const entry of installedApps) {
+        const config = await resolveAppConfig(entry);
+        if (!config) continue;
+        this.register(config);
+        resolved.push(config);
+      }
+      this._appsReady = true;
+
+      if (options?.onAppsLoaded) {
+        await options.onAppsLoaded(resolved);
+      }
+
+      // Phase 2: invoke await app.ready() once for every registered app
+      for (const config of resolved) {
+        if (typeof config.ready === "function") {
+          await config.ready();
+        }
+      }
+
+      this._ready = true;
+      return resolved;
+    } catch (error) {
+      // Roll back partial state on failure so a subsequent startup attempt is clean
+      this._configs.clear();
+      this._appsReady = false;
+      this._ready = false;
+      throw error;
+    } finally {
+      this._loading = false;
+    }
   }
 
   /** Register a resolved `AppConfig` instance. */
@@ -284,13 +417,16 @@ export class AppRegistry {
 
   /** Mark the registry as ready after all `ready()` hooks have run. */
   markReady(): void {
+    this._appsReady = true;
     this._ready = true;
   }
 
   /** Reset the registry to its initial empty state (useful in tests). */
   clear(): void {
     this._configs.clear();
+    this._appsReady = false;
     this._ready = false;
+    this._loading = false;
   }
 }
 

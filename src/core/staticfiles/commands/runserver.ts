@@ -20,7 +20,12 @@
  */
 
 import { RunServerCommand as CoreRunServerCommand } from "../../management/mod.ts";
-import type { RunServerConfig } from "../../management/mod.ts";
+import type {
+  CommandOptions,
+  CommandResult,
+  IArgumentParser,
+  RunServerConfig,
+} from "../../management/mod.ts";
 import { mediaFilesMiddleware, staticFilesMiddleware } from "../middleware.ts";
 import type { MiddlewareClass } from "../../middleware/mod.ts";
 
@@ -47,29 +52,48 @@ export class RunServerCommand extends CoreRunServerCommand {
   override readonly examples = [
     "manage.ts runserver --settings ./project/settings.ts          - Start web server",
     "manage.ts runserver --settings ./project/settings.ts -p 3000  - Start on port 3000",
+    "manage.ts runserver --settings ./project/settings.ts --insecure - Serve static files with DEBUG=false",
   ];
+
+  private _insecure = false;
+
+  override addArguments(parser: IArgumentParser): void {
+    super.addArguments(parser);
+
+    parser.addArgument("--insecure", {
+      type: "boolean",
+      default: false,
+      help: "Serve static files via finders even when DEBUG is false",
+    });
+  }
+
+  override async handle(options: CommandOptions): Promise<CommandResult> {
+    this._insecure = Boolean(options.args.insecure);
+    return await super.handle(options);
+  }
 
   /**
    * Return static-file and media-file middleware to prepend to the application
-   * middleware stack, populated with the app names and paths already collected
-   * from `INSTALLED_APPS` by the base class during `loadInstalledApps()`.
+   * middleware stack, populated with the app names, app paths, and
+   * `STATICFILES_DIRS` collected from settings during `loadInstalledApps()`.
    */
   protected override async getExtraMiddleware(
     settings: Record<string, unknown>,
-    _config: RunServerConfig,
+    config: RunServerConfig,
   ): Promise<MiddlewareClass[]> {
     const middleware: MiddlewareClass[] = [];
 
-    if (this.appNames.length > 0) {
+    if (this.appNames.length > 0 || this.staticFilesDirs.length > 0) {
       const staticUrl = (settings.STATIC_URL as string | undefined) ??
         "/static/";
       const staticRoot = settings.STATIC_ROOT as string | undefined;
-      const debug = true; // dev server is always debug
+      const debug = config.debug || this._insecure;
 
       middleware.push(
         staticFilesMiddleware({
           installedApps: this.appNames,
           appPaths: this.appPaths,
+          staticFilesDirs: this.staticFilesDirs,
           projectRoot: this.projectRoot,
           staticUrl,
           staticRoot,

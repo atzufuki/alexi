@@ -17,7 +17,7 @@ import type { FilterConditions } from "../db/query/types.ts";
 // =============================================================================
 
 export { getRequestContext, setRequestContext } from "../context.ts";
-export type { RequestContext } from "../context.ts";
+export type { RequestContext, RequestContextUser } from "../context.ts";
 
 // =============================================================================
 // Shortcuts (redirect, render)

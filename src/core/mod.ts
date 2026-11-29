@@ -44,6 +44,7 @@
 export { Application } from "./application.ts";
 export type {
   ApplicationOptions,
+  ErrorHandler,
   Handler,
   ServeOptions,
 } from "./application.ts";
@@ -61,7 +62,11 @@ export type {
 // =============================================================================
 
 export { getHttpApplication, getWorkerApplication } from "./get_application.ts";
-export type { GetApplicationSettings, Storage } from "./get_application.ts";
+export type {
+  GetApplicationSettings,
+  Storage,
+  StoragesConfig,
+} from "./get_application.ts";
 export type {
   FileMetadata,
   ListResult,
@@ -92,6 +97,8 @@ export type { RequestContext } from "./context.ts";
 export {
   conf,
   configureSettings,
+  createGlobalSettings,
+  globalSettings,
   isSettingsConfigured,
   resetSettings,
 } from "./conf.ts";

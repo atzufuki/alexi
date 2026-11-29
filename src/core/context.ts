@@ -1,73 +1,68 @@
 /**
  * Request-scoped context store for Alexi.
  *
- * Provides a Django-style side-channel for attaching arbitrary data to an
- * in-flight `Request` object without mutating it (which is impossible — `Request`
- * is immutable in the Fetch API).
+ * Provides the single unified Django-style side-channel (`WeakMap<Request, RequestContext>`)
+ * for attaching per-request state — including the authenticated user and
+ * optional ORM user model instance — to an in-flight `Request` object without
+ * mutating the immutable Fetch `Request`.
  *
  * ### Why WeakMap?
  *
  * `AsyncLocalStorage` is not available in Service Workers, but Alexi runs
  * isomorphically in both Deno server and browser SW contexts. A `WeakMap` keyed
- * on the `Request` instance is an equally effective side-channel that works in
- * every runtime:
+ * on the `Request` instance works identically in every runtime:
  *
- * - Entries are automatically GC'd when the `Request` is no longer reachable —
- *   no memory leaks.
+ * - Entries are automatically GC'd when the `Request` is no longer reachable.
  * - Each in-flight request has an independent, isolated context.
- * - No async-storage plumbing needed.
+ * - Shared across `@alexi/core/http`, `@alexi/core/auth`, and custom middleware.
  *
- * ### Typical usage
- *
- * Middleware sets values on the context; views read them back:
- *
- * ```ts
- * // In a middleware
- * import { setRequestContext } from "@alexi/core";
- *
- * const authMiddleware: Middleware = async (request, next) => {
- *   const user = await authenticate(request);
- *   setRequestContext(request, { user });
- *   return next(request);
- * };
- *
- * // In a view
- * import { getRequestContext } from "@alexi/core";
- *
- * const profileView = async (request: Request) => {
- *   const { user } = getRequestContext(request);
- *   return Response.json({ email: user?.email });
- * };
- * ```
- *
- * @module
+ * @module @alexi/core/context
  */
 
 // =============================================================================
-// Internal store
+// Types
 // =============================================================================
+
+/**
+ * Authenticated user payload stored in {@link RequestContext.user}.
+ *
+ * Compatible with both `@alexi/core/auth`'s `AuthenticatedUser` (`id`, `email`,
+ * `isAdmin`, plus extra JWT claims) and legacy `{ userId, email, isAdmin }`.
+ */
+export interface RequestContextUser {
+  /** Primary key of the authenticated user. */
+  id?: number | string;
+  /** Numeric user ID alias. */
+  userId?: number | string;
+  /** User email address. */
+  email?: string;
+  /** Whether this user has staff/admin privileges. */
+  isAdmin?: boolean;
+  /** Additional JWT claims or user attributes. */
+  [key: string]: unknown;
+}
 
 /**
  * Per-request context data attached via {@link setRequestContext}.
  *
- * The `user` field mirrors Django's `request.user` — populated by an
- * authentication middleware and read by views / permission checks.
+ * Unified store shared by `@alexi/core/http`, `AuthenticationMiddleware`,
+ * `loginRequired`/`permissionRequired` decorators, and custom middleware.
  */
 export interface RequestContext {
   /**
-   * The authenticated user for this request, or `undefined` for anonymous
-   * requests.
+   * The authenticated user payload for this request, or `undefined` for
+   * anonymous requests.
    *
-   * Mirrors Django's `request.user` (set by `AuthenticationMiddleware`).
+   * Populated by `AuthenticationMiddleware`, `loginRequired`, or custom auth
+   * middleware.
    */
-  user?: {
-    /** Numeric user ID. */
-    userId: number;
-    /** User email address. */
-    email: string;
-    /** Whether this user has staff/admin privileges. */
-    isAdmin: boolean;
-  };
+  user?: RequestContextUser;
+
+  /**
+   * The full ORM user model instance fetched from the database (or built via
+   * `fromJWT`) when `AuthenticationMiddleware` is configured with `userModel`.
+   */
+  userInstance?: unknown;
 
   /**
    * Arbitrary key/value pairs added by custom middleware or views.
@@ -81,7 +76,11 @@ export interface RequestContext {
   [key: string]: unknown;
 }
 
-/** WeakMap-based side-channel so entries are GC'd with the Request. */
+// =============================================================================
+// Single Unified Store
+// =============================================================================
+
+/** Single unified WeakMap side-channel so entries are GC'd with the Request. */
 const _store = new WeakMap<Request, RequestContext>();
 
 // =============================================================================
@@ -89,18 +88,14 @@ const _store = new WeakMap<Request, RequestContext>();
 // =============================================================================
 
 /**
- * Attach (or merge) context data to a `Request` instance.
+ * Attach (or shallow-merge) context data to a `Request` instance.
  *
  * Subsequent calls for the same request are **merged** (shallow), so middleware
- * can call `setRequestContext` multiple times without overwriting earlier data.
+ * and decorators can call `setRequestContext` multiple times without
+ * overwriting earlier keys.
  *
  * @param request - The in-flight request to annotate.
  * @param context - Data to merge into the request's context.
- *
- * @example
- * ```ts
- * setRequestContext(request, { user: { userId: 1, email: "a@b.com", isAdmin: false } });
- * ```
  */
 export function setRequestContext(
   request: Request,
@@ -118,12 +113,6 @@ export function setRequestContext(
  *
  * @param request - The in-flight request whose context to retrieve.
  * @returns The context object (possibly empty).
- *
- * @example
- * ```ts
- * const { user } = getRequestContext(request);
- * if (!user) return new Response("Unauthorized", { status: 401 });
- * ```
  */
 export function getRequestContext(request: Request): RequestContext {
   return _store.get(request) ?? {};
