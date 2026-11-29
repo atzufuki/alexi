@@ -10,6 +10,12 @@
 
 import type { Field } from "../fields/field.ts";
 import type { IndexDefinition, Model, ModelMeta } from "../models/model.ts";
+import type { DatabaseBackend } from "../backends/backend.ts";
+import type { LoadedMigration } from "./loader.ts";
+import {
+  type IBackendSchemaEditor,
+  MigrationSchemaEditor,
+} from "./schema_editor.ts";
 
 // ============================================================================
 // Field State
@@ -101,6 +107,10 @@ export class ModelState {
       fieldStates[name] = fieldToState(field);
     }
 
+    const isOwnAbstract =
+      Object.prototype.hasOwnProperty.call(ModelClass, "meta") &&
+      Boolean(meta.abstract);
+
     return new ModelState({
       name: ModelClass.name,
       appLabel,
@@ -108,7 +118,7 @@ export class ModelState {
       fields: fieldStates,
       indexes: meta.indexes ?? [],
       uniqueTogether: meta.uniqueTogether ?? [],
-      abstract: meta.abstract ?? false,
+      abstract: isOwnAbstract,
     });
   }
 
@@ -486,4 +496,199 @@ export class ProjectState {
     }
     return new ProjectState(models);
   }
+}
+
+// ============================================================================
+// Migration Replay -> ProjectState
+// ============================================================================
+
+const NOOP_BACKEND_SCHEMA_EDITOR: IBackendSchemaEditor = {
+  createTable: async () => {},
+  dropTable: async () => {},
+  renameTable: async () => {},
+  tableExists: async () => false,
+  columnExists: async () => false,
+  addColumn: async () => {},
+  dropColumn: async () => {},
+  renameColumn: async () => {},
+  alterColumn: async () => {},
+  createIndex: async () => {},
+  dropIndex: async () => {},
+  copyColumnData: async () => {},
+  addForeignKey: async () => {},
+  dropConstraint: async () => {},
+  executeRaw: async () => {},
+  getGeneratedSQL: () => [],
+};
+
+/**
+ * Reconstruct a {@link ProjectState} by replaying an ordered list of
+ * migrations in record-only mode (zero database I/O).
+ *
+ * Used by `makemigrations` to compare the schema produced by existing
+ * migrations against the current model definitions via {@link StateComparator}.
+ */
+export async function buildProjectStateFromMigrations(
+  migrations: LoadedMigration[],
+): Promise<ProjectState> {
+  let state = ProjectState.empty();
+
+  for (const loaded of migrations) {
+    const appLabel = loaded.appLabel || loaded.migration.appLabel || "default";
+    const recordingEditor = new MigrationSchemaEditor(
+      {} as DatabaseBackend,
+      NOOP_BACKEND_SCHEMA_EDITOR,
+      loaded.migration.name,
+      { recordOnly: true, verbosity: 0 },
+    );
+
+    try {
+      await loaded.migration.forwards(recordingEditor);
+    } catch {
+      // Skip migrations whose forwards() throws (e.g. unimplemented stubs or data migrations)
+      continue;
+    }
+
+    for (const op of recordingEditor.getOperationLog()) {
+      switch (op.type) {
+        case "createModel": {
+          const modelState = ModelState.fromModel(
+            op.model as unknown as new () => Model,
+            appLabel,
+          );
+          if (!modelState.abstract) {
+            state = state.withAddedModel(modelState);
+          }
+          break;
+        }
+        case "deprecateModel": {
+          const fullName = `${appLabel}.${op.model.name}`;
+          if (state.hasModel(fullName)) {
+            state = state.withRemovedModel(fullName);
+          } else {
+            for (const [key, m] of state.getModels()) {
+              if (m.dbTable === op.tableName) {
+                state = state.withRemovedModel(key);
+                break;
+              }
+            }
+          }
+          break;
+        }
+        case "dropModel": {
+          for (const [key, m] of state.getModels()) {
+            if (m.dbTable === op.tableName) {
+              state = state.withRemovedModel(key);
+              break;
+            }
+          }
+          break;
+        }
+        case "addField": {
+          const fullName = _resolveModelKeyInState(
+            state,
+            appLabel,
+            op.model,
+          );
+          if (fullName) {
+            op.field.setName(op.fieldName);
+            state = state.withAddedField(
+              fullName,
+              op.fieldName,
+              fieldToState(op.field),
+            );
+          }
+          break;
+        }
+        case "deprecateField": {
+          const fullName = _resolveModelKeyInState(
+            state,
+            appLabel,
+            op.model,
+          );
+          if (fullName) {
+            state = state.withRemovedField(fullName, op.fieldName);
+          }
+          break;
+        }
+        case "alterField": {
+          const fullName = _resolveModelKeyInState(
+            state,
+            appLabel,
+            op.model,
+          );
+          if (fullName) {
+            op.newField.setName(op.fieldName);
+            state = state.withAlteredField(
+              fullName,
+              op.fieldName,
+              fieldToState(op.newField),
+            );
+          }
+          break;
+        }
+        case "createIndex": {
+          const fullName = _resolveModelKeyInState(
+            state,
+            appLabel,
+            op.model,
+          );
+          if (fullName) {
+            const existing = state.getModel(fullName)!;
+            const newIndexes: IndexDefinition[] = [
+              ...existing.indexes,
+              {
+                fields: op.fields,
+                name: op.resolvedIndexName ?? op.options?.name,
+                unique: op.options?.unique ?? false,
+              },
+            ];
+            const updated = new ModelState({
+              ...existing.toJSON(),
+              indexes: newIndexes,
+            });
+            state = state.withAddedModel(updated);
+          }
+          break;
+        }
+        case "dropIndex": {
+          const fullName = _resolveModelKeyInState(
+            state,
+            appLabel,
+            op.model,
+          );
+          if (fullName) {
+            const existing = state.getModel(fullName)!;
+            const newIndexes = existing.indexes.filter(
+              (idx) => idx.name !== op.indexName,
+            );
+            const updated = new ModelState({
+              ...existing.toJSON(),
+              indexes: newIndexes,
+            });
+            state = state.withAddedModel(updated);
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  return state;
+}
+
+function _resolveModelKeyInState(
+  state: ProjectState,
+  appLabel: string,
+  model: typeof Model,
+): string | undefined {
+  const exact = `${appLabel}.${model.name}`;
+  if (state.hasModel(exact)) return exact;
+  const tableName = model.getTableName();
+  for (const [key, m] of state.getModels()) {
+    if (m.dbTable === tableName || m.name === model.name) {
+      return key;
+    }
+  }
+  return undefined;
 }

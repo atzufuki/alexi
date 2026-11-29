@@ -73,7 +73,12 @@ export { PostgresDeprecationRecorder } from "./recorders/postgres_deprecation.ts
 export { DenoKVMigrationRecorder } from "./recorders/denokv_migration.ts";
 export { DenoKVDeprecationRecorder } from "./recorders/denokv_deprecation.ts";
 
-export { fieldToState, ModelState, ProjectState } from "./state.ts";
+export {
+  buildProjectStateFromMigrations,
+  fieldToState,
+  ModelState,
+  ProjectState,
+} from "./state.ts";
 export type { FieldState, ModelStateData, ProjectStateData } from "./state.ts";
 
 export {

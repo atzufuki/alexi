@@ -1,37 +1,55 @@
 /**
- * PostgreSQL Schema Editor
+ * Unified PostgreSQL Schema Editor
  *
- * Handles table creation, modification, and index management for PostgreSQL.
+ * Single schema editor implementation for PostgreSQL, supporting both direct
+ * `SchemaEditor` DDL operations and `IBackendSchemaEditor` migration
+ * operations (including dry-run SQL collection, deprecation renames,
+ * `OnDelete` foreign-key constraints, `ModelMeta.indexes`,
+ * `ModelMeta.uniqueTogether`, and `ManyToManyField` through tables).
  *
  * @module
  */
 
-import { type Model, ModelRegistry } from "@alexi/core/db";
+import {
+  type Field,
+  type Model,
+  type ModelMeta,
+  ModelRegistry,
+} from "@alexi/core/db";
 import type { SchemaEditor } from "@alexi/core/db";
+import type {
+  CreateIndexOptions,
+  IBackendSchemaEditor,
+  SQLStatement,
+} from "@alexi/core/db/migrations";
 import { FIELD_TYPE_MAP } from "./types.ts";
 
-// Import pg types
-import type { Pool } from "npm:pg@8";
+// deno-lint-ignore no-explicit-any
+type AnyField = Field<any>;
+
+/**
+ * Minimal queryable contract satisfied by `pg.Pool`, `pg.PoolClient`, and
+ * transaction-routing wrappers from {@link PostgresBackend}.
+ */
+export interface PostgresQueryable {
+  // deno-lint-ignore no-explicit-any
+  query(sql: string, params?: unknown[]): Promise<{ rows: any[] }>;
+}
 
 // ============================================================================
 // Field Type Detection
 // ============================================================================
 
-/**
- * Get field type from a field instance
- */
 function getFieldType(field: unknown): string | null {
   if (!field || typeof field !== "object") {
     return null;
   }
 
-  // Check for field type indicator
   const fieldObj = field as Record<string, unknown>;
   if (typeof fieldObj._type === "string") {
     return fieldObj._type;
   }
 
-  // Try constructor name
   const constructor =
     (field as { constructor?: { name?: string } }).constructor;
   if (constructor?.name) {
@@ -41,11 +59,6 @@ function getFieldType(field: unknown): string | null {
   return null;
 }
 
-/**
- * Get field options from `field.options` and direct subclass properties
- * (`maxLength`, `maxDigits`, `decimalPlaces`, `relatedModel`, `onDelete`,
- * `toField`), falling back to legacy `_`-prefixed properties.
- */
 function getFieldOptions(field: unknown): Record<string, unknown> {
   if (!field || typeof field !== "object") {
     return {};
@@ -72,105 +85,205 @@ function getFieldOptions(field: unknown): Record<string, unknown> {
       fieldObj._relatedModel,
     onDelete: fieldObj.onDelete ?? opts.onDelete ?? fieldObj._onDelete,
     toField: fieldObj.toField ?? opts.toField ?? fieldObj._toField,
+    through: fieldObj.through ?? opts.through,
+    autoCreated: fieldObj.autoCreated ?? opts.autoCreated,
   };
 }
 
 // ============================================================================
-// PostgreSQL Schema Editor
+// Unified PostgreSQL Schema Editor
 // ============================================================================
 
 /**
- * Schema editor for PostgreSQL
+ * Unified schema editor for PostgreSQL.
  *
- * Creates and modifies database schema using DDL statements.
+ * Implements both {@link SchemaEditor} and {@link IBackendSchemaEditor}.
+ * Accepts either a schema name string or `{ schema?, dryRun? }` options as the
+ * second constructor argument.
  */
-export class PostgresSchemaEditor implements SchemaEditor {
-  private _pool: Pool;
+export class PostgresSchemaEditor
+  implements IBackendSchemaEditor, SchemaEditor {
+  private _pool: PostgresQueryable;
   private _schema: string;
+  private _dryRun: boolean;
+  private _statements: SQLStatement[] = [];
 
-  constructor(pool: Pool, schema = "public") {
+  constructor(
+    pool: PostgresQueryable,
+    schemaOrOptions?: string | { schema?: string; dryRun?: boolean },
+  ) {
     this._pool = pool;
-    this._schema = schema;
+    if (typeof schemaOrOptions === "string") {
+      this._schema = schemaOrOptions;
+      this._dryRun = false;
+    } else {
+      this._schema = schemaOrOptions?.schema ?? "public";
+      this._dryRun = schemaOrOptions?.dryRun ?? false;
+    }
   }
 
-  /**
-   * Quote an identifier (table/column name)
-   */
+  // ==========================================================================
+  // Internal Utilities
+  // ==========================================================================
+
   private quote(name: string): string {
-    return `"${name}"`;
+    return `"${name.replaceAll('"', '""')}"`;
   }
 
-  /**
-   * Get fully qualified table name
-   */
   private qualifiedTable(tableName: string): string {
-    return `"${this._schema}"."${tableName}"`;
+    return `${this.quote(this._schema)}.${this.quote(tableName)}`;
   }
 
-  /**
-   * Create a table for a model
-   */
-  async createTable(model: typeof Model): Promise<void> {
-    const tableName = model.getTableName();
-    // deno-lint-ignore no-explicit-any
-    const instance = new (model as any)();
-    const columns: string[] = [];
-    const constraints: string[] = [];
+  private async execute(sql: string, params?: unknown[]): Promise<void> {
+    this._statements.push({
+      sql,
+      params,
+      description: sql.substring(0, 80),
+    });
 
-    // Get all field definitions from the instance
-    for (const [fieldName, field] of Object.entries(instance)) {
-      if (fieldName.startsWith("_") || fieldName === "pk") {
-        continue;
+    if (!this._dryRun) {
+      await this._pool.query(sql, params);
+    }
+  }
+
+  private resolveColumnName(
+    instance: Record<string, unknown>,
+    fieldName: string,
+  ): string {
+    const field = instance[fieldName];
+    if (
+      field &&
+      typeof field === "object" &&
+      typeof (field as { getColumnName?: () => string }).getColumnName ===
+        "function"
+    ) {
+      return (field as { getColumnName: () => string }).getColumnName();
+    }
+    return fieldName;
+  }
+
+  private resolveRelatedModelClass(
+    relatedModel: unknown,
+  ): (new () => Model) | undefined {
+    if (typeof relatedModel === "function") {
+      return relatedModel as new () => Model;
+    }
+    if (typeof relatedModel === "string") {
+      return ModelRegistry.instance.get(relatedModel);
+    }
+    return undefined;
+  }
+
+  private getRelatedTableName(relatedModel: unknown): string {
+    const modelClass = this.resolveRelatedModelClass(relatedModel);
+    if (modelClass) {
+      const m = modelClass as unknown as typeof Model;
+      if (typeof m.getTableName === "function") {
+        return m.getTableName();
       }
+      return m.name.toLowerCase() + "s";
+    }
+    return String(relatedModel).toLowerCase() + "s";
+  }
 
-      const fieldType = getFieldType(field);
-      if (!fieldType) {
-        continue;
-      }
-
-      const columnDef = this.buildColumnDefinition(fieldName, fieldType, field);
-      if (columnDef) {
-        columns.push(columnDef);
-      }
-
-      // Handle foreign key constraints
-      if (fieldType === "ForeignKey" || fieldType === "OneToOneField") {
-        const options = getFieldOptions(field);
-        if (options.relatedModel) {
-          const relatedTable = this.getRelatedTableName(options.relatedModel);
-          const relatedPkCol = this.getRelatedPkColumn(
-            options.relatedModel,
-            options.toField as string | undefined,
-          );
-          const fkColumn = (options.dbColumn as string | undefined) ??
-            `${fieldName}_id`;
-          const onDelete = this.mapOnDelete(options.onDelete as string);
-          constraints.push(
-            `CONSTRAINT "fk_${tableName}_${fieldName}" ` +
-              `FOREIGN KEY ("${fkColumn}") REFERENCES ${
-                this.qualifiedTable(relatedTable)
-              }("${relatedPkCol}") ` +
-              `ON DELETE ${onDelete}`,
-          );
+  private getRelatedPkInfo(
+    relatedModel: unknown,
+    toField?: string,
+  ): { column: string; sqlType: string } {
+    const modelClass = this.resolveRelatedModelClass(relatedModel);
+    if (modelClass) {
+      try {
+        const inst = new modelClass();
+        if (toField && toField !== "id") {
+          const target = inst.getFields()[toField];
+          const targetType = getFieldType(target);
+          return {
+            column: target?.getColumnName() ?? toField,
+            sqlType: targetType
+              ? this.mapFkTargetSqlType(targetType, getFieldOptions(target))
+              : "INTEGER",
+          };
         }
+        const pkField = inst.getPrimaryKeyField();
+        const pkType = getFieldType(pkField);
+        return {
+          column: pkField?.getColumnName() ?? "id",
+          sqlType: pkType
+            ? this.mapFkTargetSqlType(pkType, getFieldOptions(pkField))
+            : "INTEGER",
+        };
+      } catch {
+        // Fallback when related model cannot be instantiated
       }
     }
-
-    if (columns.length === 0) {
-      throw new Error(`Model ${model.name} has no valid fields`);
-    }
-
-    const allParts = [...columns, ...constraints];
-    const sql = `CREATE TABLE IF NOT EXISTS ${
-      this.qualifiedTable(tableName)
-    } (\n  ${allParts.join(",\n  ")}\n)`;
-
-    await this._pool.query(sql);
+    return { column: toField ?? "id", sqlType: "INTEGER" };
   }
 
-  /**
-   * Build column definition for a field
-   */
+  private mapFkTargetSqlType(
+    fieldType: string,
+    opts: Record<string, unknown>,
+  ): string {
+    switch (fieldType) {
+      case "UUIDField":
+        return "UUID";
+      case "CharField":
+        return opts.maxLength ? `VARCHAR(${opts.maxLength})` : "VARCHAR(255)";
+      case "TextField":
+        return "TEXT";
+      case "BigAutoField":
+      case "BigIntegerField":
+        return "BIGINT";
+      case "SmallAutoField":
+      case "SmallIntegerField":
+        return "SMALLINT";
+      default:
+        return "INTEGER";
+    }
+  }
+
+  private mapOnDelete(onDelete?: string): string {
+    switch (onDelete?.toUpperCase()) {
+      case "CASCADE":
+        return "CASCADE";
+      case "PROTECT":
+        return "RESTRICT";
+      case "SET_NULL":
+        return "SET NULL";
+      case "SET_DEFAULT":
+        return "SET DEFAULT";
+      case "DO_NOTHING":
+        return "NO ACTION";
+      default:
+        return "CASCADE";
+    }
+  }
+
+  private formatDefault(value: unknown, fieldType: string): string | null {
+    if (value === undefined || value === null) {
+      return null;
+    }
+
+    if (typeof value === "function") {
+      if (fieldType === "DateTimeField") return "CURRENT_TIMESTAMP";
+      if (fieldType === "DateField") return "CURRENT_DATE";
+      if (fieldType === "TimeField") return "CURRENT_TIME";
+      if (fieldType === "UUIDField") return "gen_random_uuid()";
+      return null;
+    }
+
+    if (typeof value === "string") {
+      return `'${value.replace(/'/g, "''")}'`;
+    }
+    if (typeof value === "number") return String(value);
+    if (typeof value === "boolean") return value ? "TRUE" : "FALSE";
+    if (value instanceof Date) return `'${value.toISOString()}'`;
+    if (typeof value === "object") {
+      return `'${JSON.stringify(value).replace(/'/g, "''")}'::jsonb`;
+    }
+
+    return null;
+  }
+
   private buildColumnDefinition(
     fieldName: string,
     fieldType: string,
@@ -185,18 +298,20 @@ export class PostgresSchemaEditor implements SchemaEditor {
     let sqlType = FIELD_TYPE_MAP[fieldType];
 
     if (!sqlType) {
-      // Unknown field type - skip
       return null;
     }
 
-    // Handle ForeignKey column naming
+    // Handle ForeignKey / OneToOneField column naming & PK type matching
     if (fieldType === "ForeignKey" || fieldType === "OneToOneField") {
       columnName = (options.dbColumn as string | undefined) ??
         `${fieldName}_id`;
-      sqlType = "INTEGER";
-      if (fieldType === "OneToOneField") {
-        sqlType += " UNIQUE";
-      }
+      const pkInfo = this.getRelatedPkInfo(
+        options.relatedModel,
+        options.toField as string | undefined,
+      );
+      sqlType = fieldType === "OneToOneField"
+        ? `${pkInfo.sqlType} UNIQUE`
+        : pkInfo.sqlType;
     }
 
     // Handle VARCHAR with maxLength
@@ -216,7 +331,6 @@ export class PostgresSchemaEditor implements SchemaEditor {
       sqlType = sqlType.replace(/{column}/g, this.quote(columnName));
     }
 
-    // Build column definition
     const parts: string[] = [this.quote(columnName), sqlType];
 
     // PRIMARY KEY (for non-AutoField primary keys like UUIDField, CharField)
@@ -224,19 +338,22 @@ export class PostgresSchemaEditor implements SchemaEditor {
       parts.push("PRIMARY KEY");
     }
 
-    // Add constraints
+    // NOT NULL
     if (options.null === false && !options.primaryKey) {
       parts.push("NOT NULL");
     }
 
+    // UNIQUE
     if (
-      options.unique && !options.primaryKey &&
+      options.unique &&
+      !options.primaryKey &&
       !fieldType.includes("AutoField") &&
       !sqlType.includes("UNIQUE")
     ) {
       parts.push("UNIQUE");
     }
 
+    // DEFAULT
     if (options.default !== undefined && options.default !== null) {
       const defaultValue = this.formatDefault(options.default, fieldType);
       if (defaultValue !== null) {
@@ -247,240 +364,218 @@ export class PostgresSchemaEditor implements SchemaEditor {
     return parts.join(" ");
   }
 
-  /**
-   * Format a default value for SQL
-   */
-  private formatDefault(value: unknown, fieldType: string): string | null {
-    if (value === undefined || value === null) {
-      return null;
-    }
-
-    // Handle callable defaults (like Date.now)
-    if (typeof value === "function") {
-      if (fieldType === "DateTimeField") {
-        return "CURRENT_TIMESTAMP";
-      }
-      if (fieldType === "DateField") {
-        return "CURRENT_DATE";
-      }
-      if (fieldType === "TimeField") {
-        return "CURRENT_TIME";
-      }
-      if (fieldType === "UUIDField") {
-        return "gen_random_uuid()";
-      }
-      return null;
-    }
-
-    if (typeof value === "string") {
-      return `'${value.replace(/'/g, "''")}'`;
-    }
-
-    if (typeof value === "number") {
-      return String(value);
-    }
-
-    if (typeof value === "boolean") {
-      return value ? "TRUE" : "FALSE";
-    }
-
-    if (value instanceof Date) {
-      return `'${value.toISOString()}'`;
-    }
-
-    if (typeof value === "object") {
-      return `'${JSON.stringify(value).replace(/'/g, "''")}'::jsonb`;
-    }
-
-    return null;
-  }
+  // ==========================================================================
+  // Table Operations
+  // ==========================================================================
 
   /**
-   * Get table name from related model class or name, unified with `Model.getTableName()`.
+   * Create a table for a model, including foreign key constraints,
+   * `meta.uniqueTogether`, `meta.indexes`, `field.options.dbIndex`, and
+   * auto-created `ManyToManyField` through tables.
    */
-  private getRelatedTableName(relatedModel: unknown): string {
-    if (typeof relatedModel === "function") {
-      const modelClass = relatedModel as typeof Model;
-      if (typeof modelClass.getTableName === "function") {
-        return modelClass.getTableName();
-      }
-      return modelClass.name.toLowerCase() + "s";
+  async createTable(model: typeof Model): Promise<void> {
+    const ownMeta: ModelMeta =
+      Object.prototype.hasOwnProperty.call(model, "meta") ? model.meta : {};
+    if (ownMeta.abstract) {
+      throw new Error(
+        `Cannot create table for abstract model '${model.name}'.`,
+      );
     }
-    const modelName = String(relatedModel);
-    const modelClass = ModelRegistry.instance.get(modelName);
-    if (modelClass) {
-      return modelClass.getTableName();
-    }
-    return modelName.toLowerCase() + "s";
-  }
 
-  private getRelatedPkColumn(
-    relatedModel: unknown,
-    toField?: string,
-  ): string {
-    if (toField && toField !== "id") {
-      return toField;
-    }
-    let modelClass: (new () => Model) | undefined;
-    if (typeof relatedModel === "function") {
-      modelClass = relatedModel as new () => Model;
-    } else if (typeof relatedModel === "string") {
-      modelClass = ModelRegistry.instance.get(relatedModel);
-    }
-    if (modelClass) {
-      try {
-        const inst = new modelClass();
-        return inst.getPrimaryKeyField()?.getColumnName() ?? "id";
-      } catch {
-        // Fallback if model cannot be instantiated
-      }
-    }
-    return toField ?? "id";
-  }
-
-  /**
-   * Map onDelete option to SQL constraint
-   */
-  private mapOnDelete(onDelete?: string): string {
-    switch (onDelete?.toUpperCase()) {
-      case "CASCADE":
-        return "CASCADE";
-      case "PROTECT":
-        return "RESTRICT";
-      case "SET_NULL":
-        return "SET NULL";
-      case "SET_DEFAULT":
-        return "SET DEFAULT";
-      case "DO_NOTHING":
-        return "NO ACTION";
-      default:
-        return "CASCADE";
-    }
-  }
-
-  /**
-   * Drop a table for a model
-   */
-  async dropTable(model: typeof Model): Promise<void> {
     const tableName = model.getTableName();
-    await this._pool.query(
+    // deno-lint-ignore no-explicit-any
+    const instance = new (model as any)();
+    if (typeof instance.getFields === "function") {
+      instance.getFields();
+    }
+
+    const columns: string[] = [];
+    const constraints: string[] = [];
+    const dbIndexColumns: string[] = [];
+    const m2mFields: Array<{ name: string; field: unknown }> = [];
+
+    for (const [fieldName, field] of Object.entries(instance)) {
+      if (fieldName.startsWith("_") || fieldName === "pk") {
+        continue;
+      }
+
+      const fieldType = getFieldType(field);
+      if (!fieldType) {
+        continue;
+      }
+
+      if (fieldType === "ManyToManyField") {
+        m2mFields.push({ name: fieldName, field });
+        continue;
+      }
+
+      const columnDef = this.buildColumnDefinition(fieldName, fieldType, field);
+      if (columnDef) {
+        columns.push(columnDef);
+        const opts = getFieldOptions(field);
+        if (opts.dbIndex && !opts.primaryKey && !opts.unique) {
+          dbIndexColumns.push(this.resolveColumnName(instance, fieldName));
+        }
+      }
+
+      // Foreign key constraints with ON DELETE enforcement
+      if (fieldType === "ForeignKey" || fieldType === "OneToOneField") {
+        const options = getFieldOptions(field);
+        if (options.relatedModel) {
+          const relatedTable = this.getRelatedTableName(options.relatedModel);
+          const pkInfo = this.getRelatedPkInfo(
+            options.relatedModel,
+            options.toField as string | undefined,
+          );
+          const fkColumn = (options.dbColumn as string | undefined) ??
+            `${fieldName}_id`;
+          const onDelete = this.mapOnDelete(options.onDelete as string);
+          constraints.push(
+            `CONSTRAINT ${this.quote(`fk_${tableName}_${fieldName}`)} ` +
+              `FOREIGN KEY (${this.quote(fkColumn)}) REFERENCES ${
+                this.qualifiedTable(relatedTable)
+              }(${this.quote(pkInfo.column)}) ` +
+              `ON DELETE ${onDelete}`,
+          );
+        }
+      }
+    }
+
+    if (columns.length === 0) {
+      throw new Error(`Model ${model.name} has no valid fields`);
+    }
+
+    // ModelMeta.uniqueTogether constraints
+    const meta = model.meta ?? {};
+    if (meta.uniqueTogether && meta.uniqueTogether.length > 0) {
+      for (const tuple of meta.uniqueTogether) {
+        if (tuple.length === 0) continue;
+        const cols = tuple.map((f) =>
+          this.quote(this.resolveColumnName(instance, f))
+        );
+        constraints.push(`UNIQUE (${cols.join(", ")})`);
+      }
+    }
+
+    const allParts = [...columns, ...constraints];
+    const sql = `CREATE TABLE IF NOT EXISTS ${
+      this.qualifiedTable(tableName)
+    } (\n  ${allParts.join(",\n  ")}\n)`;
+
+    await this.execute(sql);
+
+    // Create field-level dbIndex indexes
+    for (const col of dbIndexColumns) {
+      await this.createIndex(tableName, [col]);
+    }
+
+    // Create ModelMeta.indexes
+    if (meta.indexes && meta.indexes.length > 0) {
+      for (const idx of meta.indexes) {
+        if (!idx.fields || idx.fields.length === 0) continue;
+        const cols = idx.fields.map((f) => this.resolveColumnName(instance, f));
+        await this.createIndex(tableName, cols, {
+          name: idx.name,
+          unique: idx.unique,
+        });
+      }
+    }
+
+    // Create auto-generated ManyToMany through tables
+    for (const { name, field } of m2mFields) {
+      const opts = getFieldOptions(field);
+      if (opts.through || opts.autoCreated === false) {
+        continue;
+      }
+      if (!opts.relatedModel) continue;
+
+      const throughTable = `${tableName}_${name}`;
+      const sourcePkInfo = this.getRelatedPkInfo(model);
+      const targetTable = this.getRelatedTableName(opts.relatedModel);
+      const targetPkInfo = this.getRelatedPkInfo(opts.relatedModel);
+
+      const targetModelClass = this.resolveRelatedModelClass(opts.relatedModel);
+      const isSelf = targetModelClass === (model as unknown as new () => Model);
+      const sourceName = model.name.toLowerCase();
+      const targetName = targetModelClass
+        ? targetModelClass.name.toLowerCase()
+        : String(opts.relatedModel).toLowerCase();
+      const sourceCol = isSelf ? `from_${sourceName}_id` : `${sourceName}_id`;
+      const targetCol = isSelf ? `to_${targetName}_id` : `${targetName}_id`;
+
+      const m2mSql =
+        `CREATE TABLE IF NOT EXISTS ${this.qualifiedTable(throughTable)} (\n` +
+        `  "id" SERIAL PRIMARY KEY,\n` +
+        `  ${
+          this.quote(sourceCol)
+        } ${sourcePkInfo.sqlType} NOT NULL REFERENCES ${
+          this.qualifiedTable(tableName)
+        }(${this.quote(sourcePkInfo.column)}) ON DELETE CASCADE,\n` +
+        `  ${
+          this.quote(targetCol)
+        } ${targetPkInfo.sqlType} NOT NULL REFERENCES ${
+          this.qualifiedTable(targetTable)
+        }(${this.quote(targetPkInfo.column)}) ON DELETE CASCADE,\n` +
+        `  UNIQUE (${this.quote(sourceCol)}, ${this.quote(targetCol)})\n` +
+        `)`;
+      await this.execute(m2mSql);
+    }
+  }
+
+  /**
+   * Drop a table by model class or table name.
+   */
+  async dropTable(modelOrTableName: typeof Model | string): Promise<void> {
+    const tableName = typeof modelOrTableName === "string"
+      ? modelOrTableName
+      : modelOrTableName.getTableName();
+
+    if (typeof modelOrTableName !== "string") {
+      try {
+        // deno-lint-ignore no-explicit-any
+        const instance = new (modelOrTableName as any)();
+        for (const [fieldName, field] of Object.entries(instance)) {
+          if (fieldName.startsWith("_") || fieldName === "pk") continue;
+          if (getFieldType(field) === "ManyToManyField") {
+            const opts = getFieldOptions(field);
+            if (!opts.through && opts.autoCreated !== false) {
+              await this.execute(
+                `DROP TABLE IF EXISTS ${
+                  this.qualifiedTable(`${tableName}_${fieldName}`)
+                } CASCADE`,
+              );
+            }
+          }
+        }
+      } catch {
+        // Ignore instantiation errors during drop
+      }
+    }
+
+    await this.execute(
       `DROP TABLE IF EXISTS ${this.qualifiedTable(tableName)} CASCADE`,
     );
   }
 
   /**
-   * Add a field to an existing table
+   * Rename a table.
    */
-  async addField(model: typeof Model, fieldName: string): Promise<void> {
-    const tableName = model.getTableName();
-    // deno-lint-ignore no-explicit-any
-    const instance = new (model as any)();
-    const field = (instance as Record<string, unknown>)[fieldName];
-
-    if (!field) {
-      throw new Error(`Field ${fieldName} not found on model ${model.name}`);
-    }
-
-    const fieldType = getFieldType(field);
-    if (!fieldType) {
-      throw new Error(`Cannot determine type for field ${fieldName}`);
-    }
-
-    const columnDef = this.buildColumnDefinition(fieldName, fieldType, field);
-    if (!columnDef) {
-      throw new Error(`Cannot build column definition for field ${fieldName}`);
-    }
-
-    await this._pool.query(
-      `ALTER TABLE ${this.qualifiedTable(tableName)} ADD COLUMN ${columnDef}`,
-    );
-
-    // Add foreign key constraint if needed
-    if (fieldType === "ForeignKey" || fieldType === "OneToOneField") {
-      const options = getFieldOptions(field);
-      if (options.relatedModel) {
-        const relatedTable = this.getRelatedTableName(options.relatedModel);
-        const relatedPkCol = this.getRelatedPkColumn(
-          options.relatedModel,
-          options.toField as string | undefined,
-        );
-        const fkColumn = (options.dbColumn as string | undefined) ??
-          `${fieldName}_id`;
-        const onDelete = this.mapOnDelete(options.onDelete as string);
-        await this._pool.query(
-          `ALTER TABLE ${this.qualifiedTable(tableName)} ` +
-            `ADD CONSTRAINT "fk_${tableName}_${fieldName}" ` +
-            `FOREIGN KEY ("${fkColumn}") REFERENCES ${
-              this.qualifiedTable(relatedTable)
-            }("${relatedPkCol}") ` +
-            `ON DELETE ${onDelete}`,
-        );
-      }
-    }
-  }
-
-  /**
-   * Remove a field from a table
-   */
-  async removeField(model: typeof Model, fieldName: string): Promise<void> {
-    const tableName = model.getTableName();
-
-    // Drop any associated constraint first
-    await this._pool.query(
-      `ALTER TABLE ${this.qualifiedTable(tableName)} ` +
-        `DROP CONSTRAINT IF EXISTS "fk_${tableName}_${fieldName}"`,
-    );
-
-    // Check if this is a ForeignKey (column name would be fieldName_id)
-    // deno-lint-ignore no-explicit-any
-    const instance = new (model as any)();
-    const field = (instance as Record<string, unknown>)[fieldName];
-    const fieldType = getFieldType(field);
-    const columnName =
-      (fieldType === "ForeignKey" || fieldType === "OneToOneField")
-        ? `${fieldName}_id`
-        : fieldName;
-
-    await this._pool.query(
-      `ALTER TABLE ${
-        this.qualifiedTable(tableName)
-      } DROP COLUMN IF EXISTS "${columnName}"`,
+  async renameTable(oldName: string, newName: string): Promise<void> {
+    await this.execute(
+      `ALTER TABLE ${this.qualifiedTable(oldName)} RENAME TO ${
+        this.quote(newName)
+      }`,
     );
   }
 
   /**
-   * Create an index
-   */
-  async createIndex(
-    model: typeof Model,
-    fields: string[],
-    options?: { name?: string; unique?: boolean },
-  ): Promise<void> {
-    const tableName = model.getTableName();
-    const indexName = options?.name ?? `idx_${tableName}_${fields.join("_")}`;
-    const unique = options?.unique ? "UNIQUE " : "";
-    const columns = fields.map((f) => this.quote(f)).join(", ");
-
-    await this._pool.query(
-      `CREATE ${unique}INDEX IF NOT EXISTS "${indexName}" ON ${
-        this.qualifiedTable(tableName)
-      } (${columns})`,
-    );
-  }
-
-  /**
-   * Drop an index
-   */
-  async dropIndex(_model: typeof Model, indexName: string): Promise<void> {
-    await this._pool.query(
-      `DROP INDEX IF EXISTS "${this._schema}"."${indexName}"`,
-    );
-  }
-
-  /**
-   * Check if a table exists
+   * Check whether a table exists in the configured schema.
    */
   async tableExists(tableName: string): Promise<boolean> {
+    if (this._dryRun) {
+      return false;
+    }
+
     const result = await this._pool.query(
       `SELECT EXISTS (
         SELECT FROM information_schema.tables 
@@ -492,8 +587,306 @@ export class PostgresSchemaEditor implements SchemaEditor {
   }
 
   /**
-   * Get all tables in the schema
+   * Check whether a column exists on a table in the configured schema.
    */
+  async columnExists(
+    tableName: string,
+    columnName: string,
+  ): Promise<boolean> {
+    if (this._dryRun) return false;
+
+    const result = await this._pool.query(
+      `SELECT EXISTS (
+        SELECT FROM information_schema.columns
+        WHERE table_schema = $1 AND table_name = $2 AND column_name = $3
+      )`,
+      [this._schema, tableName, columnName],
+    );
+    return result.rows[0]?.exists === true;
+  }
+
+  // ==========================================================================
+  // Field & Column Operations
+  // ==========================================================================
+
+  /**
+   * Add a field from a model to an existing table.
+   */
+  async addField(model: typeof Model, fieldName: string): Promise<void> {
+    const tableName = model.getTableName();
+    // deno-lint-ignore no-explicit-any
+    const instance = new (model as any)();
+    const field = (instance as Record<string, unknown>)[fieldName];
+
+    if (!field) {
+      throw new Error(`Field ${fieldName} not found on model ${model.name}`);
+    }
+
+    await this.addColumn(tableName, fieldName, field as AnyField);
+  }
+
+  /**
+   * Remove a field from a model's table (dropping its FK constraint first if any).
+   */
+  async removeField(model: typeof Model, fieldName: string): Promise<void> {
+    const tableName = model.getTableName();
+
+    await this.dropConstraint(tableName, `fk_${tableName}_${fieldName}`);
+
+    // deno-lint-ignore no-explicit-any
+    const instance = new (model as any)();
+    if (typeof instance.getFields === "function") {
+      instance.getFields();
+    }
+    const columnName = this.resolveColumnName(instance, fieldName);
+    await this.dropColumn(tableName, columnName);
+  }
+
+  /**
+   * Add a column to an existing table, including FK constraint when applicable.
+   */
+  async addColumn(
+    tableName: string,
+    columnName: string,
+    field: AnyField,
+  ): Promise<void> {
+    const fieldType = getFieldType(field);
+    if (!fieldType) {
+      throw new Error(`Cannot determine type for field ${columnName}`);
+    }
+
+    const columnDef = this.buildColumnDefinition(columnName, fieldType, field);
+    if (!columnDef) {
+      throw new Error(`Cannot build column definition for field ${columnName}`);
+    }
+
+    await this.execute(
+      `ALTER TABLE ${this.qualifiedTable(tableName)} ADD COLUMN ${columnDef}`,
+    );
+
+    // Add foreign key constraint if applicable
+    if (fieldType === "ForeignKey" || fieldType === "OneToOneField") {
+      const options = getFieldOptions(field);
+      if (options.relatedModel) {
+        const relatedTable = this.getRelatedTableName(options.relatedModel);
+        const pkInfo = this.getRelatedPkInfo(
+          options.relatedModel,
+          options.toField as string | undefined,
+        );
+        const fkColumn = (options.dbColumn as string | undefined) ??
+          `${columnName}_id`;
+        const onDelete = this.mapOnDelete(options.onDelete as string);
+        await this.addForeignKey(
+          tableName,
+          fkColumn,
+          relatedTable,
+          pkInfo.column,
+          onDelete,
+        );
+      }
+    }
+  }
+
+  /**
+   * Drop a column from a table.
+   */
+  async dropColumn(tableName: string, columnName: string): Promise<void> {
+    await this.execute(
+      `ALTER TABLE ${this.qualifiedTable(tableName)} DROP COLUMN IF EXISTS ${
+        this.quote(columnName)
+      }`,
+    );
+  }
+
+  /**
+   * Rename a column.
+   */
+  async renameColumn(
+    tableName: string,
+    oldName: string,
+    newName: string,
+  ): Promise<void> {
+    await this.execute(
+      `ALTER TABLE ${this.qualifiedTable(tableName)} RENAME COLUMN ${
+        this.quote(oldName)
+      } TO ${this.quote(newName)}`,
+    );
+  }
+
+  /**
+   * Alter a column's type and nullability.
+   */
+  async alterColumn(
+    tableName: string,
+    columnName: string,
+    field: AnyField,
+  ): Promise<void> {
+    const fieldType = getFieldType(field);
+    if (!fieldType) {
+      throw new Error(`Cannot determine type for field ${columnName}`);
+    }
+
+    const options = getFieldOptions(field);
+    let sqlType = FIELD_TYPE_MAP[fieldType];
+
+    if (!sqlType) {
+      throw new Error(`Unknown field type: ${fieldType}`);
+    }
+
+    if (fieldType === "CharField" && options.maxLength) {
+      sqlType = `VARCHAR(${options.maxLength})`;
+    }
+
+    if (fieldType === "DecimalField") {
+      const precision = options.precision ?? 10;
+      const scale = options.scale ?? 2;
+      sqlType = `NUMERIC(${precision}, ${scale})`;
+    }
+
+    await this.execute(
+      `ALTER TABLE ${this.qualifiedTable(tableName)} ALTER COLUMN ${
+        this.quote(columnName)
+      } TYPE ${sqlType}`,
+    );
+
+    if (options.null === false) {
+      await this.execute(
+        `ALTER TABLE ${this.qualifiedTable(tableName)} ALTER COLUMN ${
+          this.quote(columnName)
+        } SET NOT NULL`,
+      );
+    } else if (options.null === true) {
+      await this.execute(
+        `ALTER TABLE ${this.qualifiedTable(tableName)} ALTER COLUMN ${
+          this.quote(columnName)
+        } DROP NOT NULL`,
+      );
+    }
+  }
+
+  // ==========================================================================
+  // Index Operations
+  // ==========================================================================
+
+  /**
+   * Create an index on a model or table.
+   */
+  async createIndex(
+    modelOrTable: typeof Model | string,
+    columns: string[],
+    options?: CreateIndexOptions,
+  ): Promise<void> {
+    const tableName = typeof modelOrTable === "string"
+      ? modelOrTable
+      : modelOrTable.getTableName();
+    const indexName = options?.name ?? `idx_${tableName}_${columns.join("_")}`;
+    const unique = options?.unique ? "UNIQUE " : "";
+    const columnList = columns.map((c) => this.quote(c)).join(", ");
+
+    let sql = `CREATE ${unique}INDEX IF NOT EXISTS ${
+      this.quote(indexName)
+    } ON ${this.qualifiedTable(tableName)} (${columnList})`;
+
+    if (options?.where) {
+      sql += ` WHERE ${options.where}`;
+    }
+
+    await this.execute(sql);
+  }
+
+  /**
+   * Drop an index by `(indexName)` or `(model, indexName)`.
+   */
+  async dropIndex(
+    modelOrIndexName: typeof Model | string,
+    indexName?: string,
+  ): Promise<void> {
+    const resolved = typeof modelOrIndexName === "string"
+      ? modelOrIndexName
+      : (indexName ?? "");
+    await this.execute(
+      `DROP INDEX IF EXISTS ${this.quote(this._schema)}.${
+        this.quote(resolved)
+      }`,
+    );
+  }
+
+  // ==========================================================================
+  // Data Operations
+  // ==========================================================================
+
+  /**
+   * Copy data from one column to another within the same table.
+   */
+  async copyColumnData(
+    tableName: string,
+    sourceColumn: string,
+    targetColumn: string,
+    transform?: string,
+  ): Promise<void> {
+    const source = transform ?? this.quote(sourceColumn);
+
+    await this.execute(
+      `UPDATE ${this.qualifiedTable(tableName)} SET ${
+        this.quote(targetColumn)
+      } = ${source}`,
+    );
+  }
+
+  // ==========================================================================
+  // Constraint Operations
+  // ==========================================================================
+
+  /**
+   * Add a foreign key constraint to an existing table.
+   */
+  async addForeignKey(
+    tableName: string,
+    columnName: string,
+    referencedTable: string,
+    referencedColumn: string,
+    onDelete = "CASCADE",
+  ): Promise<void> {
+    const constraintName = `fk_${tableName}_${columnName}`;
+    const mappedOnDelete = this.mapOnDelete(onDelete);
+
+    await this.execute(
+      `ALTER TABLE ${this.qualifiedTable(tableName)} ` +
+        `ADD CONSTRAINT ${this.quote(constraintName)} ` +
+        `FOREIGN KEY (${this.quote(columnName)}) ` +
+        `REFERENCES ${this.qualifiedTable(referencedTable)}(${
+          this.quote(referencedColumn)
+        }) ` +
+        `ON DELETE ${mappedOnDelete}`,
+    );
+  }
+
+  /**
+   * Drop a named constraint.
+   */
+  async dropConstraint(
+    tableName: string,
+    constraintName: string,
+  ): Promise<void> {
+    await this.execute(
+      `ALTER TABLE ${
+        this.qualifiedTable(tableName)
+      } DROP CONSTRAINT IF EXISTS ${this.quote(constraintName)}`,
+    );
+  }
+
+  // ==========================================================================
+  // Raw SQL & Introspection
+  // ==========================================================================
+
+  async executeRaw(sql: string, params?: unknown[]): Promise<void> {
+    await this.execute(sql, params);
+  }
+
+  getGeneratedSQL(): SQLStatement[] {
+    return [...this._statements];
+  }
+
   async getTables(): Promise<string[]> {
     const result = await this._pool.query(
       `SELECT table_name FROM information_schema.tables 
@@ -504,9 +897,6 @@ export class PostgresSchemaEditor implements SchemaEditor {
     return result.rows.map((row: { table_name: string }) => row.table_name);
   }
 
-  /**
-   * Get column information for a table
-   */
   async getColumns(tableName: string): Promise<
     Array<{
       name: string;

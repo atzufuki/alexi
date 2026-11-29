@@ -53,7 +53,7 @@ class SqliteTestArticle extends Model {
 
   static objects = new Manager(SqliteTestArticle);
   static override meta = {
-    dbTable: "sqlite_test_articles",
+    dbTable: "test_articles",
   };
 }
 
@@ -69,7 +69,7 @@ class SqliteFkAuthor extends Model {
 
   static objects = new Manager(SqliteFkAuthor);
   static override meta = {
-    dbTable: "sqlite_fk_authors", // differs from "sqliteFkauthor" / "sqliteFkauthors"
+    dbTable: "fk_authors", // differs from "sqlitefkauthor" / "sqlitefkauthors"
   };
 }
 
@@ -82,7 +82,7 @@ class SqliteFkPost extends Model {
 
   static objects = new Manager(SqliteFkPost);
   static override meta = {
-    dbTable: "sqlite_fk_posts",
+    dbTable: "fk_posts",
   };
 }
 
@@ -94,7 +94,7 @@ async function createBackend(): Promise<SQLiteBackend> {
   const backend = new SQLiteBackend({ path: ":memory:" });
   await backend.connect();
   await backend.executeRaw(`
-    CREATE TABLE IF NOT EXISTS "sqlite_test_articles" (
+    CREATE TABLE IF NOT EXISTS "test_articles" (
       "id" INTEGER PRIMARY KEY AUTOINCREMENT,
       "title" TEXT NOT NULL,
       "content" TEXT,
@@ -109,7 +109,7 @@ async function createBackend(): Promise<SQLiteBackend> {
 
 async function teardownBackend(backend: SQLiteBackend): Promise<void> {
   try {
-    await backend.executeRaw(`DROP TABLE IF EXISTS "sqlite_test_articles"`);
+    await backend.executeRaw(`DROP TABLE IF EXISTS "test_articles"`);
   } catch {
     // ignore
   }
@@ -301,7 +301,7 @@ Deno.test({
         article.title.set("To Delete By Id");
         const inserted = await backend.insert(article);
 
-        await backend.deleteById("sqlite_test_articles", inserted.id);
+        await backend.deleteById("test_articles", inserted.id);
 
         const fetched = await backend.getById(SqliteTestArticle, inserted.id);
         assertEquals(fetched, null);
@@ -506,11 +506,11 @@ Deno.test({
       try {
         const editor = backend.getSchemaEditor() as SQLiteSchemaEditor;
 
-        assertEquals(await editor.tableExists("sqlite_test_articles"), false);
+        assertEquals(await editor.tableExists("test_articles"), false);
 
         await editor.createTable(SqliteTestArticle);
 
-        assertEquals(await editor.tableExists("sqlite_test_articles"), true);
+        assertEquals(await editor.tableExists("test_articles"), true);
       } finally {
         await backend.disconnect();
       }
@@ -521,7 +521,7 @@ Deno.test({
 
       try {
         assertEquals(
-          await backend.tableExists("sqlite_test_articles"),
+          await backend.tableExists("test_articles"),
           true,
         );
         assertEquals(
@@ -542,9 +542,9 @@ Deno.test({
         await editor.createTable(SqliteTestArticle);
 
         const tables = await editor.getTables();
-        assertEquals(tables.includes("sqlite_test_articles"), true);
+        assertEquals(tables.includes("test_articles"), true);
 
-        const columns = await editor.getColumns("sqlite_test_articles");
+        const columns = await editor.getColumns("test_articles");
         const names = columns.map((c) => c.name);
         assertEquals(names.includes("id"), true);
         assertEquals(names.includes("title"), true);
@@ -553,7 +553,7 @@ Deno.test({
       }
     });
 
-    await t.step("SQLiteSchemaEditor - removeField throws", async () => {
+    await t.step("SQLiteSchemaEditor - removeField drops column", async () => {
       const backend = new SQLiteBackend({ path: ":memory:" });
       await backend.connect();
 
@@ -561,10 +561,10 @@ Deno.test({
         const editor = backend.getSchemaEditor() as SQLiteSchemaEditor;
         await editor.createTable(SqliteTestArticle);
 
-        await assertRejects(
-          () => editor.removeField(SqliteTestArticle, "views"),
-          Error,
-          "does not support DROP COLUMN",
+        await editor.removeField(SqliteTestArticle, "views");
+        assertEquals(
+          await editor.columnExists("test_articles", "views"),
+          false,
         );
       } finally {
         await backend.disconnect();
@@ -591,15 +591,15 @@ Deno.test({
           // Verify the REFERENCES clause in the DDL points at the correct table.
           // backend.db is typed as `any` so we cast the prepare result explicitly.
           const rows = backend.db.prepare(
-            `SELECT sql FROM sqlite_master WHERE type='table' AND name='sqlite_fk_posts'`,
+            `SELECT sql FROM sqlite_master WHERE type='table' AND name='fk_posts'`,
           ).all() as Array<{ sql: string }>;
           assertExists(rows[0]);
           const ddl: string = rows[0].sql;
           // Must reference the table defined in meta.dbTable, not the raw class name.
           assertEquals(
-            ddl.includes('"sqlite_fk_authors"'),
+            ddl.includes('"fk_authors"'),
             true,
-            `Expected DDL to reference "sqlite_fk_authors" but got: ${ddl}`,
+            `Expected DDL to reference "fk_authors" but got: ${ddl}`,
           );
         } finally {
           await backend.disconnect();

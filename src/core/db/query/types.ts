@@ -252,16 +252,32 @@ export interface QueryState<T extends Model> {
 }
 
 /**
- * Create a new empty query state
+ * Create a new empty query state.
+ *
+ * Automatically applies `ModelMeta.ordering` when declared on the model class.
+ * Calling `QuerySet.orderBy(...)` overrides this default ordering (and calling
+ * `orderBy()` with no arguments clears it).
  */
 export function createQueryState<T extends Model>(
   model: new () => T,
 ): QueryState<T> {
+  const defaultOrdering: ParsedOrdering[] = [];
+  const meta = (model as unknown as typeof Model).meta;
+  if (meta?.ordering && meta.ordering.length > 0) {
+    for (const field of meta.ordering) {
+      if (field.startsWith("-")) {
+        defaultOrdering.push({ field: field.slice(1), direction: "DESC" });
+      } else {
+        defaultOrdering.push({ field, direction: "ASC" });
+      }
+    }
+  }
+
   return {
     model,
     filters: [],
     qFilters: [],
-    ordering: [],
+    ordering: defaultOrdering,
     selectFields: [],
     deferFields: [],
     selectRelated: [],

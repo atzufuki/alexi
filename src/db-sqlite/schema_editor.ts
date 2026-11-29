@@ -1,28 +1,36 @@
 /**
- * SQLite Schema Editor
+ * Unified SQLite Schema Editor
  *
- * Handles table creation, modification and index management for SQLite.
- *
- * **SQLite DDL limitations:**
- * - `ALTER TABLE` only supports `ADD COLUMN` natively (no DROP/RENAME column).
- *   The `removeField` method raises an error to make this explicit.
- * - There is no native boolean, UUID, or JSON type; these are stored as
- *   `INTEGER`, `TEXT`, and `TEXT` respectively.
+ * Single schema editor implementation for SQLite, supporting both direct
+ * `SchemaEditor` DDL operations and `IBackendSchemaEditor` migration
+ * operations (including dry-run SQL collection, deprecation renames,
+ * `OnDelete` foreign-key constraints, `ModelMeta.indexes`,
+ * `ModelMeta.uniqueTogether`, and `ManyToManyField` through tables).
  *
  * @module
  */
 
-import { Model, ModelRegistry } from "@alexi/core/db";
+import {
+  type Field,
+  type Model,
+  type ModelMeta,
+  ModelRegistry,
+} from "@alexi/core/db";
 import type { SchemaEditor } from "@alexi/core/db";
+import type {
+  CreateIndexOptions,
+  IBackendSchemaEditor,
+  SQLStatement,
+} from "@alexi/core/db/migrations";
 import { FIELD_TYPE_MAP } from "./types.ts";
+
+// deno-lint-ignore no-explicit-any
+type AnyField = Field<any>;
 
 // ============================================================================
 // Internal helpers
 // ============================================================================
 
-/**
- * Get the Alexi field-type string from a field instance.
- */
 function getFieldType(field: unknown): string | null {
   if (!field || typeof field !== "object") return null;
   const f = field as Record<string, unknown>;
@@ -31,14 +39,6 @@ function getFieldType(field: unknown): string | null {
   return ctor?.name ?? null;
 }
 
-/**
- * Get common field options from a field instance.
- *
- * Reads from `field.options` (the canonical Field API) as well as direct
- * subclass properties (`maxLength`, `maxDigits`, `decimalPlaces`,
- * `relatedModel`, `onDelete`, `toField`), falling back to legacy `_`-prefixed
- * properties for backwards compatibility.
- */
 function getFieldOptions(field: unknown): Record<string, unknown> {
   if (!field || typeof field !== "object") return {};
   const f = field as Record<string, unknown>;
@@ -61,16 +61,17 @@ function getFieldOptions(field: unknown): Record<string, unknown> {
     relatedModel: f.relatedModel ?? opts.relatedModel ?? f._relatedModel,
     onDelete: f.onDelete ?? opts.onDelete ?? f._onDelete,
     toField: f.toField ?? opts.toField ?? f._toField,
+    through: f.through ?? opts.through,
+    autoCreated: f.autoCreated ?? opts.autoCreated,
   };
 }
 
 // ============================================================================
-// SQLite type descriptor
+// SQLite DB handle contract
 // ============================================================================
 
 /**
- * A minimal synchronous-like DB interface used by the schema editor.
- * The backend passes a wrapper that delegates to the real `@db/sqlite` `Database`.
+ * Minimal synchronous DB interface used by {@link SQLiteSchemaEditor}.
  */
 export interface SQLiteDB {
   /** Execute a SQL string with no result expectation. */
@@ -82,234 +83,130 @@ export interface SQLiteDB {
 }
 
 // ============================================================================
-// SQLiteSchemaEditor
+// Unified SQLiteSchemaEditor
 // ============================================================================
 
 /**
- * Schema editor for SQLite.
+ * Unified schema editor for SQLite.
  *
- * Creates and modifies database schema using DDL statements.
- * Pass an open {@link SQLiteDB} handle (from `@db/sqlite`) when constructing.
+ * Implements both {@link SchemaEditor} and {@link IBackendSchemaEditor}.
+ * Pass `{ dryRun: true }` to collect generated SQL statements without
+ * executing them against the database.
  *
  * @category Backends
  */
-export class SQLiteSchemaEditor implements SchemaEditor {
+export class SQLiteSchemaEditor implements IBackendSchemaEditor, SchemaEditor {
   private _db: SQLiteDB;
+  private _dryRun: boolean;
+  private _statements: SQLStatement[] = [];
 
-  /** @param db - An open SQLite database handle. */
-  constructor(db: SQLiteDB) {
+  /**
+   * @param db - An open SQLite database handle.
+   * @param options - Optional configuration (`dryRun`).
+   */
+  constructor(db: SQLiteDB, options?: { dryRun?: boolean }) {
     this._db = db;
+    this._dryRun = options?.dryRun ?? false;
   }
 
-  /**
-   * Quote an identifier (table or column name).
-   */
+  // ==========================================================================
+  // Internal Utilities
+  // ==========================================================================
+
   private quote(name: string): string {
-    return `"${name}"`;
+    return `"${name.replaceAll('"', '""')}"`;
   }
 
-  /**
-   * Create a table for a model if it does not already exist.
-   *
-   * @param model - The model class to create a table for.
-   */
-  async createTable(model: typeof Model): Promise<void> {
-    const tableName = model.getTableName();
-    // deno-lint-ignore no-explicit-any
-    const instance = new (model as any)();
-    const columns: string[] = [];
-
-    for (const [fieldName, field] of Object.entries(instance)) {
-      if (fieldName.startsWith("_") || fieldName === "pk") continue;
-
-      const fieldType = getFieldType(field);
-      if (!fieldType) continue;
-
-      const columnDef = this.buildColumnDefinition(fieldName, fieldType, field);
-      if (columnDef) {
-        columns.push(columnDef);
-      }
+  private execute(sql: string): void {
+    this._statements.push({ sql, description: sql.substring(0, 80) });
+    if (!this._dryRun) {
+      this._db.exec(sql);
     }
-
-    if (columns.length === 0) {
-      throw new Error(`Model ${model.name} has no valid fields`);
-    }
-
-    const sql = `CREATE TABLE IF NOT EXISTS ${this.quote(tableName)} (\n  ${
-      columns.join(",\n  ")
-    }\n)`;
-
-    this._db.exec(sql);
-    await Promise.resolve();
   }
 
-  /**
-   * Build a single column definition string for the CREATE TABLE statement.
-   */
-  private buildColumnDefinition(
+  private resolveColumnName(
+    instance: Record<string, unknown>,
     fieldName: string,
-    fieldType: string,
-    field: unknown,
-  ): string | null {
-    if (fieldType === "ManyToManyField") {
-      return null;
-    }
-
-    const options = getFieldOptions(field);
-    let columnName = (options.dbColumn as string | undefined) ?? fieldName;
-    let sqlType = FIELD_TYPE_MAP[fieldType];
-
-    if (!sqlType) {
-      console.warn(
-        `[alexi] buildColumnDefinition: unknown field type "${fieldType}" for column "${fieldName}" — column will be skipped. Add an entry to FIELD_TYPE_MAP or use executeRaw() to create the column manually.`,
-      );
-      return null;
-    }
-
-    // ForeignKey and OneToOneField columns are stored as `fieldName_id INTEGER`.
-    if (fieldType === "ForeignKey" || fieldType === "OneToOneField") {
-      columnName = (options.dbColumn as string | undefined) ??
-        `${fieldName}_id`;
-      sqlType = fieldType === "OneToOneField" ? "INTEGER UNIQUE" : "INTEGER";
-
-      // Inline REFERENCES constraint
-      if (options.relatedModel) {
-        const refTable = this.getRelatedTableName(options.relatedModel);
-        const refCol = this.getRelatedPkColumn(
-          options.relatedModel,
-          options.toField as string | undefined,
-        );
-        const onDelete = this.mapOnDelete(options.onDelete as string);
-        sqlType += ` REFERENCES ${this.quote(refTable)}(${
-          this.quote(refCol)
-        }) ON DELETE ${onDelete}`;
-      }
-    }
-
-    // VARCHAR for CharField
-    if (fieldType === "CharField" && options.maxLength) {
-      sqlType = `TEXT`; // SQLite TEXT is unlimited; maxLength is enforced at ORM level
-    }
-
-    // Replace {column} placeholder in CHECK constraints
-    if (sqlType.includes("{column}")) {
-      sqlType = sqlType.replace(/{column}/g, this.quote(columnName));
-    }
-
-    const parts: string[] = [this.quote(columnName), sqlType];
-
-    // PRIMARY KEY (for non-AutoField primary keys like UUIDField, CharField)
-    if (options.primaryKey && !sqlType.includes("PRIMARY KEY")) {
-      parts.push("PRIMARY KEY");
-    }
-
-    // NOT NULL
-    if (options.null === false && !options.primaryKey) {
-      parts.push("NOT NULL");
-    }
-
-    // UNIQUE (if not already in the type string and not primaryKey)
+  ): string {
+    const field = instance[fieldName];
     if (
-      options.unique && !options.primaryKey &&
-      !fieldType.includes("AutoField") &&
-      !sqlType.includes("UNIQUE")
+      field &&
+      typeof field === "object" &&
+      typeof (field as { getColumnName?: () => string }).getColumnName ===
+        "function"
     ) {
-      parts.push("UNIQUE");
+      return (field as { getColumnName: () => string }).getColumnName();
     }
-
-    // DEFAULT
-    if (options.default !== undefined && options.default !== null) {
-      const defaultValue = this.formatDefault(options.default, fieldType);
-      if (defaultValue !== null) {
-        parts.push(`DEFAULT ${defaultValue}`);
-      }
-    }
-
-    return parts.join(" ");
+    return fieldName;
   }
 
-  /**
-   * Format a default value for SQL.
-   */
-  private formatDefault(value: unknown, fieldType: string): string | null {
-    if (value === undefined || value === null) return null;
-
-    if (typeof value === "function") {
-      if (fieldType === "DateTimeField") return "CURRENT_TIMESTAMP";
-      if (fieldType === "DateField") return "CURRENT_DATE";
-      if (fieldType === "TimeField") return "CURRENT_TIME";
-      return null;
-    }
-
-    if (typeof value === "string") {
-      return `'${value.replace(/'/g, "''")}'`;
-    }
-
-    if (typeof value === "number") return String(value);
-    if (typeof value === "boolean") return value ? "1" : "0";
-    if (value instanceof Date) return `'${value.toISOString()}'`;
-    if (typeof value === "object") {
-      return `'${JSON.stringify(value).replace(/'/g, "''")}'`;
-    }
-
-    return null;
-  }
-
-  /**
-   * Derive the related table name for a FK `REFERENCES` clause.
-   *
-   * Looks up the model class from {@link ModelRegistry} so that
-   * `meta.dbTable` is respected. Falls back to the legacy lowercased
-   * class-name heuristic when the model has not been registered yet
-   * (e.g. during early bootstrap or in unit tests that bypass the registry).
-   *
-   * @param modelName - The model class name string stored on the ForeignKey field.
-   */
-  private getRelatedTableName(relatedModel: unknown): string {
+  private resolveRelatedModelClass(
+    relatedModel: unknown,
+  ): (new () => Model) | undefined {
     if (typeof relatedModel === "function") {
-      const modelClass = relatedModel as typeof Model;
-      if (typeof modelClass.getTableName === "function") {
-        return modelClass.getTableName();
-      }
-      return modelClass.name.toLowerCase() + "s";
+      return relatedModel as new () => Model;
     }
-    const modelName = String(relatedModel);
-    const modelClass = ModelRegistry.instance.get(modelName);
-    if (modelClass) {
-      return modelClass.getTableName();
+    if (typeof relatedModel === "string") {
+      return ModelRegistry.instance.get(relatedModel);
     }
-    // Fallback unified with Model.getTableName() default
-    return modelName.toLowerCase() + "s";
+    return undefined;
   }
 
-  private getRelatedPkColumn(
+  private getRelatedTableName(relatedModel: unknown): string {
+    const modelClass = this.resolveRelatedModelClass(relatedModel);
+    if (modelClass) {
+      const m = modelClass as unknown as typeof Model;
+      if (typeof m.getTableName === "function") {
+        return m.getTableName();
+      }
+      return m.name.toLowerCase() + "s";
+    }
+    return String(relatedModel).toLowerCase() + "s";
+  }
+
+  private getRelatedPkInfo(
     relatedModel: unknown,
     toField?: string,
-  ): string {
-    if (toField && toField !== "id") {
-      return toField;
-    }
-    // deno-lint-ignore no-explicit-any
-    let modelClass: (new () => Model) | undefined;
-    if (typeof relatedModel === "function") {
-      modelClass = relatedModel as new () => Model;
-    } else if (typeof relatedModel === "string") {
-      modelClass = ModelRegistry.instance.get(relatedModel);
-    }
+  ): { column: string; sqlType: string } {
+    const modelClass = this.resolveRelatedModelClass(relatedModel);
     if (modelClass) {
       try {
         const inst = new modelClass();
-        return inst.getPrimaryKeyField()?.getColumnName() ?? "id";
+        if (toField && toField !== "id") {
+          const target = inst.getFields()[toField];
+          const targetType = getFieldType(target);
+          const mapped = targetType
+            ? this.mapFkTargetSqlType(targetType)
+            : "INTEGER";
+          return {
+            column: target?.getColumnName() ?? toField,
+            sqlType: mapped,
+          };
+        }
+        const pkField = inst.getPrimaryKeyField();
+        const pkType = getFieldType(pkField);
+        return {
+          column: pkField?.getColumnName() ?? "id",
+          sqlType: pkType ? this.mapFkTargetSqlType(pkType) : "INTEGER",
+        };
       } catch {
-        // Fallback if model cannot be instantiated
+        // Fallback when related model cannot be instantiated
       }
     }
-    return toField ?? "id";
+    return { column: toField ?? "id", sqlType: "INTEGER" };
   }
 
-  /**
-   * Map an Alexi `onDelete` option to a SQLite ON DELETE action.
-   */
+  private mapFkTargetSqlType(fieldType: string): string {
+    switch (fieldType) {
+      case "UUIDField":
+      case "CharField":
+      case "TextField":
+        return "TEXT";
+      default:
+        return "INTEGER";
+    }
+  }
+
   private mapOnDelete(onDelete?: string): string {
     switch (onDelete?.toUpperCase()) {
       case "CASCADE":
@@ -327,22 +224,323 @@ export class SQLiteSchemaEditor implements SchemaEditor {
     }
   }
 
+  private formatDefault(value: unknown, fieldType: string): string | null {
+    if (value === undefined || value === null) return null;
+
+    if (typeof value === "function") {
+      if (fieldType === "DateTimeField") return "CURRENT_TIMESTAMP";
+      if (fieldType === "DateField") return "CURRENT_DATE";
+      if (fieldType === "TimeField") return "CURRENT_TIME";
+      return null;
+    }
+
+    if (typeof value === "string") {
+      return `'${value.replace(/'/g, "''")}'`;
+    }
+    if (typeof value === "number") return String(value);
+    if (typeof value === "boolean") return value ? "1" : "0";
+    if (value instanceof Date) return `'${value.toISOString()}'`;
+    if (typeof value === "object") {
+      return `'${JSON.stringify(value).replace(/'/g, "''")}'`;
+    }
+
+    return null;
+  }
+
+  private buildColumnDefinition(
+    fieldName: string,
+    fieldType: string,
+    field: unknown,
+  ): string | null {
+    if (fieldType === "ManyToManyField") {
+      return null;
+    }
+
+    const options = getFieldOptions(field);
+    let columnName = (options.dbColumn as string | undefined) ?? fieldName;
+    let sqlType = FIELD_TYPE_MAP[fieldType];
+
+    if (!sqlType) {
+      console.warn(
+        `[alexi] buildColumnDefinition: unknown field type "${fieldType}" for column "${fieldName}" — column will be skipped.`,
+      );
+      return null;
+    }
+
+    // ForeignKey / OneToOneField: match referenced PK column type & emit REFERENCES
+    let referencesClause = "";
+    if (fieldType === "ForeignKey" || fieldType === "OneToOneField") {
+      columnName = (options.dbColumn as string | undefined) ??
+        `${fieldName}_id`;
+      const pkInfo = this.getRelatedPkInfo(
+        options.relatedModel,
+        options.toField as string | undefined,
+      );
+      sqlType = fieldType === "OneToOneField"
+        ? `${pkInfo.sqlType} UNIQUE`
+        : pkInfo.sqlType;
+
+      if (options.relatedModel) {
+        const refTable = this.getRelatedTableName(options.relatedModel);
+        const onDelete = this.mapOnDelete(options.onDelete as string);
+        referencesClause = ` REFERENCES ${this.quote(refTable)}(${
+          this.quote(pkInfo.column)
+        }) ON DELETE ${onDelete}`;
+      }
+    }
+
+    if (fieldType === "CharField" && options.maxLength) {
+      sqlType = "TEXT";
+    }
+
+    if (sqlType.includes("{column}")) {
+      sqlType = sqlType.replace(/{column}/g, this.quote(columnName));
+    }
+
+    const parts: string[] = [this.quote(columnName), sqlType];
+
+    // PRIMARY KEY (for non-AutoField primary keys like UUIDField, CharField)
+    if (options.primaryKey && !sqlType.includes("PRIMARY KEY")) {
+      parts.push("PRIMARY KEY");
+    }
+
+    // NOT NULL
+    if (options.null === false && !options.primaryKey) {
+      parts.push("NOT NULL");
+    }
+
+    // UNIQUE (if not already in type string and not primaryKey)
+    if (
+      options.unique &&
+      !options.primaryKey &&
+      !fieldType.includes("AutoField") &&
+      !sqlType.includes("UNIQUE")
+    ) {
+      parts.push("UNIQUE");
+    }
+
+    // DEFAULT
+    if (options.default !== undefined && options.default !== null) {
+      const defaultValue = this.formatDefault(options.default, fieldType);
+      if (defaultValue !== null) {
+        parts.push(`DEFAULT ${defaultValue}`);
+      }
+    }
+
+    return parts.join(" ") + referencesClause;
+  }
+
+  // ==========================================================================
+  // Table Operations
+  // ==========================================================================
+
   /**
-   * Drop a table for a model if it exists.
-   *
-   * @param model - The model class whose table should be dropped.
+   * Create a table for a model, including foreign key constraints,
+   * `meta.uniqueTogether`, `meta.indexes`, `field.options.dbIndex`, and
+   * auto-created `ManyToManyField` through tables.
    */
-  async dropTable(model: typeof Model): Promise<void> {
+  async createTable(model: typeof Model): Promise<void> {
+    const ownMeta: ModelMeta =
+      Object.prototype.hasOwnProperty.call(model, "meta") ? model.meta : {};
+    if (ownMeta.abstract) {
+      throw new Error(
+        `Cannot create table for abstract model '${model.name}'.`,
+      );
+    }
+
     const tableName = model.getTableName();
-    this._db.exec(`DROP TABLE IF EXISTS ${this.quote(tableName)}`);
+    // deno-lint-ignore no-explicit-any
+    const instance = new (model as any)();
+    // Ensure fields are initialized so getColumnName() works accurately
+    if (typeof instance.getFields === "function") {
+      instance.getFields();
+    }
+
+    const columns: string[] = [];
+    const constraints: string[] = [];
+    const dbIndexColumns: string[] = [];
+    const m2mFields: Array<{ name: string; field: unknown }> = [];
+
+    for (const [fieldName, field] of Object.entries(instance)) {
+      if (fieldName.startsWith("_") || fieldName === "pk") continue;
+      const fieldType = getFieldType(field);
+      if (!fieldType) continue;
+
+      if (fieldType === "ManyToManyField") {
+        m2mFields.push({ name: fieldName, field });
+        continue;
+      }
+
+      const columnDef = this.buildColumnDefinition(fieldName, fieldType, field);
+      if (columnDef) {
+        columns.push(columnDef);
+        const opts = getFieldOptions(field);
+        if (opts.dbIndex && !opts.primaryKey && !opts.unique) {
+          dbIndexColumns.push(this.resolveColumnName(instance, fieldName));
+        }
+      }
+    }
+
+    if (columns.length === 0) {
+      throw new Error(`Model ${model.name} has no valid fields`);
+    }
+
+    // ModelMeta.uniqueTogether constraints
+    const meta = model.meta ?? {};
+    if (meta.uniqueTogether && meta.uniqueTogether.length > 0) {
+      for (const tuple of meta.uniqueTogether) {
+        if (tuple.length === 0) continue;
+        const cols = tuple.map((f) =>
+          this.quote(this.resolveColumnName(instance, f))
+        );
+        constraints.push(`UNIQUE (${cols.join(", ")})`);
+      }
+    }
+
+    const allParts = [...columns, ...constraints];
+    const sql = `CREATE TABLE IF NOT EXISTS ${this.quote(tableName)} (\n  ${
+      allParts.join(",\n  ")
+    }\n)`;
+    this.execute(sql);
+
+    // Create field-level dbIndex indexes
+    for (const col of dbIndexColumns) {
+      await this.createIndex(tableName, [col]);
+    }
+
+    // Create ModelMeta.indexes
+    if (meta.indexes && meta.indexes.length > 0) {
+      for (const idx of meta.indexes) {
+        if (!idx.fields || idx.fields.length === 0) continue;
+        const cols = idx.fields.map((f) => this.resolveColumnName(instance, f));
+        await this.createIndex(tableName, cols, {
+          name: idx.name,
+          unique: idx.unique,
+        });
+      }
+    }
+
+    // Create auto-generated ManyToMany through tables
+    for (const { name, field } of m2mFields) {
+      const opts = getFieldOptions(field);
+      if (opts.through || opts.autoCreated === false) {
+        continue;
+      }
+      if (!opts.relatedModel) continue;
+
+      const throughTable = `${tableName}_${name}`;
+      const sourcePkInfo = this.getRelatedPkInfo(model);
+      const targetTable = this.getRelatedTableName(opts.relatedModel);
+      const targetPkInfo = this.getRelatedPkInfo(opts.relatedModel);
+
+      const targetModelClass = this.resolveRelatedModelClass(opts.relatedModel);
+      const isSelf = targetModelClass === (model as unknown as new () => Model);
+      const sourceName = model.name.toLowerCase();
+      const targetName = targetModelClass
+        ? targetModelClass.name.toLowerCase()
+        : String(opts.relatedModel).toLowerCase();
+      const sourceCol = isSelf ? `from_${sourceName}_id` : `${sourceName}_id`;
+      const targetCol = isSelf ? `to_${targetName}_id` : `${targetName}_id`;
+
+      const m2mSql =
+        `CREATE TABLE IF NOT EXISTS ${this.quote(throughTable)} (\n` +
+        `  "id" INTEGER PRIMARY KEY AUTOINCREMENT,\n` +
+        `  ${
+          this.quote(sourceCol)
+        } ${sourcePkInfo.sqlType} NOT NULL REFERENCES ${
+          this.quote(tableName)
+        }(${this.quote(sourcePkInfo.column)}) ON DELETE CASCADE,\n` +
+        `  ${
+          this.quote(targetCol)
+        } ${targetPkInfo.sqlType} NOT NULL REFERENCES ${
+          this.quote(targetTable)
+        }(${this.quote(targetPkInfo.column)}) ON DELETE CASCADE,\n` +
+        `  UNIQUE (${this.quote(sourceCol)}, ${this.quote(targetCol)})\n` +
+        `)`;
+      this.execute(m2mSql);
+    }
+
     await Promise.resolve();
   }
 
   /**
-   * Add a new column to an existing table.
-   *
-   * @param model - The model class that owns the field.
-   * @param fieldName - The model property name of the field to add.
+   * Drop a table by model class or table name.
+   */
+  async dropTable(modelOrTableName: typeof Model | string): Promise<void> {
+    const tableName = typeof modelOrTableName === "string"
+      ? modelOrTableName
+      : modelOrTableName.getTableName();
+
+    // If a Model class was given, also drop auto-created M2M through tables
+    if (typeof modelOrTableName !== "string") {
+      try {
+        // deno-lint-ignore no-explicit-any
+        const instance = new (modelOrTableName as any)();
+        for (const [fieldName, field] of Object.entries(instance)) {
+          if (fieldName.startsWith("_") || fieldName === "pk") continue;
+          if (getFieldType(field) === "ManyToManyField") {
+            const opts = getFieldOptions(field);
+            if (!opts.through && opts.autoCreated !== false) {
+              this.execute(
+                `DROP TABLE IF EXISTS ${
+                  this.quote(`${tableName}_${fieldName}`)
+                }`,
+              );
+            }
+          }
+        }
+      } catch {
+        // Ignore instantiation errors during drop
+      }
+    }
+
+    this.execute(`DROP TABLE IF EXISTS ${this.quote(tableName)}`);
+    await Promise.resolve();
+  }
+
+  /**
+   * Rename a table (requires SQLite ≥ 3.25.0).
+   */
+  async renameTable(oldName: string, newName: string): Promise<void> {
+    this.execute(
+      `ALTER TABLE ${this.quote(oldName)} RENAME TO ${this.quote(newName)}`,
+    );
+    await Promise.resolve();
+  }
+
+  /**
+   * Check whether a table exists in the database.
+   */
+  async tableExists(tableName: string): Promise<boolean> {
+    if (this._dryRun) return false;
+    const rows = this._db.prepare<{ cnt: number }>(
+      `SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type='table' AND name=?`,
+    ).all(tableName);
+    await Promise.resolve();
+    return (rows[0]?.cnt ?? 0) > 0;
+  }
+
+  /**
+   * Check whether a column exists in the given table.
+   */
+  async columnExists(
+    tableName: string,
+    columnName: string,
+  ): Promise<boolean> {
+    if (this._dryRun) return false;
+    const rows = this._db.prepare<{ name: string }>(
+      `PRAGMA table_info(${this.quote(tableName)})`,
+    ).all();
+    await Promise.resolve();
+    return rows.some((r) => r.name === columnName);
+  }
+
+  // ==========================================================================
+  // Field & Column Operations
+  // ==========================================================================
+
+  /**
+   * Add a field defined on a model to an existing table.
    */
   async addField(model: typeof Model, fieldName: string): Promise<void> {
     const tableName = model.getTableName();
@@ -354,92 +552,211 @@ export class SQLiteSchemaEditor implements SchemaEditor {
       throw new Error(`Field ${fieldName} not found on model ${model.name}`);
     }
 
+    await this.addColumn(tableName, fieldName, field as AnyField);
+  }
+
+  /**
+   * Remove a field from a model's table (SQLite ≥ 3.35.0 `DROP COLUMN`).
+   */
+  async removeField(model: typeof Model, fieldName: string): Promise<void> {
+    const tableName = model.getTableName();
+    // deno-lint-ignore no-explicit-any
+    const instance = new (model as any)();
+    if (typeof instance.getFields === "function") {
+      instance.getFields();
+    }
+    const columnName = this.resolveColumnName(instance, fieldName);
+    await this.dropColumn(tableName, columnName);
+  }
+
+  /**
+   * Add a column to an existing table.
+   */
+  async addColumn(
+    tableName: string,
+    columnName: string,
+    field: AnyField,
+  ): Promise<void> {
     const fieldType = getFieldType(field);
     if (!fieldType) {
-      throw new Error(`Cannot determine type for field ${fieldName}`);
+      throw new Error(`Cannot determine type for field "${columnName}"`);
     }
 
-    const columnDef = this.buildColumnDefinition(fieldName, fieldType, field);
+    const columnDef = this.buildColumnDefinition(columnName, fieldType, field);
     if (!columnDef) {
-      throw new Error(`Cannot build column definition for field ${fieldName}`);
+      throw new Error(
+        `Cannot build column definition for field "${columnName}" (type: ${fieldType})`,
+      );
     }
 
-    this._db.exec(
+    this.execute(
       `ALTER TABLE ${this.quote(tableName)} ADD COLUMN ${columnDef}`,
     );
     await Promise.resolve();
   }
 
   /**
-   * Remove a column from a table.
-   *
-   * **SQLite limitation:** SQLite does not support `DROP COLUMN` in older
-   * versions (< 3.35.0). This method throws an error to make the limitation
-   * explicit; callers should recreate the table instead.
-   *
-   * @throws {Error} Always throws — use table recreation for column removal.
+   * Drop a column from a table (requires SQLite ≥ 3.35.0).
    */
-  async removeField(_model: typeof Model, fieldName: string): Promise<void> {
+  async dropColumn(tableName: string, columnName: string): Promise<void> {
+    this.execute(
+      `ALTER TABLE ${this.quote(tableName)} DROP COLUMN ${
+        this.quote(columnName)
+      }`,
+    );
+    await Promise.resolve();
+  }
+
+  /**
+   * Rename a column (requires SQLite ≥ 3.25.0).
+   */
+  async renameColumn(
+    tableName: string,
+    oldName: string,
+    newName: string,
+  ): Promise<void> {
+    this.execute(
+      `ALTER TABLE ${this.quote(tableName)} RENAME COLUMN ${
+        this.quote(oldName)
+      } TO ${this.quote(newName)}`,
+    );
+    await Promise.resolve();
+  }
+
+  /**
+   * Alter a column's type or constraints.
+   *
+   * SQLite does not support `ALTER COLUMN` directly; migrations use
+   * `MigrationSchemaEditor.alterField()` (add temp → copy → deprecate → rename).
+   */
+  async alterColumn(
+    _tableName: string,
+    columnName: string,
+    _field: AnyField,
+  ): Promise<void> {
     await Promise.resolve();
     throw new Error(
-      `SQLite does not support DROP COLUMN for field "${fieldName}". ` +
-        `Recreate the table with the desired schema instead.`,
+      `SQLite does not support ALTER COLUMN for column "${columnName}". ` +
+        `Use MigrationSchemaEditor.alterField() or recreate the table instead.`,
     );
   }
 
+  // ==========================================================================
+  // Index Operations
+  // ==========================================================================
+
   /**
-   * Create an index on one or more columns.
-   *
-   * @param model - The model class that owns the table.
-   * @param fields - The field names to index.
-   * @param options - Optional index name and uniqueness flag.
+   * Create an index on a model or table.
    */
   async createIndex(
-    model: typeof Model,
-    fields: string[],
-    options?: { name?: string; unique?: boolean },
+    modelOrTable: typeof Model | string,
+    columns: string[],
+    options?: CreateIndexOptions,
   ): Promise<void> {
-    const tableName = model.getTableName();
-    const indexName = options?.name ?? `idx_${tableName}_${fields.join("_")}`;
+    const tableName = typeof modelOrTable === "string"
+      ? modelOrTable
+      : modelOrTable.getTableName();
+    const indexName = options?.name ?? `idx_${tableName}_${columns.join("_")}`;
     const unique = options?.unique ? "UNIQUE " : "";
-    const columns = fields.map((f) => this.quote(f)).join(", ");
+    const columnList = columns.map((c) => this.quote(c)).join(", ");
 
-    this._db.exec(
-      `CREATE ${unique}INDEX IF NOT EXISTS ${this.quote(indexName)} ` +
-        `ON ${this.quote(tableName)} (${columns})`,
+    let sql = `CREATE ${unique}INDEX IF NOT EXISTS ${this.quote(indexName)} ` +
+      `ON ${this.quote(tableName)} (${columnList})`;
+    if (options?.where) {
+      sql += ` WHERE ${options.where}`;
+    }
+
+    this.execute(sql);
+    await Promise.resolve();
+  }
+
+  /**
+   * Drop an index by `(indexName)` or `(model, indexName)`.
+   */
+  async dropIndex(
+    modelOrIndexName: typeof Model | string,
+    indexName?: string,
+  ): Promise<void> {
+    const resolved = typeof modelOrIndexName === "string"
+      ? modelOrIndexName
+      : (indexName ?? "");
+    this.execute(`DROP INDEX IF EXISTS ${this.quote(resolved)}`);
+    await Promise.resolve();
+  }
+
+  // ==========================================================================
+  // Data Operations
+  // ==========================================================================
+
+  /**
+   * Copy data from one column to another within the same table.
+   */
+  async copyColumnData(
+    tableName: string,
+    sourceColumn: string,
+    targetColumn: string,
+    transform?: string,
+  ): Promise<void> {
+    const source = transform ?? this.quote(sourceColumn);
+    this.execute(
+      `UPDATE ${this.quote(tableName)} SET ${
+        this.quote(targetColumn)
+      } = ${source}`,
     );
     await Promise.resolve();
   }
 
+  // ==========================================================================
+  // Constraint Operations
+  // ==========================================================================
+
   /**
-   * Drop an index by name.
+   * Add a foreign key constraint.
    *
-   * @param _model - Unused; indexes in SQLite are database-global by name.
-   * @param indexName - The name of the index to drop.
+   * SQLite does not support adding foreign keys via `ALTER TABLE`; declare FKs
+   * in `CREATE TABLE` via {@link createTable}.
    */
-  async dropIndex(_model: typeof Model, indexName: string): Promise<void> {
-    this._db.exec(`DROP INDEX IF EXISTS ${this.quote(indexName)}`);
+  async addForeignKey(
+    _tableName: string,
+    _columnName: string,
+    _referencedTable: string,
+    _referencedColumn: string,
+    _onDelete = "CASCADE",
+  ): Promise<void> {
     await Promise.resolve();
   }
 
   /**
-   * Check whether a table exists in the database.
-   *
-   * @param tableName - The table name to check.
-   * @returns `true` if the table exists, `false` otherwise.
+   * Drop a named constraint (no-op on SQLite).
    */
-  async tableExists(tableName: string): Promise<boolean> {
-    const rows = this._db.prepare<{ cnt: number }>(
-      `SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type='table' AND name=?`,
-    ).all(tableName);
+  async dropConstraint(
+    _tableName: string,
+    _constraintName: string,
+  ): Promise<void> {
     await Promise.resolve();
-    return (rows[0]?.cnt ?? 0) > 0;
+  }
+
+  // ==========================================================================
+  // Raw SQL & Introspection
+  // ==========================================================================
+
+  /**
+   * Execute a raw SQL statement.
+   */
+  async executeRaw(sql: string, _params?: unknown[]): Promise<void> {
+    this.execute(sql);
+    await Promise.resolve();
+  }
+
+  /**
+   * Return all SQL statements collected so far (useful in `dryRun` mode).
+   */
+  getGeneratedSQL(): SQLStatement[] {
+    return [...this._statements];
   }
 
   /**
    * Get all table names in the database.
-   *
-   * @returns An array of table name strings.
    */
   async getTables(): Promise<string[]> {
     const rows = this._db.prepare<{ name: string }>(
@@ -451,9 +768,6 @@ export class SQLiteSchemaEditor implements SchemaEditor {
 
   /**
    * Get column information for a table.
-   *
-   * @param tableName - The table to introspect.
-   * @returns An array of column descriptors.
    */
   async getColumns(tableName: string): Promise<
     Array<{

@@ -14,11 +14,16 @@ import {
   ForeignKey,
   ManyToManyField,
   ManyToManyManager,
+  type OnDelete,
   RelatedManager,
+  setModelBase,
   setModelResolver,
 } from "../fields/relations.ts";
 import type { DatabaseBackend } from "../backends/backend.ts";
 import { getBackend, getBackendByName, isInitialized } from "../setup.ts";
+import { postSave, preSave } from "../../signals/mod.ts";
+import { ValidationError } from "../../exceptions/mod.ts";
+import { Collector } from "./collector.ts";
 
 export type { Field } from "../fields/field.ts";
 export { RelatedManager } from "../fields/relations.ts";
@@ -156,7 +161,7 @@ export type CreateData = Record<string, unknown>;
  * Registry for all defined models
  */
 /**
- * Reverse relation definition
+ * Reverse relation definition (ForeignKey `relatedName`)
  */
 export interface ReverseRelationDef {
   /** Name of the reverse relation (relatedName from ForeignKey) */
@@ -168,11 +173,51 @@ export interface ReverseRelationDef {
 }
 
 /**
+ * Incoming ForeignKey definition tracked for `OnDelete` enforcement and `Collector`.
+ */
+export interface IncomingForeignKeyDef {
+  /** Name of the source model that declares the ForeignKey. */
+  sourceModelName: string;
+  /** Name of the ForeignKey field on the source model. */
+  fieldName: string;
+  /** Database column name on the source model (e.g. `author_id`). */
+  columnName: string;
+  /** Target field name on the referenced model (defaults to `"id"`). */
+  toField: string;
+  /** `OnDelete` behavior policy (`CASCADE`, `PROTECT`, `SET_NULL`, `SET_DEFAULT`, `DO_NOTHING`). */
+  onDelete: OnDelete;
+}
+
+/**
+ * Reverse ManyToMany relation definition (ManyToManyField `relatedName`).
+ */
+export interface ReverseManyToManyDef {
+  /** Name of the reverse relation on the target model. */
+  relatedName: string;
+  /** Name of the model that declared the ManyToManyField. */
+  sourceModelName: string;
+  /** Name of the ManyToManyField on the source model. */
+  fieldName: string;
+}
+
+/**
+ * Check whether a model class is explicitly marked as `abstract: true` in its
+ * own `static meta` (concrete subclasses do not inherit `abstract: true`,
+ * matching Django semantics).
+ */
+export function isAbstractModel(model: unknown): boolean {
+  if (!model || typeof model !== "function") return false;
+  return Object.prototype.hasOwnProperty.call(model, "meta") &&
+    Boolean((model as unknown as { meta?: ModelMeta }).meta?.abstract);
+}
+
+/**
  * Global registry of model classes known to the ORM.
  *
  * The registry is responsible for:
  * - making string-based relation references resolvable
  * - recording reverse relations declared via `relatedName`
+ * - tracking incoming ForeignKey references for `OnDelete` / `Collector`
  * - exposing model lookups needed by hydration and proxy-based access
  */
 export class ModelRegistry {
@@ -185,6 +230,16 @@ export class ModelRegistry {
    * Value: array of reverse relation definitions
    */
   private _reverseRelations: Map<string, ReverseRelationDef[]> = new Map();
+  /**
+   * Map of target model name -> all incoming ForeignKey / OneToOneField definitions
+   * (regardless of whether `relatedName` was set).
+   */
+  private _incomingForeignKeys: Map<string, IncomingForeignKeyDef[]> =
+    new Map();
+  /**
+   * Map of target model name -> reverse ManyToMany relations pointing to it.
+   */
+  private _reverseManyToMany: Map<string, ReverseManyToManyDef[]> = new Map();
 
   private constructor() {}
 
@@ -198,6 +253,7 @@ export class ModelRegistry {
       // so that string-based model references can be resolved lazily on any instance,
       // without requiring setRelatedModel() to have been called on that specific instance.
       setModelResolver((name: string) => ModelRegistry._instance.get(name));
+      setModelBase(Model);
     }
     return ModelRegistry._instance;
   }
@@ -219,7 +275,9 @@ export class ModelRegistry {
     }
 
     this._models.set(name, model);
-    this._resolveRelations(model);
+    if (!isAbstractModel(model)) {
+      this._resolveRelations(model);
+    }
   }
 
   /**
@@ -251,6 +309,24 @@ export class ModelRegistry {
   }
 
   /**
+   * Get all incoming ForeignKey / OneToOneField references pointing to a model.
+   *
+   * @param modelName - Target model class name
+   */
+  getIncomingForeignKeys(modelName: string): IncomingForeignKeyDef[] {
+    return this._incomingForeignKeys.get(modelName) || [];
+  }
+
+  /**
+   * Get reverse ManyToMany relations pointing to a model.
+   *
+   * @param modelName - Target model class name
+   */
+  getReverseManyToMany(modelName: string): ReverseManyToManyDef[] {
+    return this._reverseManyToMany.get(modelName) || [];
+  }
+
+  /**
    * Register a reverse relation
    *
    * @param targetModelName - Name of the model the FK points to
@@ -271,6 +347,39 @@ export class ModelRegistry {
     if (!alreadyExists) {
       existing.push(def);
       this._reverseRelations.set(targetModelName, existing);
+    }
+  }
+
+  private _registerIncomingForeignKey(
+    targetModelName: string,
+    def: IncomingForeignKeyDef,
+  ): void {
+    const existing = this._incomingForeignKeys.get(targetModelName) || [];
+    const alreadyExists = existing.some(
+      (fk) =>
+        fk.sourceModelName === def.sourceModelName &&
+        fk.fieldName === def.fieldName,
+    );
+    if (!alreadyExists) {
+      existing.push(def);
+      this._incomingForeignKeys.set(targetModelName, existing);
+    }
+  }
+
+  private _registerReverseManyToMany(
+    targetModelName: string,
+    def: ReverseManyToManyDef,
+  ): void {
+    const existing = this._reverseManyToMany.get(targetModelName) || [];
+    const alreadyExists = existing.some(
+      (r) =>
+        r.relatedName === def.relatedName &&
+        r.sourceModelName === def.sourceModelName &&
+        r.fieldName === def.fieldName,
+    );
+    if (!alreadyExists) {
+      existing.push(def);
+      this._reverseManyToMany.set(targetModelName, existing);
     }
   }
 
@@ -305,28 +414,51 @@ export class ModelRegistry {
             targetModelName = relatedModel.name;
           }
 
-          // Register reverse relation if relatedName is defined
-          if (targetModelName && field.relatedName) {
-            this._registerReverseRelation(targetModelName, {
-              relatedName: field.relatedName,
-              relatedModelName: modelName,
-              fieldName: fieldName,
+          if (targetModelName) {
+            // Track incoming FK for Collector / OnDelete enforcement
+            this._registerIncomingForeignKey(targetModelName, {
+              sourceModelName: modelName,
+              fieldName,
+              columnName: field.getColumnName(),
+              toField: field.toField,
+              onDelete: field.onDelete,
             });
+
+            // Register reverse relation if relatedName is defined
+            if (field.relatedName) {
+              this._registerReverseRelation(targetModelName, {
+                relatedName: field.relatedName,
+                relatedModelName: modelName,
+                fieldName: fieldName,
+              });
+            }
           }
         } else if (field instanceof ManyToManyField) {
           // Try to resolve string references for ManyToMany
           const relatedModel = field.getRelatedModel();
+          let targetModelName: string | undefined;
+
           if (
             !relatedModel &&
             typeof (field as ManyToManyField<unknown>).relatedModel === "string"
           ) {
-            const relatedModelName = (field as ManyToManyField<unknown>)
+            targetModelName = (field as ManyToManyField<unknown>)
               .relatedModel as string;
-            const resolved = this._models.get(relatedModelName);
+            const resolved = this._models.get(targetModelName);
             if (resolved) {
               // deno-lint-ignore no-explicit-any
               (field as any).setRelatedModel(resolved);
             }
+          } else if (relatedModel) {
+            targetModelName = relatedModel.name;
+          }
+
+          if (targetModelName && field.relatedName) {
+            this._registerReverseManyToMany(targetModelName, {
+              relatedName: field.relatedName,
+              sourceModelName: modelName,
+              fieldName,
+            });
           }
         }
       }
@@ -413,16 +545,32 @@ export abstract class Model {
     return new Proxy(this, {
       get(target, prop, receiver) {
         // First, try to get the property normally
-        const value = Reflect.get(target, prop, receiver);
+        let value = Reflect.get(target, prop, receiver);
+        if (value instanceof ManyToManyField && !value.getManager()) {
+          target._ensureFieldsInitialized();
+        }
         if (value !== undefined) {
           return value;
         }
 
-        // If property is a string and not found, check if it's a reverse relation
+        // If property is a string and not found, check if it's a lazy _set manager or reverse relation
         if (typeof prop === "string" && !prop.startsWith("_")) {
+          if (prop.endsWith("_set") && !target._fieldsInitialized) {
+            target._ensureFieldsInitialized();
+            value = Reflect.get(target, prop, receiver);
+            if (value !== undefined) {
+              return value;
+            }
+          }
+
           const manager = target.getRelatedManager(prop);
           if (manager) {
             return manager;
+          }
+
+          const m2mManager = target.getReverseManyToManyManager(prop);
+          if (m2mManager) {
+            return m2mManager;
           }
         }
 
@@ -473,8 +621,10 @@ export abstract class Model {
 
         // Handle ManyToMany fields specially
         if (value instanceof ManyToManyField) {
-          // Create a ManyToManyManager for this field
+          // Create a ManyToManyManager for this field and bind it to both the
+          // field itself (`instance.tags.add(...)`) and `${key}_set`
           const manager = new ManyToManyManager(this, value);
+          value.setManager(manager);
           Object.defineProperty(this, `${key}_set`, {
             value: manager,
             writable: false,
@@ -494,6 +644,12 @@ export abstract class Model {
    * Cache for RelatedManager instances (created lazily)
    */
   private _relatedManagers: Map<string, RelatedManager<Model>> = new Map();
+
+  /**
+   * Cache for reverse ManyToManyManager instances (created lazily)
+   */
+  private _reverseM2mManagers: Map<string, ManyToManyManager<Model>> =
+    new Map();
 
   /**
    * Get a reverse relation manager by name
@@ -536,6 +692,45 @@ export abstract class Model {
     // Cache it
     this._relatedManagers.set(relatedName, manager);
 
+    return manager;
+  }
+
+  /**
+   * Get a reverse ManyToManyManager by `relatedName` (declared on another
+   * model's `ManyToManyField`).
+   */
+  getReverseManyToManyManager(
+    relatedName: string,
+  ): ManyToManyManager<Model> | undefined {
+    const constructor = Object.getPrototypeOf(this).constructor;
+    const modelName = constructor.name;
+
+    if (this._reverseM2mManagers.has(relatedName)) {
+      return this._reverseM2mManagers.get(relatedName);
+    }
+
+    const reverseM2ms = ModelRegistry.instance.getReverseManyToMany(modelName);
+    const def = reverseM2ms.find((r) => r.relatedName === relatedName);
+    if (!def) {
+      return undefined;
+    }
+
+    const sourceModelClass = ModelRegistry.instance.get(def.sourceModelName);
+    if (!sourceModelClass) {
+      return undefined;
+    }
+
+    const sourceSample = new sourceModelClass();
+    const field = sourceSample.getFields()[def.fieldName];
+    if (!(field instanceof ManyToManyField)) {
+      return undefined;
+    }
+
+    const manager = new ManyToManyManager<Model>(this, field, {
+      reverseSourceModelClass: sourceModelClass,
+      reverseFieldName: def.fieldName,
+    });
+    this._reverseM2mManagers.set(relatedName, manager);
     return manager;
   }
 
@@ -716,9 +911,22 @@ export abstract class Model {
     const fields = this.getFields();
 
     for (const [key, field] of Object.entries(fields)) {
-      const result = field.validate(field.get());
-      if (!result.valid) {
-        errors[key] = result.errors;
+      if (!field.contributesToColumns()) continue;
+      if (
+        field instanceof AutoField &&
+        !this._persisted &&
+        (field.get() === null || field.get() === undefined)
+      ) {
+        continue;
+      }
+      const val = field instanceof ForeignKey ? field.id : field.get();
+      try {
+        const result = field.validate(val as never);
+        if (!result.valid) {
+          errors[key] = result.errors;
+        }
+      } catch (err) {
+        errors[key] = [err instanceof Error ? err.message : String(err)];
       }
     }
 
@@ -726,6 +934,274 @@ export abstract class Model {
       valid: Object.keys(errors).length === 0,
       errors,
     };
+  }
+
+  /**
+   * Hook for custom model-wide validation (mirrors Django's `Model.clean()`).
+   *
+   * Override in subclasses and throw a {@link ValidationError} when cross-field
+   * invariants are violated.
+   */
+  clean(): void | Promise<void> {
+    // Subclasses may override
+  }
+
+  /**
+   * Validate all column fields on this model instance (mirrors Django's
+   * `Model.clean_fields()`).
+   *
+   * @param exclude Optional field names to skip during validation.
+   * @throws {ValidationError} When one or more fields fail validation.
+   */
+  cleanFields(exclude: string[] = []): void {
+    this._ensureFieldsInitialized();
+    const excludeSet = new Set(exclude);
+    const errors: Record<string, string[]> = {};
+    const fields = this.getColumnFields();
+
+    for (const [key, field] of Object.entries(fields)) {
+      if (excludeSet.has(key)) continue;
+
+      // Skip auto-generated primary keys on unsaved instances
+      if (
+        field instanceof AutoField &&
+        !this._persisted &&
+        (field.get() === null || field.get() === undefined)
+      ) {
+        continue;
+      }
+
+      const value = field instanceof ForeignKey ? field.id : field.get();
+
+      try {
+        const result = field.validate(value as never);
+        if (!result.valid) {
+          errors[key] = result.errors;
+        }
+      } catch (err) {
+        errors[key] = [err instanceof Error ? err.message : String(err)];
+      }
+    }
+
+    if (Object.keys(errors).length > 0) {
+      throw new ValidationError(errors);
+    }
+  }
+
+  /**
+   * Validate field-level `unique: true` constraints and `ModelMeta.uniqueTogether`
+   * constraints against the database (mirrors Django's `Model.validate_unique()`).
+   *
+   * @param exclude Optional field names to skip.
+   * @param options Optional backend override (`{ using }`).
+   * @throws {ValidationError} When a uniqueness constraint would be violated.
+   */
+  async validateUnique(
+    exclude: string[] = [],
+    options?: { using?: DatabaseBackend | string },
+  ): Promise<void> {
+    this._ensureFieldsInitialized();
+    const excludeSet = new Set(exclude);
+    const errors: Record<string, string[]> = {};
+
+    let backend: DatabaseBackend;
+    try {
+      backend = this._resolveBackend(options?.using);
+    } catch {
+      // No backend configured — skip DB uniqueness checks
+      return;
+    }
+
+    const ModelClass = this.constructor as new () => Model;
+    const fields = this.getColumnFields();
+    const pkField = this.getPrimaryKeyField();
+    const pkCol = pkField?.getColumnName() ?? "id";
+    const ownPk = this.pk;
+    const hasOwnPk = this._persisted && ownPk !== null && ownPk !== undefined;
+
+    const addError = (key: string, msg: string) => {
+      if (!errors[key]) errors[key] = [];
+      errors[key].push(msg);
+    };
+
+    // 1. Single-field `unique: true` checks
+    for (const [key, field] of Object.entries(fields)) {
+      if (excludeSet.has(key)) continue;
+      if (!field.options.unique || field.options.primaryKey) continue;
+
+      const colName = field.getColumnName();
+      const rawVal = field instanceof ForeignKey ? field.id : field.get();
+      if (rawVal === null || rawVal === undefined) continue;
+
+      const filters = [
+        {
+          field: colName,
+          lookup: "exact" as const,
+          value: rawVal,
+          negated: false,
+        },
+      ];
+      if (hasOwnPk) {
+        filters.push({
+          field: pkCol,
+          lookup: "exact" as const,
+          value: ownPk,
+          negated: true,
+        });
+      }
+
+      const existingCount = await backend.count({
+        model: ModelClass,
+        filters,
+        qFilters: [],
+        ordering: [],
+        selectFields: [],
+        deferFields: [],
+        selectRelated: [],
+        prefetchRelated: [],
+        annotations: {},
+        distinctFields: [],
+        limit: 1,
+        offset: null,
+        reversed: false,
+      });
+
+      if (existingCount > 0) {
+        addError(
+          key,
+          `${this.constructor.name} with this ${key} already exists.`,
+        );
+      }
+    }
+
+    // 2. ModelMeta.uniqueTogether checks
+    const meta = (this.constructor as typeof Model).meta ?? {};
+    if (meta.uniqueTogether && meta.uniqueTogether.length > 0) {
+      for (const tuple of meta.uniqueTogether) {
+        if (tuple.length === 0) continue;
+        if (tuple.some((f) => excludeSet.has(f))) continue;
+
+        const filters: Array<{
+          field: string;
+          lookup: "exact";
+          value: unknown;
+          negated: boolean;
+        }> = [];
+        let skipTuple = false;
+
+        for (const fieldName of tuple) {
+          const field = fields[fieldName];
+          if (!field) {
+            skipTuple = true;
+            break;
+          }
+          const rawVal = field instanceof ForeignKey ? field.id : field.get();
+          if (rawVal === null || rawVal === undefined) {
+            // SQL UNIQUE treats NULLs as distinct
+            skipTuple = true;
+            break;
+          }
+          filters.push({
+            field: field.getColumnName(),
+            lookup: "exact",
+            value: rawVal,
+            negated: false,
+          });
+        }
+
+        if (skipTuple || filters.length === 0) continue;
+
+        if (hasOwnPk) {
+          filters.push({
+            field: pkCol,
+            lookup: "exact",
+            value: ownPk,
+            negated: true,
+          });
+        }
+
+        const existingCount = await backend.count({
+          model: ModelClass,
+          filters,
+          qFilters: [],
+          ordering: [],
+          selectFields: [],
+          deferFields: [],
+          selectRelated: [],
+          prefetchRelated: [],
+          annotations: {},
+          distinctFields: [],
+          limit: 1,
+          offset: null,
+          reversed: false,
+        });
+
+        if (existingCount > 0) {
+          addError(
+            "__all__",
+            `${this.constructor.name} with this ${
+              tuple.join(" and ")
+            } already exists.`,
+          );
+        }
+      }
+    }
+
+    if (Object.keys(errors).length > 0) {
+      throw new ValidationError(errors);
+    }
+  }
+
+  /**
+   * Run full Django-style model validation:
+   * 1. `cleanFields(exclude)`
+   * 2. `clean()`
+   * 3. `validateUnique(exclude)` (unless `options.validateUnique === false`)
+   *
+   * Aggregates all errors into a single {@link ValidationError}.
+   */
+  async fullClean(options?: {
+    exclude?: string[];
+    validateUnique?: boolean;
+    using?: DatabaseBackend | string;
+  }): Promise<void> {
+    const exclude = options?.exclude ?? [];
+    const errors: Record<string, string[]> = {};
+
+    const mergeError = (err: unknown) => {
+      if (err instanceof ValidationError) {
+        for (const [k, msgs] of Object.entries(err.errorDict)) {
+          if (!errors[k]) errors[k] = [];
+          errors[k].push(...msgs);
+        }
+      } else {
+        throw err;
+      }
+    };
+
+    try {
+      this.cleanFields(exclude);
+    } catch (err) {
+      mergeError(err);
+    }
+
+    try {
+      await this.clean();
+    } catch (err) {
+      mergeError(err);
+    }
+
+    if (options?.validateUnique !== false) {
+      try {
+        await this.validateUnique(exclude, { using: options?.using });
+      } catch (err) {
+        mergeError(err);
+      }
+    }
+
+    if (Object.keys(errors).length > 0) {
+      throw new ValidationError(errors);
+    }
   }
 
   /**
@@ -870,6 +1346,12 @@ export abstract class Model {
    * ```
    */
   async save(options?: ModelOperationOptions): Promise<this> {
+    if (isAbstractModel(this.constructor)) {
+      throw new Error(
+        `Cannot save abstract model '${this.constructor.name}'.`,
+      );
+    }
+
     this._ensureFieldsInitialized();
 
     const forceInsert = options?.forceInsert === true;
@@ -885,12 +1367,25 @@ export abstract class Model {
       throw new Error("Cannot forceInsert when updateFields is specified");
     }
 
-    // Validate file fields before persisting
-    this._validateFileFields();
-
     const backend = this._resolveBackend(options?.using);
+    const usingName = typeof options?.using === "string"
+      ? options.using
+      : undefined;
     const pk = this.pk;
     const hasPk = pk !== null && pk !== undefined;
+    const isCreate = forceInsert ||
+      (!forceUpdate && !hasUpdateFields && (!this._persisted || !hasPk));
+
+    // Emit preSave signal before validation/write so receivers can mutate fields
+    await preSave.send(this.constructor, {
+      instance: this,
+      created: isCreate,
+      updateFields: options?.updateFields,
+      using: usingName,
+    });
+
+    // Validate file fields before persisting
+    this._validateFileFields();
 
     if (forceInsert) {
       const savedData = await backend.insert(this);
@@ -921,24 +1416,35 @@ export abstract class Model {
     }
 
     this.clearDirty();
+
+    // Emit postSave signal after persistence succeeds
+    await postSave.send(this.constructor, {
+      instance: this,
+      created: isCreate,
+      updateFields: options?.updateFields,
+      using: usingName,
+    });
+
     return this;
   }
 
   /**
-   * Delete this model instance from the database
+   * Delete this model instance from the database.
+   *
+   * Enforces `OnDelete` policies (`CASCADE`, `PROTECT`, `SET_NULL`,
+   * `SET_DEFAULT`, `DO_NOTHING`) via {@link Collector}, cleans up
+   * auto-created many-to-many junction rows, and emits `preDelete` and
+   * `postDelete` signals.
    *
    * @param options - Options including which backend to use
-   *
-   * @example
-   * ```ts
-   * await article.delete();
-   *
-   * // Delete from a specific backend
-   * await article.delete({ using: "rest" });
-   * await article.delete({ using: myRestBackend });
-   * ```
    */
   async delete(options?: ModelOperationOptions): Promise<void> {
+    if (isAbstractModel(this.constructor)) {
+      throw new Error(
+        `Cannot delete abstract model '${this.constructor.name}'.`,
+      );
+    }
+
     this._ensureFieldsInitialized();
 
     const pk = this.pk;
@@ -947,8 +1453,13 @@ export abstract class Model {
     }
 
     const backend = this._resolveBackend(options?.using);
-    await backend.delete(this);
-    this._persisted = false;
+    const usingName = typeof options?.using === "string"
+      ? options.using
+      : undefined;
+
+    const collector = new Collector(backend, usingName);
+    await collector.collect([this]);
+    await collector.delete();
   }
 
   /**

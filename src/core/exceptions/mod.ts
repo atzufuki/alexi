@@ -101,3 +101,43 @@ export class MiddlewareNotUsed extends Error {
     this.name = "MiddlewareNotUsed";
   }
 }
+
+/**
+ * Raised when model or field validation fails (e.g. from `Model.clean()`,
+ * `Model.cleanFields()`, `Model.validateUnique()`, or `Model.fullClean()`).
+ *
+ * Mirrors `django.core.exceptions.ValidationError`.
+ */
+export class ValidationError extends Error {
+  /** Mapping of field name (or `"__all__"` for non-field errors) to error messages. */
+  readonly errorDict: Record<string, string[]>;
+
+  constructor(
+    errors: string | string[] | Record<string, string | string[]>,
+  ) {
+    const errorDict: Record<string, string[]> = {};
+    if (typeof errors === "string") {
+      errorDict["__all__"] = [errors];
+    } else if (Array.isArray(errors)) {
+      errorDict["__all__"] = [...errors];
+    } else {
+      for (const [key, val] of Object.entries(errors)) {
+        errorDict[key] = Array.isArray(val) ? [...val] : [val];
+      }
+    }
+
+    const summary = Object.entries(errorDict)
+      .map(([k, msgs]) =>
+        k === "__all__" ? msgs.join("; ") : `${k}: ${msgs.join("; ")}`
+      )
+      .join(" | ");
+    super(summary || "Validation error");
+    this.name = "ValidationError";
+    this.errorDict = errorDict;
+  }
+
+  /** Flat list of all error messages across all fields. */
+  get messages(): string[] {
+    return Object.values(this.errorDict).flat();
+  }
+}

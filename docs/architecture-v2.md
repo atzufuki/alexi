@@ -246,20 +246,20 @@ Align core runtime semantics with Django:
 Replace stubs and unwired surfaces with real Django/DRF behavior:
 
 1. **ORM & Migrations (`@alexi/core/db`, `@alexi/db-postgres`,
-   `@alexi/db-sqlite`)**
-   - Context-bound `atomic()` via `AsyncLocalStorage` (server) with nested
-     `SAVEPOINT` support and `onCommit()`.
-   - Single unified `SchemaEditor` hierarchy (delete duplicate legacy schema
-     editors and dead `DenoKVSchemaEditor`); enforce `OnDelete` in SQL DDL and
-     ORM `Collector`; remove `PRAGMA writable_schema=ON`.
-   - Wire `makemigrations` `StateComparator`, fix cross-app migration dependency
-     planning, transactional `_applyMigration()`, and backend-agnostic
-     `cleanup()`.
-   - Implement `ModelMeta` (`ordering`, `indexes`, `uniqueTogether`,
-     `abstract`), `selectRelated` JOIN hydration, real `prefetchRelated`,
-     `ManyToManyField` through tables, `annotate()` `GROUP BY` + hydration,
-     signals (`preSave`/`postSave`/`preDelete`/`postDelete`),
-     `clean()`/`fullClean()`, and `F()` expressions.
+   `@alexi/db-sqlite`)** _(Complete)_
+   - [x] Context-bound `atomic()` via `AsyncLocalStorage` (server) with nested
+         `SAVEPOINT` support and `onCommit()`.
+   - [x] Single unified `SchemaEditor` hierarchy (delete duplicate legacy schema
+         editors and dead `DenoKVSchemaEditor`); enforce `OnDelete` in SQL DDL
+         and ORM `Collector`; remove `PRAGMA writable_schema=ON`.
+   - [x] Wire `makemigrations` `StateComparator`, fix cross-app migration
+         dependency planning, transactional `_applyMigration()`, and
+         backend-agnostic `cleanup()`.
+   - [x] Implement `ModelMeta` (`ordering`, `indexes`, `uniqueTogether`,
+         `abstract`), `selectRelated` JOIN hydration, real `prefetchRelated`,
+         `ManyToManyField` through tables, `annotate()` `GROUP BY` + hydration,
+         signals (`preSave`/`postSave`/`preDelete`/`postDelete`),
+         `clean()`/`fullClean()`, and `F()` expressions.
 2. **REST Framework (`@alexi/restframework`)**
    - Introduce `APIView`, `GenericAPIView`, `GenericViewSet`, real composable
      mixins, `APIException` hierarchy, centralized `exceptionHandler`, `status`

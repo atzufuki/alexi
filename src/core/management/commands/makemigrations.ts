@@ -13,11 +13,14 @@ import type {
   IArgumentParser,
 } from "../types.ts";
 import {
-  categorizeChanges,
+  buildProjectStateFromMigrations,
   type Change,
   formatChange,
+  MigrationLoader,
+  ProjectState,
   StateComparator,
 } from "../../db/migrations/mod.ts";
+import { isAbstractModel, Model, ModelRegistry } from "../../db/models/mod.ts";
 
 // =============================================================================
 // MakemigrationsCommand Class
@@ -101,6 +104,69 @@ export class MakemigrationsCommand extends BaseCommand {
     });
   }
 
+  /** Optional injected models map (`appLabel -> Model[]`) for programmatic use/tests. */
+  private _modelsOverride?: Map<string, Array<new () => Model>>;
+
+  /** Optional injected previous migration state for programmatic use/tests. */
+  private _fromStateOverride?: ProjectState;
+
+  /**
+   * Inject explicit models map (`appLabel -> Model[]`) instead of scanning disk
+   * or the global `ModelRegistry` (useful for tests and custom tooling).
+   */
+  setModels(models: Map<string, Array<new () => Model>>): void {
+    this._modelsOverride = models;
+  }
+
+  /**
+   * Inject an explicit prior migration {@link ProjectState} for comparison.
+   */
+  setMigrationState(state: ProjectState): void {
+    this._fromStateOverride = state;
+  }
+
+  /**
+   * Compare the schema reconstructed from existing migrations against current
+   * model definitions using {@link StateComparator}.
+   */
+  async detectChanges(options?: {
+    appLabel?: string;
+    migrationsDir?: string;
+    fromState?: ProjectState;
+    models?: Map<string, Array<new () => Model>>;
+  }): Promise<Change[]> {
+    const appLabel = options?.appLabel;
+    const baseDir = options?.migrationsDir ?? Deno.cwd();
+
+    // 1. Build prior state from existing migrations (or override)
+    let fromState = options?.fromState ?? this._fromStateOverride;
+    if (!fromState) {
+      const loader = new MigrationLoader();
+      try {
+        await loader.loadFromDirectory(baseDir);
+        const ordered = loader.getOrderedMigrations();
+        fromState = await buildProjectStateFromMigrations(ordered);
+      } catch {
+        fromState = ProjectState.empty();
+      }
+    }
+
+    // 2. Build target state from current model definitions
+    const modelsMap = options?.models ??
+      this._modelsOverride ??
+      await this._discoverModels(baseDir, appLabel);
+    const toState = ProjectState.fromModels(modelsMap);
+
+    // 3. Compare with StateComparator
+    const comparator = new StateComparator();
+    const allChanges = comparator.compare(fromState, toState);
+
+    if (appLabel) {
+      return allChanges.filter((c) => c.appLabel === appLabel);
+    }
+    return allChanges;
+  }
+
   // ===========================================================================
   // Command Execution
   // ===========================================================================
@@ -125,24 +191,45 @@ export class MakemigrationsCommand extends BaseCommand {
         migrationsDir,
       );
 
+      // Run StateComparator change detection (skipped only for --empty)
+      const detectedChanges = isEmpty
+        ? []
+        : await this.detectChanges({ appLabel, migrationsDir });
+
       if (checkOnly) {
-        // TODO: Implement change detection
-        this.stdout.log("Change detection not yet implemented.");
-        this.stdout.log("Create migrations manually using --empty flag.");
+        if (detectedChanges.length > 0) {
+          this.stdout.log("Unmigrated changes detected:");
+          for (const change of detectedChanges) {
+            this.stdout.log(`  - ${formatChange(change)}`);
+          }
+          return failure("Unmigrated changes detected.");
+        }
+        this.stdout.log("No changes detected.");
         return success();
       }
 
-      // Generate migration number
+      // When not creating an --empty migration and no explicit --name is given,
+      // exit cleanly if StateComparator found zero changes (matching Django).
+      if (!isEmpty && detectedChanges.length === 0 && !customName) {
+        this.stdout.log("No changes detected.");
+        return success();
+      }
+
+      // Generate migration number and descriptive name
       const nextNum = this._getNextMigrationNumber(existingMigrations);
-      const migrationName = customName ?? (isEmpty ? "auto" : "changes");
+      const migrationName = customName ??
+        (isEmpty
+          ? "auto"
+          : this._inferMigrationName(detectedChanges, existingMigrations));
       const fullName = `${nextNum}_${migrationName}`;
 
-      // Generate migration content
+      // Generate migration content with detected changes wired into template
       const content = this._generateMigrationTemplate(
         appLabel!,
         fullName,
         existingMigrations,
         isEmpty,
+        detectedChanges,
       );
 
       // Output or write
@@ -180,6 +267,136 @@ export class MakemigrationsCommand extends BaseCommand {
   // ===========================================================================
   // Helper Methods
   // ===========================================================================
+
+  private async _discoverModels(
+    baseDir: string,
+    appLabel?: string,
+  ): Promise<Map<string, Array<new () => Model>>> {
+    const modelsMap = new Map<string, Array<new () => Model>>();
+
+    const loadModelsFile = async (
+      filePath: string,
+      label: string,
+    ): Promise<boolean> => {
+      try {
+        const realPath = Deno.realPathSync(filePath).replace(/\\/g, "/");
+        const fileUrl = realPath.startsWith("/")
+          ? `file://${realPath}`
+          : `file:///${realPath}`;
+        const mod = await import(fileUrl);
+        const found: Array<new () => Model> = [];
+        for (const exported of Object.values(mod)) {
+          if (
+            typeof exported === "function" &&
+            exported.prototype instanceof Model &&
+            !isAbstractModel(exported)
+          ) {
+            found.push(exported as new () => Model);
+          }
+        }
+        if (found.length > 0) {
+          const existing = modelsMap.get(label) ?? [];
+          modelsMap.set(label, [...existing, ...found]);
+          return true;
+        }
+      } catch {
+        // File does not exist or failed to load
+      }
+      return false;
+    };
+
+    if (appLabel) {
+      const candidates = [
+        `${baseDir}/${appLabel}/models.ts`,
+        `${baseDir}/${appLabel}/models/mod.ts`,
+        `${baseDir}/apps/${appLabel}/models.ts`,
+        `${baseDir}/apps/${appLabel}/models/mod.ts`,
+      ];
+      for (const candidate of candidates) {
+        if (await loadModelsFile(candidate, appLabel)) {
+          break;
+        }
+      }
+    } else {
+      // Scan subdirectories for `<app>/models.ts` or `<app>/models/mod.ts`
+      const scanDirs = [baseDir, `${baseDir}/apps`];
+      for (const dir of scanDirs) {
+        try {
+          for await (const entry of Deno.readDir(dir)) {
+            if (!entry.isDirectory || entry.name.startsWith(".")) continue;
+            if (
+              !(await loadModelsFile(
+                `${dir}/${entry.name}/models.ts`,
+                entry.name,
+              ))
+            ) {
+              await loadModelsFile(
+                `${dir}/${entry.name}/models/mod.ts`,
+                entry.name,
+              );
+            }
+          }
+        } catch {
+          // Directory does not exist
+        }
+      }
+    }
+
+    // Fallback to globally registered models when no models file was discovered
+    // and an appLabel was explicitly provided
+    if (modelsMap.size === 0 && appLabel) {
+      const registered: Array<new () => Model> = [];
+      for (const modelClass of ModelRegistry.instance.getAll().values()) {
+        if (
+          typeof modelClass === "function" &&
+          modelClass.prototype instanceof Model &&
+          !isAbstractModel(modelClass)
+        ) {
+          registered.push(modelClass as new () => Model);
+        }
+      }
+      if (registered.length > 0) {
+        modelsMap.set(appLabel, registered);
+      }
+    }
+
+    return modelsMap;
+  }
+
+  private _inferMigrationName(
+    changes: Change[],
+    existingMigrations: string[],
+  ): string {
+    if (existingMigrations.length === 0) {
+      return "initial";
+    }
+    if (changes.length === 1) {
+      const c = changes[0];
+      switch (c.type) {
+        case "create_model":
+          return `create_${c.modelName.toLowerCase()}`;
+        case "delete_model":
+          return `delete_${c.modelName.toLowerCase()}`;
+        case "add_field":
+          return `add_${c.fieldName.toLowerCase()}`;
+        case "remove_field":
+          return `remove_${c.fieldName.toLowerCase()}`;
+        case "alter_field":
+          return `alter_${c.fieldName.toLowerCase()}`;
+        case "rename_field":
+          return `rename_${c.oldFieldName.toLowerCase()}_to_${c.newFieldName.toLowerCase()}`;
+        case "rename_model":
+          return `rename_${c.oldModelName.toLowerCase()}_to_${c.newModelName.toLowerCase()}`;
+        case "add_index":
+          return `add_index_${c.modelName.toLowerCase()}`;
+        case "remove_index":
+          return `remove_index_${c.modelName.toLowerCase()}`;
+        case "alter_unique_together":
+          return `alter_${c.modelName.toLowerCase()}_unique_together`;
+      }
+    }
+    return "auto";
+  }
 
   private async _findExistingMigrations(
     appLabel: string,
