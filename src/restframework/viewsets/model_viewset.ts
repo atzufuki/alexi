@@ -6,8 +6,8 @@
  * @module @alexi/restframework/viewsets/model_viewset
  */
 
-import type { DatabaseBackend, Model, QuerySet } from "@alexi/db";
-import { getBackend, isInitialized } from "@alexi/db";
+import type { DatabaseBackend, Model, QuerySet } from "@alexi/core/db";
+import { getBackend, isInitialized } from "@alexi/core/db";
 import type {
   FilterableViewSet,
   FilterBackend,
@@ -24,7 +24,7 @@ import {
 } from "../serializers/serializer.ts";
 import { type HttpMethod, ViewSet, type ViewSetContext } from "./viewset.ts";
 
-export type { DatabaseBackend, Model, QuerySet } from "@alexi/db";
+export type { DatabaseBackend, Model, QuerySet } from "@alexi/core/db";
 
 // ============================================================================
 // Types

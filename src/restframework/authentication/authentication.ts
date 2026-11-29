@@ -7,7 +7,7 @@
  * @module @alexi/restframework/authentication/authentication
  */
 
-import { getSecretKey, verifyJWT } from "@alexi/auth/jwt";
+import { getSecretKey, verifyJWT } from "@alexi/core/auth/jwt";
 import type { ViewSetContext } from "../viewsets/viewset.ts";
 
 export type { ViewSetContext } from "../viewsets/viewset.ts";

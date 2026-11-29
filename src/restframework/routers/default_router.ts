@@ -6,7 +6,7 @@
  * @module @alexi/restframework/routers/default_router
  */
 
-import { path, type URLPattern } from "@alexi/urls";
+import { path, type URLPattern } from "@alexi/core/urls";
 import {
   type ActionMetadata,
   getActions,
@@ -14,7 +14,7 @@ import {
   ViewSet,
 } from "../viewsets/viewset.ts";
 
-export type { URLPattern } from "@alexi/urls";
+export type { URLPattern } from "@alexi/core/urls";
 
 // ============================================================================
 // Types

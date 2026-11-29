@@ -13,13 +13,13 @@ import type {
   IArgumentParser,
 } from "../types.ts";
 import { configure } from "../config.ts";
-import { MigrationExecutor, MigrationLoader } from "@alexi/db/migrations";
+import { MigrationExecutor, MigrationLoader } from "../../db/migrations/mod.ts";
 import {
   getBackend,
   getBackendByName,
   getBackendNames,
   registerBackend,
-} from "@alexi/db";
+} from "../../db/mod.ts";
 
 // =============================================================================
 // MigrateCommand Class

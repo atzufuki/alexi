@@ -24,7 +24,7 @@ import type {
   ManagementConfig,
   UsageConfig,
 } from "./types.ts";
-import type { AppConfig } from "@alexi/types";
+import type { AppConfig } from "../apps/mod.ts";
 
 // =============================================================================
 // Helper Functions

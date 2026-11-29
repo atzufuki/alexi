@@ -7,7 +7,7 @@
  * @module alexi_webui
  */
 
-import type { AppConfig } from "@alexi/types";
+import type { AppConfig } from "@alexi/core/apps";
 
 const config: AppConfig = {
   /**

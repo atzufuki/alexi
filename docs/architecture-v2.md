@@ -171,30 +171,32 @@ regression tests for every single item):
 
 ---
 
-### Phase 2 — JSR Package Consolidation (`@alexi/core` + Addon Packages)
+### Phase 2 — JSR Package Consolidation (`@alexi/core` + Addon Packages) _(Complete)_
 
 Restructure the monorepo to the target v2 package graph:
 
 1. **Consolidate core into `src/core/` (`@alexi/core`)**
-   - Merge `types`, `urls`, `middleware`, `db` (core + DenoKV/IndexedDB/REST),
-     `views`, `mail`, `storage`, `auth`, `admin`, and `staticfiles` (non-bundler
-     parts) as internal modules with clean subpath exports in
-     `src/core/deno.jsonc`.
-   - Delete `onAppRegistered` global state hack from `types`, delete
-     `globalThis.__alexiMailSettings`, delete admin's copy-pasted JWT & URL
-     resolver.
+   - [x] Merge `types`, `urls`, `middleware`, `db` (core +
+         DenoKV/IndexedDB/REST), `views`, `mail`, `storage`, `auth`, `admin`,
+         and `staticfiles` (non-bundler parts) as internal modules with clean
+         subpath exports in `src/core/deno.jsonc` (plus `./apps`,
+         `./exceptions`, `./signals`, `./http`).
+   - [x] Delete `onAppRegistered` global state hack from `types`, delete
+         `globalThis.__alexiMailSettings`, delete admin's copy-pasted JWT & URL
+         resolver.
 2. **Extract isolated heavy/native packages**
-   - `src/db-postgres/` (`@alexi/db-postgres` — `npm:pg`)
-   - `src/db-sqlite/` (`@alexi/db-sqlite` — `@db/sqlite`)
-   - `src/bundler/` (`@alexi/bundler` — `esbuild` + `esbuild-deno-loader`,
-     `bundle` command)
-   - Keep `src/restframework/` (`@alexi/restframework`), `src/webui/`
-     (`@alexi/webui`), `src/capacitor/` (`@alexi/capacitor`), `src/create/`
-     (`@alexi/create`).
+   - [x] `src/db-postgres/` (`@alexi/db-postgres` — `npm:pg`)
+   - [x] `src/db-sqlite/` (`@alexi/db-sqlite` — `@db/sqlite`)
+   - [x] `src/bundler/` (`@alexi/bundler` — `esbuild` + `esbuild-deno-loader`,
+         `bundle` command + bundler-enabled `runserver`)
+   - [x] Keep `src/restframework/` (`@alexi/restframework`), `src/webui/`
+         (`@alexi/webui`), `src/capacitor/` (`@alexi/capacitor`), `src/create/`
+         (`@alexi/create`) depending strictly downward on `@alexi/core`.
 3. **Update workspace root `deno.json` & CI**
-   - Align workspace members, `exports`, `imports`, and `deno check` tasks with
-     zero missing subpaths.
-   - Verify `@alexi/core` has zero native/FFI/npm dependencies.
+   - [x] Align workspace members, `exports`, `imports`, and `deno check` tasks
+         with zero missing subpaths.
+   - [x] Verify `@alexi/core` has zero native/FFI/npm dependencies (`@std/path`
+         only).
 
 ---
 

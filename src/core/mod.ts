@@ -67,8 +67,8 @@ export type {
   ListResult,
   SaveOptions,
   SignedUrlOptions,
-} from "@alexi/storage";
-export type { AppConfig } from "@alexi/types";
+} from "./storage/mod.ts";
+export type { AppConfig } from "./apps/mod.ts";
 
 // =============================================================================
 // Setup

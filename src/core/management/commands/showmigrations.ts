@@ -17,8 +17,8 @@ import {
   createDeprecationRecorder,
   createMigrationRecorder,
   MigrationLoader,
-} from "@alexi/db/migrations";
-import { getBackend, getBackendByName } from "@alexi/db";
+} from "../../db/migrations/mod.ts";
+import { getBackend, getBackendByName } from "../../db/mod.ts";
 
 // =============================================================================
 // ShowmigrationsCommand Class
@@ -250,7 +250,7 @@ export class ShowmigrationsCommand extends BaseCommand {
   }
 
   private async _displayDeprecations(backend: unknown): Promise<void> {
-    const typedBackend = backend as import("@alexi/db").DatabaseBackend;
+    const typedBackend = backend as import("../../db/mod.ts").DatabaseBackend;
     const deprecationRecorder = createDeprecationRecorder(typedBackend);
 
     try {

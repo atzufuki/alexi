@@ -33,11 +33,11 @@ import type {
   CommandResult,
   IArgumentParser,
 } from "../types.ts";
-import { path } from "@alexi/urls";
-import type { URLPattern } from "@alexi/urls";
-import type { MiddlewareClass } from "@alexi/middleware";
-import type { AppConfig } from "@alexi/types";
-import { templateRegistry } from "@alexi/views";
+import { path } from "../../urls/mod.ts";
+import type { URLPattern } from "../../urls/mod.ts";
+import type { MiddlewareClass } from "../../middleware/mod.ts";
+import type { AppConfig } from "../../apps/mod.ts";
+import { templateRegistry } from "../../views/mod.ts";
 
 // =============================================================================
 // Types

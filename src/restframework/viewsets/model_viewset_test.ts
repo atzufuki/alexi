@@ -17,8 +17,8 @@ import {
   Manager,
   Model,
   reset,
-} from "@alexi/db";
-import { DenoKVBackend } from "@alexi/db/backends/denokv";
+} from "@alexi/core/db";
+import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
 import { DefaultRouter } from "../routers/default_router.ts";
 import { Serializer } from "../serializers/serializer.ts";
 import type { SerializerClass } from "./model_viewset.ts";

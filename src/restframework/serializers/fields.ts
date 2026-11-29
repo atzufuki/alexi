@@ -6,7 +6,7 @@
  * @module @alexi/restframework/serializers/fields
  */
 
-import { getStorage, isStorageInitialized } from "@alexi/storage";
+import { getStorage, isStorageInitialized } from "@alexi/core/storage";
 
 // ============================================================================
 // Types

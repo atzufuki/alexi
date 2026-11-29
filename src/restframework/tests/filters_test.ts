@@ -25,7 +25,7 @@ import {
   Model,
   OnDelete,
   QuerySet,
-} from "@alexi/db";
+} from "@alexi/core/db";
 
 // ============================================================================
 // Test Model

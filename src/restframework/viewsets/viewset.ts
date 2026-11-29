@@ -6,7 +6,7 @@
  * @module @alexi/restframework/viewsets/viewset
  */
 
-import type { View } from "@alexi/urls";
+import type { View } from "@alexi/core/urls";
 import type { BasePermission, PermissionClass } from "../permissions/mod.ts";
 import type {
   AuthenticatedUser,
@@ -28,7 +28,7 @@ import {
   type VersioningConfig,
 } from "../versioning/mod.ts";
 import type { BaseThrottle, ThrottleClass } from "../throttling/mod.ts";
-import { ForbiddenError, UnauthorizedError } from "@alexi/middleware";
+import { ForbiddenError, UnauthorizedError } from "@alexi/core/middleware";
 
 // ============================================================================
 // Types

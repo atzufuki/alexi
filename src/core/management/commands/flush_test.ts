@@ -9,7 +9,7 @@
 import { assertEquals, assertStringIncludes } from "jsr:@std/assert@1";
 import { FlushCommand } from "./flush.ts";
 import type { CommandOptions, IConsole } from "../types.ts";
-import { DatabaseBackend } from "@alexi/db";
+import { DatabaseBackend } from "../../db/mod.ts";
 import type {
   Aggregations,
   CompiledQuery,
@@ -17,9 +17,9 @@ import type {
   QueryState,
   SchemaEditor,
   Transaction,
-} from "@alexi/db";
-import type { Model } from "@alexi/db";
-import { registerBackend, reset } from "@alexi/db";
+} from "../../db/mod.ts";
+import type { Model } from "../../db/mod.ts";
+import { registerBackend, reset } from "../../db/mod.ts";
 
 // =============================================================================
 // Helpers

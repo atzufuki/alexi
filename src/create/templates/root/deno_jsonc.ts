@@ -31,30 +31,11 @@ export function generateDenoJsonc(name: string, version: string): string {
       "mobile:android": "deno run -A project/capacitor.ts run --target android",
     },
     imports: {
-      // Alexi framework
+      // Alexi framework (v2 consolidated packages)
       "@alexi/core": `jsr:@alexi/core@${versionRange}`,
       "@alexi/core/management": `jsr:@alexi/core@${versionRange}/management`,
-      "@alexi/db": `jsr:@alexi/db@${versionRange}`,
-      "@alexi/db/backends/denokv":
-        `jsr:@alexi/db@${versionRange}/backends/denokv`,
-      "@alexi/db/backends/indexeddb":
-        `jsr:@alexi/db@${versionRange}/backends/indexeddb`,
-      "@alexi/db/backends/rest": `jsr:@alexi/db@${versionRange}/backends/rest`,
-      "@alexi/urls": `jsr:@alexi/urls@${versionRange}`,
-      "@alexi/middleware": `jsr:@alexi/middleware@${versionRange}`,
-      "@alexi/views": `jsr:@alexi/views@${versionRange}`,
-      "@alexi/staticfiles": `jsr:@alexi/staticfiles@${versionRange}`,
       "@alexi/restframework": `jsr:@alexi/restframework@${versionRange}`,
-      "@alexi/auth": `jsr:@alexi/auth@${versionRange}`,
-      "@alexi/admin": `jsr:@alexi/admin@${versionRange}`,
-      "@alexi/storage": `jsr:@alexi/storage@${versionRange}`,
-      "@alexi/storage/backends/filesystem":
-        `jsr:@alexi/storage@${versionRange}/backends/filesystem`,
-      "@alexi/storage/backends/memory":
-        `jsr:@alexi/storage@${versionRange}/backends/memory`,
-      "@alexi/storage/backends/firebase":
-        `jsr:@alexi/storage@${versionRange}/backends/firebase`,
-      "@alexi/types": `jsr:@alexi/types@${versionRange}`,
+      "@alexi/bundler": `jsr:@alexi/bundler@${versionRange}`,
       "@alexi/webui": `jsr:@alexi/webui@${versionRange}`,
       "@alexi/capacitor": `jsr:@alexi/capacitor@${versionRange}`,
 

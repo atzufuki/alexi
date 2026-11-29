@@ -13,8 +13,12 @@ import {
   assertRejects,
   assertStringIncludes,
 } from "jsr:@std/assert@1";
-import { getStorage, isStorageInitialized, resetStorage } from "@alexi/storage";
-import { MemoryStorage } from "@alexi/storage/backends/memory";
+import {
+  getStorage,
+  isStorageInitialized,
+  resetStorage,
+} from "./storage/mod.ts";
+import { MemoryStorage } from "./storage/backends/memory.ts";
 import { getHttpApplication, getWorkerApplication } from "./get_application.ts";
 import { conf, isSettingsConfigured, resetSettings } from "./conf.ts";
 

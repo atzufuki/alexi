@@ -16,7 +16,7 @@ export function generateWorkerUrlsTs(name: string): string {
  * @module ${name}/workers/${name}/urls
  */
 
-import { path } from "@alexi/urls";
+import { path } from "@alexi/core/urls";
 import {
   HomeView,
   PostListView,

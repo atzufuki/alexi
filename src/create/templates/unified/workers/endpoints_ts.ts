@@ -17,7 +17,7 @@ export function generateWorkerEndpointsTs(name: string): string {
  * @module ${name}/workers/${name}/endpoints
  */
 
-import { DetailAction, ModelEndpoint } from "@alexi/db/backends/rest";
+import { DetailAction, ModelEndpoint } from "@alexi/core/db/backends/rest";
 import { PostModel } from "./models.ts";
 
 export class PostEndpoint extends ModelEndpoint {

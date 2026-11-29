@@ -16,7 +16,7 @@ export function generateWorkerViewsTs(name: string): string {
  * @module ${name}/workers/${name}/views
  */
 
-import { DetailView, ListView, TemplateView, View } from "@alexi/views";
+import { DetailView, ListView, TemplateView, View } from "@alexi/core/views";
 import { PostModel } from "./models.ts";
 
 /** Home page view. */

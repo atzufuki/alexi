@@ -5,7 +5,7 @@
  */
 
 import { assertEquals, assertNotEquals } from "jsr:@std/assert@1";
-import { createTokenPair } from "@alexi/auth/jwt";
+import { createTokenPair } from "@alexi/core/auth/jwt";
 import { BaseAuthentication, JWTAuthentication } from "./authentication.ts";
 import type { AuthenticatedUser } from "./authentication.ts";
 import type { ViewSetContext } from "../viewsets/viewset.ts";

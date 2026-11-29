@@ -23,7 +23,7 @@
  */
 
 import type { GetApplicationSettings } from "./get_application.ts";
-import { setTemplateDebug } from "@alexi/views";
+import { setTemplateDebug } from "./views/mod.ts";
 
 // =============================================================================
 // Module-level global state

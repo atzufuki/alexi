@@ -139,7 +139,7 @@ export {
   UUIDField as DbUUIDField,
   ValuesListQuerySet,
   ValuesQuerySet,
-} from "./db/mod.ts";
+} from "./core/db/mod.ts";
 
 export type {
   // Query
@@ -176,7 +176,7 @@ export type {
   Transaction,
   ValidationResult,
   Validator,
-} from "./db/mod.ts";
+} from "./core/db/mod.ts";
 
 // =============================================================================
 // URL Routing
@@ -189,7 +189,7 @@ export {
   pathInclude,
   resolve,
   reverse,
-} from "./urls/mod.ts";
+} from "./core/urls/mod.ts";
 
 export type {
   CompiledPattern,
@@ -198,7 +198,7 @@ export type {
   URLPattern,
   URLPatternOptions,
   View,
-} from "./urls/mod.ts";
+} from "./core/urls/mod.ts";
 
 // =============================================================================
 // Middleware
@@ -221,7 +221,7 @@ export {
   simpleLoggingMiddleware,
   UnauthorizedError,
   ValidationError as HttpValidationError,
-} from "./middleware/mod.ts";
+} from "./core/middleware/mod.ts";
 
 export type {
   CorsOptions,
@@ -229,7 +229,7 @@ export type {
   LoggingOptions,
   Middleware,
   NextFunction,
-} from "./middleware/mod.ts";
+} from "./core/middleware/mod.ts";
 
 // =============================================================================
 // Views
@@ -239,9 +239,9 @@ export {
   clearTemplateCache,
   invalidateTemplate,
   templateView,
-} from "./views/mod.ts";
+} from "./core/views/mod.ts";
 
-export type { TemplateViewOptions } from "./views/mod.ts";
+export type { TemplateViewOptions } from "./core/views/mod.ts";
 
 // =============================================================================
 // REST Framework - serializers, viewsets, routers
@@ -321,7 +321,7 @@ export type {
 // Authentication
 // =============================================================================
 
-export { AuthConfig } from "./auth/mod.ts";
+export { AuthConfig } from "./core/auth/mod.ts";
 
 // =============================================================================
 // Admin
@@ -362,7 +362,7 @@ export {
   register,
   serializeFilterParams,
   validateActionSelection,
-} from "./admin/mod.ts";
+} from "./core/admin/mod.ts";
 
 export type {
   ActionConfig,
@@ -390,7 +390,7 @@ export type {
   RelationFieldInfo,
   RelationType,
   ValidationResult as AdminValidationResult,
-} from "./admin/mod.ts";
+} from "./core/admin/mod.ts";
 
 // =============================================================================
 // Static Files
@@ -408,7 +408,7 @@ export {
   staticFilesMiddleware,
   StaticFilesStorage,
   staticServe,
-} from "./staticfiles/mod.ts";
+} from "./core/staticfiles/mod.ts";
 
 export type {
   AppDirectoriesFinderOptions,
@@ -419,7 +419,7 @@ export type {
   StaticFileStorage,
   StaticServeOptions,
   StorageOptions,
-} from "./staticfiles/mod.ts";
+} from "./core/staticfiles/mod.ts";
 
 // =============================================================================
 // WebUI (Desktop)
@@ -451,7 +451,7 @@ export type {
   AppConfig,
   AssetfilesDirConfig,
   TemplatesConfig,
-} from "./types/mod.ts";
+} from "./core/apps/mod.ts";
 
 // =============================================================================
 // HTTP (legacy compatibility re-exports)

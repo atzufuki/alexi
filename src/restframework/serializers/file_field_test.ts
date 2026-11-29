@@ -3,8 +3,8 @@
  */
 
 import { assertEquals, assertRejects } from "jsr:@std/assert@1";
-import { resetStorage, setStorage } from "@alexi/storage";
-import { MemoryStorage } from "@alexi/storage/backends/memory";
+import { resetStorage, setStorage } from "@alexi/core/storage";
+import { MemoryStorage } from "@alexi/core/storage/backends/memory";
 import { FileField, ImageField } from "./fields.ts";
 
 // =============================================================================

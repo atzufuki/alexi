@@ -10,7 +10,6 @@
   },
   "imports": {
     "@alexi/core": "jsr:@alexi/core@0.53.6",
-    "@alexi/types": "jsr:@alexi/types@0.53.6",
     "@webui/deno-webui": "jsr:@webui/deno-webui@^2.5.13"
   }
 }

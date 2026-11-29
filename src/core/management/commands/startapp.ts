@@ -303,7 +303,7 @@ export class StartAppCommand extends BaseCommand {
  * @module ${name}
  */
 
-import type { AppConfig } from "@alexi/types";
+import type { AppConfig } from "@alexi/core/apps";
 
 /**
  * App configuration for the ${className} app.
@@ -346,7 +346,7 @@ import {
   DateTimeField,
   Manager,
   Model,
-} from "@alexi/db";
+} from "@alexi/core/db";
 
 // Example model - replace with your own
 export class ExampleModel extends Model {
@@ -427,7 +427,7 @@ export function healthView(_request: Request): Response {
  * @module ${name}/urls
  */
 
-import { path } from "@alexi/urls";
+import { path } from "@alexi/core/urls";
 import { healthView, homeView } from "./views.ts";
 
 export const urlpatterns = [
@@ -475,7 +475,7 @@ Deno.test("${name}: basic test", () => {
     return `/**
  * ${this.toPascalCase(name)} Frontend Entry Point
  *
- * This file is bundled by @alexi/staticfiles into static/${name}/${name}.js.
+ * This file is bundled by @alexi/bundler into static/${name}/${name}.js.
  * Import your Web Components and client-side code here.
  *
  * @module ${name}/assets/${name}/mod
@@ -508,7 +508,7 @@ console.log("${this.toPascalCase(name)} frontend loaded");
  */
 
 import { getWorkerApplication } from "@alexi/core";
-import type { AppConfig } from "@alexi/types";
+import type { AppConfig } from "@alexi/core/apps";
 import * as settings from "./settings.ts";
 
 /**
@@ -600,7 +600,7 @@ self.addEventListener("fetch", (event) => {
  * @module ${name}/workers/${name}/endpoints
  */
 
-// import { DetailAction, ListAction, ModelEndpoint, SingletonQuery } from "@alexi/db/backends/rest";
+// import { DetailAction, ListAction, ModelEndpoint, SingletonQuery } from "@alexi/core/db/backends/rest";
 // import { ExampleModel } from "./models.ts";
 
 // Example endpoint:
@@ -620,8 +620,8 @@ self.addEventListener("fetch", (event) => {
  * @module ${name}/workers/${name}/settings
  */
 
-import { IndexedDBBackend } from "@alexi/db/backends/indexeddb";
-// import { RestBackend } from "@alexi/db/backends/rest";
+import { IndexedDBBackend } from "@alexi/core/db/backends/indexeddb";
+// import { RestBackend } from "@alexi/core/db/backends/rest";
 
 export const DATABASES = {
   default: new IndexedDBBackend({ name: "${name}" }),
@@ -639,7 +639,7 @@ export const DATABASES = {
  * @module ${name}/workers/${name}/urls
  */
 
-import { path } from "@alexi/urls";
+import { path } from "@alexi/core/urls";
 import { homeView } from "./views.ts";
 
 export const urlpatterns = [
@@ -657,7 +657,7 @@ export const urlpatterns = [
  * @module ${name}/workers/${name}/views
  */
 
-import { templateView } from "@alexi/views";
+import { templateView } from "@alexi/core/views";
 
 export const homeView = templateView({
   templateName: "${name}/index.html",

@@ -20,19 +20,20 @@ import type { ApplicationOptions } from "./application.ts";
 import { conf, configureSettings, isSettingsConfigured } from "./conf.ts";
 import { setup } from "./setup.ts";
 import type { DatabasesConfig } from "./setup.ts";
-import type { URLPattern } from "@alexi/urls";
-import type { Middleware, MiddlewareClass } from "@alexi/middleware";
-import type { AppConfig, InstalledApp, TemplatesConfig } from "@alexi/types";
-import { appRegistrationHooks } from "@alexi/types";
-import { registerTemplateDir } from "@alexi/views";
-import { setStorage } from "@alexi/storage";
-import type { Storage } from "@alexi/storage";
-import { configureMailSettings } from "@alexi/mail";
+import type { URLPattern } from "./urls/mod.ts";
+import type { Middleware, MiddlewareClass } from "./middleware/mod.ts";
+import type { AppConfig, InstalledApp, TemplatesConfig } from "./apps/mod.ts";
+import { apps } from "./apps/mod.ts";
+import { registerStaticAppPath } from "./staticfiles/finders.ts";
+import { registerTemplateDir } from "./views/mod.ts";
+import { setStorage } from "./storage/mod.ts";
+import type { Storage } from "./storage/mod.ts";
+import { configureMailSettings } from "./mail/mod.ts";
 
-export type { Middleware, MiddlewareClass } from "@alexi/middleware";
-export type { URLPattern } from "@alexi/urls";
-export type { AppConfig, InstalledApp, TemplatesConfig } from "@alexi/types";
-export type { Storage } from "@alexi/storage";
+export type { Middleware, MiddlewareClass } from "./middleware/mod.ts";
+export type { URLPattern } from "./urls/mod.ts";
+export type { AppConfig, InstalledApp, TemplatesConfig } from "./apps/mod.ts";
+export type { Storage } from "./storage/mod.ts";
 
 // =============================================================================
 // Types
@@ -569,14 +570,13 @@ async function _buildApplication(
 }
 
 /**
- * Process INSTALLED_APPS: resolve each entry, call ready(), register template
- * dirs, and notify app-registration hooks (e.g. static file registration).
+ * Process INSTALLED_APPS: resolve each entry, register it in the central
+ * `apps` registry, register static/template dirs, and call `ready()`.
  *
  * Accepts both plain {@link AppConfig} objects and async import factory
  * functions. For each resolved app:
- * 1. All registered `appRegistrationHooks` are called with the app name and
- *    resolved path (e.g. `@alexi/staticfiles` uses this to populate the
- *    global `AppDirectoriesFinder`).
+ * 1. The app is registered in `@alexi/core/apps` (`apps.register(app)`) and
+ *    its `appPath` (if present) is registered with `globalAppDirectoriesFinder`.
  * 2. When `TEMPLATES[0].APP_DIRS` is `true`, the app's `<appPath>/templates/`
  *    directory is registered with the global filesystem template loader.
  * 3. `app.ready()` is called (if defined).
@@ -609,9 +609,10 @@ async function _processInstalledApps(
 
     const appPath = app.appPath;
 
-    // 1. Notify all app-registration hooks (e.g. static file registration)
-    for (const hook of appRegistrationHooks) {
-      await hook(app.name, appPath);
+    // 1. Register app in central AppRegistry and staticfiles finder
+    apps.register(app);
+    if (appPath !== undefined) {
+      registerStaticAppPath(app.name, appPath);
     }
 
     // 2. Register template directory when APP_DIRS is true
@@ -634,6 +635,7 @@ async function _processInstalledApps(
       await app.ready();
     }
   }
+  apps.markReady();
 }
 
 /**
