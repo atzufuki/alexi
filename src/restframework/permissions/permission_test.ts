@@ -4,7 +4,7 @@
  * @module @alexi/restframework/permissions/permission_test
  */
 
-import { assertEquals } from "jsr:@std/assert@1";
+import { assertEquals, assertInstanceOf } from "jsr:@std/assert@1";
 import {
   AllowAny,
   And,
@@ -16,7 +16,10 @@ import {
   Not,
   Or,
 } from "./permission.ts";
-import type { ViewSetContext } from "../viewsets/viewset.ts";
+import { BaseAuthentication } from "../authentication/authentication.ts";
+import type { AuthenticatedUser } from "../authentication/authentication.ts";
+import { ViewSet } from "../viewsets/viewset.ts";
+import type { HttpMethod, ViewSetContext } from "../viewsets/viewset.ts";
 
 // ============================================================================
 // Test Helpers
@@ -295,9 +298,11 @@ Deno.test({
 Deno.test({
   name: "And: passes when all permissions pass",
   async fn() {
-    const permission = And.of(AllowAny, IsAuthenticated);
+    const Permission = And.of(AllowAny, IsAuthenticated);
+    const permission = new Permission();
     const context = createContext({ user: { id: 1, email: "test@test.com" } });
 
+    assertInstanceOf(permission, And);
     assertEquals(await permission.hasPermission(context), true);
   },
 });
@@ -305,7 +310,8 @@ Deno.test({
 Deno.test({
   name: "And: fails when one permission fails",
   async fn() {
-    const permission = And.of(AllowAny, IsAuthenticated);
+    const Permission = And.of(AllowAny, IsAuthenticated);
+    const permission = new Permission();
     const context = createContext({});
 
     assertEquals(await permission.hasPermission(context), false);
@@ -315,7 +321,8 @@ Deno.test({
 Deno.test({
   name: "And: sets correct message on failure",
   async fn() {
-    const permission = And.of(IsAuthenticated, IsAdminUser);
+    const Permission = And.of(IsAuthenticated, IsAdminUser);
+    const permission = new Permission();
     const context = createContext({});
 
     await permission.hasPermission(context);
@@ -326,7 +333,8 @@ Deno.test({
 Deno.test({
   name: "And: works with object permissions",
   async fn() {
-    const permission = And.of(IsAuthenticated, AllowAny);
+    const Permission = And.of(IsAuthenticated, AllowAny);
+    const permission = new Permission();
     const context = createContext({ user: { id: 1, email: "test@test.com" } });
     const obj = { id: 1 };
 
@@ -341,9 +349,11 @@ Deno.test({
 Deno.test({
   name: "Or: passes when at least one permission passes",
   async fn() {
-    const permission = Or.of(IsAuthenticated, AllowAny);
+    const Permission = Or.of(IsAuthenticated, AllowAny);
+    const permission = new Permission();
     const context = createContext({});
 
+    assertInstanceOf(permission, Or);
     assertEquals(await permission.hasPermission(context), true);
   },
 });
@@ -351,7 +361,8 @@ Deno.test({
 Deno.test({
   name: "Or: passes when first permission passes",
   async fn() {
-    const permission = Or.of(AllowAny, IsAuthenticated);
+    const Permission = Or.of(AllowAny, IsAuthenticated);
+    const permission = new Permission();
     const context = createContext({});
 
     assertEquals(await permission.hasPermission(context), true);
@@ -361,7 +372,8 @@ Deno.test({
 Deno.test({
   name: "Or: fails when all permissions fail",
   async fn() {
-    const permission = Or.of(IsAuthenticated, IsAdminUser);
+    const Permission = Or.of(IsAuthenticated, IsAdminUser);
+    const permission = new Permission();
     const context = createContext({});
 
     assertEquals(await permission.hasPermission(context), false);
@@ -371,7 +383,8 @@ Deno.test({
 Deno.test({
   name: "Or: works with object permissions",
   async fn() {
-    const permission = Or.of(DenyAll, AllowAny);
+    const Permission = Or.of(DenyAll, AllowAny);
+    const permission = new Permission();
     const context = createContext({});
     const obj = { id: 1 };
 
@@ -386,9 +399,11 @@ Deno.test({
 Deno.test({
   name: "Not: inverts AllowAny to deny",
   async fn() {
-    const permission = Not.of(AllowAny);
+    const Permission = Not.of(AllowAny);
+    const permission = new Permission();
     const context = createContext({});
 
+    assertInstanceOf(permission, Not);
     assertEquals(await permission.hasPermission(context), false);
   },
 });
@@ -396,7 +411,8 @@ Deno.test({
 Deno.test({
   name: "Not: inverts DenyAll to allow",
   async fn() {
-    const permission = Not.of(DenyAll);
+    const Permission = Not.of(DenyAll);
+    const permission = new Permission();
     const context = createContext({});
 
     assertEquals(await permission.hasPermission(context), true);
@@ -406,7 +422,8 @@ Deno.test({
 Deno.test({
   name: "Not: inverts IsAuthenticated",
   async fn() {
-    const permission = Not.of(IsAuthenticated);
+    const Permission = Not.of(IsAuthenticated);
+    const permission = new Permission();
 
     // Unauthenticated should now be allowed
     const unauthContext = createContext({});
@@ -423,11 +440,250 @@ Deno.test({
 Deno.test({
   name: "Not: works with object permissions",
   async fn() {
-    const permission = Not.of(DenyAll);
+    const Permission = Not.of(DenyAll);
+    const permission = new Permission();
     const context = createContext({});
     const obj = { id: 1 };
 
     assertEquals(await permission.hasObjectPermission(context, obj), true);
+  },
+});
+
+// ============================================================================
+// ViewSet permission_classes Combinator Integration Tests
+// ============================================================================
+
+class HeaderRoleAuth extends BaseAuthentication {
+  authenticate(context: ViewSetContext): AuthenticatedUser | null {
+    const role = context.request.headers.get("X-Role");
+    if (!role) {
+      return null;
+    }
+    return {
+      id: role === "admin" ? 1 : 2,
+      email: `${role}@test.com`,
+      isAdmin: role === "admin",
+      isBlocked: role === "blocked",
+    };
+  }
+}
+
+class IsBlockedUser extends BasePermission {
+  override message = "User is blocked.";
+
+  hasPermission(context: ViewSetContext): boolean {
+    return context.user?.isBlocked === true;
+  }
+}
+
+class IsStaffOrSpecialHeader extends BasePermission {
+  override message = "Special header required.";
+
+  hasPermission(context: ViewSetContext): boolean {
+    return context.request.headers.get("X-Special") === "yes";
+  }
+}
+
+Deno.test({
+  name: "And.of: works in ViewSet.permission_classes and getPermissions()",
+  async fn() {
+    class AdminViewSet extends ViewSet {
+      override authentication_classes = [HeaderRoleAuth];
+      override permission_classes = [And.of(IsAuthenticated, IsAdminUser)];
+
+      override async list(_context: ViewSetContext): Promise<Response> {
+        return Response.json({ ok: true });
+      }
+    }
+
+    const instance = new AdminViewSet();
+    const permissions = instance.getPermissions();
+    assertEquals(permissions.length, 1);
+    assertInstanceOf(permissions[0], And);
+
+    const view = AdminViewSet.asView(
+      { GET: "list" } as Record<HttpMethod, string>,
+    );
+
+    // Anonymous -> 401
+    const unauth = await view(new Request("http://localhost/admin/"), {});
+    assertEquals(unauth.status, 401);
+
+    // Regular authenticated user -> 403
+    const userRes = await view(
+      new Request("http://localhost/admin/", { headers: { "X-Role": "user" } }),
+      {},
+    );
+    assertEquals(userRes.status, 403);
+
+    // Admin user -> 200
+    const adminRes = await view(
+      new Request("http://localhost/admin/", {
+        headers: { "X-Role": "admin" },
+      }),
+      {},
+    );
+    assertEquals(adminRes.status, 200);
+  },
+});
+
+Deno.test({
+  name: "Or.of: works in ViewSet.permission_classes",
+  async fn() {
+    class FlexibleViewSet extends ViewSet {
+      override authentication_classes = [HeaderRoleAuth];
+      override permission_classes = [
+        Or.of(IsAdminUser, IsStaffOrSpecialHeader),
+      ];
+
+      override async list(_context: ViewSetContext): Promise<Response> {
+        return Response.json({ ok: true });
+      }
+    }
+
+    const view = FlexibleViewSet.asView(
+      { GET: "list" } as Record<HttpMethod, string>,
+    );
+
+    // Neither admin nor special header -> 401/403
+    assertEquals(
+      (await view(new Request("http://localhost/flex/"), {})).status,
+      401,
+    );
+    assertEquals(
+      (await view(
+        new Request("http://localhost/flex/", {
+          headers: { "X-Role": "user" },
+        }),
+        {},
+      )).status,
+      403,
+    );
+
+    // Admin passes
+    assertEquals(
+      (await view(
+        new Request("http://localhost/flex/", {
+          headers: { "X-Role": "admin" },
+        }),
+        {},
+      )).status,
+      200,
+    );
+
+    // Non-admin with special header passes
+    assertEquals(
+      (await view(
+        new Request("http://localhost/flex/", {
+          headers: { "X-Role": "user", "X-Special": "yes" },
+        }),
+        {},
+      )).status,
+      200,
+    );
+  },
+});
+
+Deno.test({
+  name: "Not.of: works in ViewSet.permission_classes",
+  async fn() {
+    class NonAdminViewSet extends ViewSet {
+      override authentication_classes = [HeaderRoleAuth];
+      override permission_classes = [IsAuthenticated, Not.of(IsAdminUser)];
+
+      override async list(_context: ViewSetContext): Promise<Response> {
+        return Response.json({ ok: true });
+      }
+    }
+
+    const view = NonAdminViewSet.asView(
+      { GET: "list" } as Record<HttpMethod, string>,
+    );
+
+    // Admin is denied by Not.of(IsAdminUser) -> 403
+    assertEquals(
+      (await view(
+        new Request("http://localhost/self-service/", {
+          headers: { "X-Role": "admin" },
+        }),
+        {},
+      )).status,
+      403,
+    );
+
+    // Regular authenticated user is allowed -> 200
+    assertEquals(
+      (await view(
+        new Request("http://localhost/self-service/", {
+          headers: { "X-Role": "user" },
+        }),
+        {},
+      )).status,
+      200,
+    );
+  },
+});
+
+Deno.test({
+  name:
+    "Permission combinators: nested And.of/Or.of/Not.of work in permission_classes",
+  async fn() {
+    class NestedViewSet extends ViewSet {
+      override authentication_classes = [HeaderRoleAuth];
+      override permission_classes = [
+        Or.of(
+          IsAdminUser,
+          And.of(IsAuthenticated, Not.of(IsBlockedUser)),
+        ),
+      ];
+
+      override async list(_context: ViewSetContext): Promise<Response> {
+        return Response.json({ ok: true });
+      }
+    }
+
+    const view = NestedViewSet.asView(
+      { GET: "list" } as Record<HttpMethod, string>,
+    );
+
+    // Anonymous -> 401
+    assertEquals(
+      (await view(new Request("http://localhost/nested/"), {})).status,
+      401,
+    );
+
+    // Blocked non-admin -> 403
+    assertEquals(
+      (await view(
+        new Request("http://localhost/nested/", {
+          headers: { "X-Role": "blocked" },
+        }),
+        {},
+      )).status,
+      403,
+    );
+
+    // Active regular user -> 200
+    assertEquals(
+      (await view(
+        new Request("http://localhost/nested/", {
+          headers: { "X-Role": "user" },
+        }),
+        {},
+      )).status,
+      200,
+    );
+
+    // Admin -> 200
+    assertEquals(
+      (await view(
+        new Request("http://localhost/nested/", {
+          headers: { "X-Role": "admin" },
+        }),
+        {},
+      )).status,
+      200,
+    );
   },
 });
 

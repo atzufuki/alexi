@@ -259,10 +259,17 @@ export class And extends BasePermission {
   }
 
   /**
-   * Create an And permission from permission classes
+   * Create a permission class combining multiple permission classes with AND logic.
+   *
+   * Returns a {@link PermissionClass} constructor suitable for `permission_classes`
+   * and nested composition with `And.of`, `Or.of`, and `Not.of`.
    */
-  static of(...classes: PermissionClass[]): And {
-    return new And(...classes.map((cls) => new cls()));
+  static of(...classes: PermissionClass[]): PermissionClass {
+    return class AndPermission extends And {
+      constructor() {
+        super(...classes.map((cls) => new cls()));
+      }
+    };
   }
 
   /** Require every composed permission to allow the request. */
@@ -321,10 +328,17 @@ export class Or extends BasePermission {
   }
 
   /**
-   * Create an Or permission from permission classes
+   * Create a permission class combining multiple permission classes with OR logic.
+   *
+   * Returns a {@link PermissionClass} constructor suitable for `permission_classes`
+   * and nested composition with `And.of`, `Or.of`, and `Not.of`.
    */
-  static of(...classes: PermissionClass[]): Or {
-    return new Or(...classes.map((cls) => new cls()));
+  static of(...classes: PermissionClass[]): PermissionClass {
+    return class OrPermission extends Or {
+      constructor() {
+        super(...classes.map((cls) => new cls()));
+      }
+    };
   }
 
   /** Allow the request when any composed permission passes. */
@@ -381,10 +395,17 @@ export class Not extends BasePermission {
   }
 
   /**
-   * Create a Not permission from a permission class
+   * Create a permission class negating another permission class.
+   *
+   * Returns a {@link PermissionClass} constructor suitable for `permission_classes`
+   * and nested composition with `And.of`, `Or.of`, and `Not.of`.
    */
-  static of(cls: PermissionClass): Not {
-    return new Not(new cls());
+  static of(cls: PermissionClass): PermissionClass {
+    return class NotPermission extends Not {
+      constructor() {
+        super(new cls());
+      }
+    };
   }
 
   /** Invert the wrapped permission's request-level result. */

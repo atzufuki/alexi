@@ -9,6 +9,9 @@
 import { assertEquals } from "jsr:@std/assert";
 import { action, ViewSet } from "../viewsets/viewset.ts";
 import type { ViewSetContext } from "../viewsets/viewset.ts";
+import { ReadOnlyModelViewSet } from "../viewsets/model_viewset.ts";
+import type { SerializerClass } from "../viewsets/model_viewset.ts";
+import { Serializer } from "../serializers/serializer.ts";
 import { DefaultRouter } from "./default_router.ts";
 
 // ============================================================================
@@ -128,5 +131,94 @@ Deno.test({
       "farm-count",
       "The first route that could match /farms/count/ should be the count route",
     );
+  },
+});
+
+Deno.test({
+  name:
+    "DefaultRouter: ReadOnlyModelViewSet only registers GET/HEAD/OPTIONS routes",
+  async fn() {
+    class StubSerializer extends Serializer {}
+
+    class PublicItemViewSet extends ReadOnlyModelViewSet {
+      override model = {} as never;
+      override serializer_class: SerializerClass = StubSerializer;
+
+      override async list(_context: ViewSetContext): Promise<Response> {
+        return Response.json([{ id: 1 }]);
+      }
+
+      override async retrieve(_context: ViewSetContext): Promise<Response> {
+        return Response.json({ id: 1 });
+      }
+    }
+
+    const router = new DefaultRouter();
+    router.register("items", PublicItemViewSet);
+
+    const listPattern = router.urls.find((u) => u.name === "publicitem-list")!;
+    const detailPattern = router.urls.find(
+      (u) => u.name === "publicitem-detail",
+    )!;
+
+    // Allowed safe methods on list route
+    assertEquals(
+      (await listPattern.view!(new Request("http://localhost/items/"), {}))
+        .status,
+      200,
+    );
+    const listHead = await listPattern.view!(
+      new Request("http://localhost/items/", { method: "HEAD" }),
+      {},
+    );
+    assertEquals(listHead.status, 200);
+    assertEquals(await listHead.text(), "");
+    const listOpt = await listPattern.view!(
+      new Request("http://localhost/items/", { method: "OPTIONS" }),
+      {},
+    );
+    assertEquals(listOpt.status, 200);
+    assertEquals(listOpt.headers.get("Allow"), "GET, HEAD, OPTIONS");
+
+    // Unsafe methods rejected on list route
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+      const res = await listPattern.view!(
+        new Request("http://localhost/items/", { method }),
+        {},
+      );
+      assertEquals(res.status, 405);
+      assertEquals(res.headers.get("Allow"), "GET, HEAD, OPTIONS");
+    }
+
+    // Allowed safe methods on detail route
+    assertEquals(
+      (await detailPattern.view!(
+        new Request("http://localhost/items/1/"),
+        { id: "1" },
+      )).status,
+      200,
+    );
+    const detailHead = await detailPattern.view!(
+      new Request("http://localhost/items/1/", { method: "HEAD" }),
+      { id: "1" },
+    );
+    assertEquals(detailHead.status, 200);
+    assertEquals(await detailHead.text(), "");
+    const detailOpt = await detailPattern.view!(
+      new Request("http://localhost/items/1/", { method: "OPTIONS" }),
+      { id: "1" },
+    );
+    assertEquals(detailOpt.status, 200);
+    assertEquals(detailOpt.headers.get("Allow"), "GET, HEAD, OPTIONS");
+
+    // Unsafe methods rejected on detail route
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+      const res = await detailPattern.view!(
+        new Request("http://localhost/items/1/", { method }),
+        { id: "1" },
+      );
+      assertEquals(res.status, 405);
+      assertEquals(res.headers.get("Allow"), "GET, HEAD, OPTIONS");
+    }
   },
 });

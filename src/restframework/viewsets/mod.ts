@@ -51,6 +51,8 @@ export {
   // Mixins
   CreateModelMixin,
   DestroyModelMixin,
+  // Base generic model viewset
+  GenericViewSet,
   ListModelMixin,
   // Main class
   ModelViewSet,
