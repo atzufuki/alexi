@@ -35,7 +35,7 @@
  * }
  * ```
  *
- * @module @alexi/db/migrations
+ * @module @alexi/core/db/migrations
  */
 
 export {

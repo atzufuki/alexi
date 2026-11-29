@@ -8,7 +8,7 @@
  * - Development server to serve static files
  * - collectstatic command to gather files for production
  *
- * @module alexi_staticfiles/finders
+ * @module @alexi/core/staticfiles/finders
  */
 
 import { fromFileUrl, resolve, SEPARATOR } from "@std/path";

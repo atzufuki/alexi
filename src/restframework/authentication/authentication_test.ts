@@ -384,7 +384,7 @@ Deno.test({
     }
 
     class TestViewSet extends ViewSet {
-      override authentication_classes = [TestAuth];
+      override authenticationClasses = [TestAuth];
     }
 
     const viewset = new TestViewSet();
@@ -406,7 +406,7 @@ Deno.test({
     }
 
     class TestViewSet extends ViewSet {
-      override authentication_classes = [TestAuth];
+      override authenticationClasses = [TestAuth];
     }
 
     const viewset = new TestViewSet();
@@ -419,7 +419,7 @@ Deno.test({
 
 Deno.test({
   name:
-    "ViewSet.performAuthentication: no authentication_classes leaves user undefined",
+    "ViewSet.performAuthentication: no authenticationClasses leaves user undefined",
   async fn() {
     class TestViewSet extends ViewSet {}
 
@@ -452,7 +452,7 @@ Deno.test({
     }
 
     class TestViewSet extends ViewSet {
-      override authentication_classes = [FirstAuth, SecondAuth];
+      override authenticationClasses = [FirstAuth, SecondAuth];
     }
 
     const viewset = new TestViewSet();
@@ -481,7 +481,7 @@ Deno.test({
     }
 
     class TestViewSet extends ViewSet {
-      override authentication_classes = [FailingAuth, SucceedingAuth];
+      override authenticationClasses = [FailingAuth, SucceedingAuth];
     }
 
     const viewset = new TestViewSet();
@@ -497,7 +497,7 @@ Deno.test({
 // ============================================================================
 
 Deno.test({
-  name: "asView: returns 401 when authentication_classes set but no token",
+  name: "asView: returns 401 when authenticationClasses set but no token",
   async fn() {
     class TestAuth extends JWTAuthentication {
       override secretKey = "";
@@ -506,8 +506,8 @@ Deno.test({
     const { IsAuthenticated } = await import("../permissions/permission.ts");
 
     class ProtectedViewSet extends ViewSet {
-      override authentication_classes = [TestAuth];
-      override permission_classes = [IsAuthenticated];
+      override authenticationClasses = [TestAuth];
+      override permissionClasses = [IsAuthenticated];
 
       override async list(_context: ViewSetContext): Promise<Response> {
         return Response.json({ data: "secret" });
@@ -536,8 +536,8 @@ Deno.test({
     const { IsAuthenticated } = await import("../permissions/permission.ts");
 
     class ProtectedViewSet extends ViewSet {
-      override authentication_classes = [TestAuth];
-      override permission_classes = [IsAuthenticated];
+      override authenticationClasses = [TestAuth];
+      override permissionClasses = [IsAuthenticated];
 
       override async list(_context: ViewSetContext): Promise<Response> {
         return Response.json({ data: "secret" });
@@ -572,7 +572,7 @@ Deno.test({
     let capturedUserId: unknown = undefined;
 
     class MyViewSet extends ViewSet {
-      override authentication_classes = [TestAuth];
+      override authenticationClasses = [TestAuth];
 
       override async list(context: ViewSetContext): Promise<Response> {
         capturedUserId = context.user?.id;

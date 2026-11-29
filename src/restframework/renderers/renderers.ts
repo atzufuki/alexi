@@ -114,7 +114,7 @@ export abstract class BaseRenderer {
  * @example
  * ```ts
  * class MyViewSet extends ModelViewSet {
- *   renderer_classes = [JSONRenderer, CSVRenderer];
+ *   rendererClasses = [JSONRenderer, CSVRenderer];
  * }
  * ```
  */
@@ -141,7 +141,7 @@ export class JSONRenderer extends BaseRenderer {
  * @example
  * ```ts
  * class MyViewSet extends ModelViewSet {
- *   renderer_classes = [JSONRenderer, XMLRenderer];
+ *   rendererClasses = [JSONRenderer, XMLRenderer];
  * }
  * // Accept: application/xml → XML response
  * // ?format=xml → XML response
@@ -208,7 +208,7 @@ export class XMLRenderer extends BaseRenderer {
  * @example
  * ```ts
  * class MyViewSet extends ModelViewSet {
- *   renderer_classes = [JSONRenderer, CSVRenderer];
+ *   rendererClasses = [JSONRenderer, CSVRenderer];
  * }
  * // Accept: text/csv → CSV response
  * // ?format=csv → CSV response

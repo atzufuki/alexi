@@ -4,7 +4,7 @@
  * In-memory storage backend for testing and development.
  * All files are stored in memory and lost when the process exits.
  *
- * @module alexi_storage/backends/memory
+ * @module @alexi/core/storage/backends/memory
  */
 
 import {

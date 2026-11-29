@@ -110,7 +110,7 @@ Deno.test("ModelViewSet.performCreate: invokes serializer.save(extra) and custom
     let customCreateCalled = false;
 
     class ArticleSerializer extends ModelSerializer {
-      static override Meta = {
+      static override meta = {
         model: ArticleModel,
         fields: ["id", "title", "slug", "ownerId"],
         readOnlyFields: ["id", "ownerId"],
@@ -198,7 +198,7 @@ Deno.test("ModelSerializer.update: persists changes to the database via serializ
     });
 
     class ArticleSerializer extends ModelSerializer {
-      static override Meta = {
+      static override meta = {
         model: ArticleModel,
         fields: ["id", "title", "slug", "ownerId"],
         readOnlyFields: ["id"],
@@ -238,7 +238,7 @@ Deno.test("ModelSerializer + FileField/ImageField: uploads files via @alexi/core
 
   try {
     class DocumentSerializer extends ModelSerializer {
-      static override Meta = {
+      static override meta = {
         model: DocumentModel,
         fields: ["id", "title", "attachment", "cover"],
         readOnlyFields: ["id"],
@@ -353,7 +353,7 @@ Deno.test("Serializer: supports async field validators and async object validate
     });
 
     class UniqueAuthorSerializer extends ModelSerializer {
-      static override Meta = {
+      static override meta = {
         model: AuthorModel,
         fields: ["id", "name", "email"],
         readOnlyFields: ["id"],
@@ -492,14 +492,14 @@ Deno.test("ModelSerializer: nested serializer resolves ORM ForeignKey relations"
     });
 
     class AuthorNestedSerializer extends ModelSerializer {
-      static override Meta = {
+      static override meta = {
         model: AuthorModel,
         fields: ["id", "name", "email"],
       };
     }
 
     class ArticleWithAuthorSerializer extends ModelSerializer {
-      static override Meta = {
+      static override meta = {
         model: ArticleModel,
         fields: ["id", "title", "author"],
       };

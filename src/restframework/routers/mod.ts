@@ -24,7 +24,7 @@
  * // POST   /assets/          -> AssetViewSet.create
  * // GET    /assets/:id/      -> AssetViewSet.retrieve
  * // PUT    /assets/:id/      -> AssetViewSet.update
- * // PATCH  /assets/:id/      -> AssetViewSet.partial_update
+ * // PATCH  /assets/:id/      -> AssetViewSet.partialUpdate
  * // DELETE /assets/:id/      -> AssetViewSet.destroy
  * ```
  */

@@ -42,16 +42,22 @@ PROJECT STRUCTURE:
   ├── manage.ts                 # Management entry point
   ├── deno.jsonc                # Workspace config
   ├── project/
-  │   └── settings.ts           # Project settings
+  │   ├── settings.ts           # Project settings
+  │   ├── production.ts         # Production settings (Deno Deploy)
+  │   ├── urls.ts               # Root URL configuration
+  │   ├── http.ts               # Production HTTP entrypoint
+  │   ├── webui.ts              # Desktop WebUI entrypoint
+  │   └── capacitor.ts          # Mobile Capacitor entrypoint
   └── src/
-      └── <project-name>/      # Unified app
-          ├── app.ts            # Server-side app config
-          ├── mod.ts            # Module exports
+      └── <project-name>/       # Unified app
+          ├── mod.ts            # AppConfig & module exports
+          ├── admin.ts          # Admin site & ModelAdmin registrations
           ├── models.ts         # ORM models
           ├── serializers.ts    # REST serializers
           ├── viewsets.ts       # REST viewsets
-          ├── urls.ts           # URL routing
+          ├── urls.ts           # App URL routing
           ├── views.ts          # Server-side views
+          ├── templates/        # Shared DTL templates
           ├── tests/            # Tests
           ├── migrations/       # Database migrations
           ├── static/           # Built static output

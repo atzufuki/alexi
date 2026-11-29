@@ -1,290 +1,154 @@
-# Django vs Alexi Comparison
+# Django vs Alexi (v2) Comparison
 
-This document compares Alexi with Django, highlighting similarities,
-differences, and features unique to Alexi.
+This document compares **Alexi v2** with **Django 5.x** (and Django REST
+Framework), highlighting parity, intentional TypeScript/isomorphic adaptations,
+and features unique to each ecosystem.
 
 ## Overview
 
-| Aspect              | Django                        | Alexi                                 |
-| ------------------- | ----------------------------- | ------------------------------------- |
-| **Language**        | Python                        | TypeScript                            |
-| **Runtime**         | Python (CPython, PyPy)        | Deno                                  |
-| **Architecture**    | MVT (Model-View-Template)     | MVT (adapted for TypeScript)          |
-| **Package Manager** | pip / PyPI                    | deno add / JSR                        |
-| **Type System**     | Dynamic (optional type hints) | Static (TypeScript)                   |
-| **Target**          | Server-side web apps          | Full-stack (server, browser, desktop) |
+| Aspect              | Django                        | Alexi v2                                          |
+| ------------------- | ----------------------------- | ------------------------------------------------- |
+| **Language**        | Python                        | TypeScript                                        |
+| **Runtime**         | Python (CPython, PyPy)        | Deno / Deno Deploy / Browser Service Workers      |
+| **Architecture**    | MVT (Model-View-Template)     | MVT + unified pure-TS core (`@alexi/core`)        |
+| **Package Manager** | pip / PyPI                    | `deno add` / JSR                                  |
+| **Type System**     | Dynamic (optional type hints) | Static strict TypeScript                          |
+| **API Naming**      | `snake_case`                  | `camelCase` (`UPPER_SNAKE_CASE` for settings)     |
+| **Targets**         | Server-side web apps          | Server, Edge, Browser/SW, Desktop (WebUI), Mobile |
 
 ---
 
-## Core Features
+## Core Feature Parity
 
-### ORM & Database
+### ORM & Database (`@alexi/core/db`, `@alexi/db-postgres`, `@alexi/db-sqlite`)
 
-| Feature                     | Django | Alexi        | Notes                                      |
-| --------------------------- | ------ | ------------ | ------------------------------------------ |
-| Model definitions           | ✅     | ✅           | Similar syntax with field classes          |
-| QuerySet API                | ✅     | ✅           | `filter()`, `exclude()`, `orderBy()`, etc. |
-| Field types                 | ✅     | ✅           | CharField, IntegerField, ForeignKey, etc.  |
-| Manager class               | ✅     | ✅           | `Model.objects`                            |
-| Lookups (`__contains`, etc) | ✅     | ✅           | Same double-underscore syntax              |
-| `select_related()`          | ✅     | ✅           | Eager loading for ForeignKey               |
-| `prefetch_related()`        | ✅     | ❌ (planned) | —                                          |
-| Reverse relations           | ✅     | ✅           | `relatedName` on ForeignKey                |
-| Migrations                  | ✅     | ✅           | Deprecation-based rollbacks (no DOWN)      |
-| Multiple databases          | ✅     | ✅           | `.using()` for backend selection           |
-| Transactions                | ✅     | ✅           | `backend.atomic()`                         |
-| Raw SQL                     | ✅     | ❌           | Not applicable to KV/IndexedDB backends    |
-| Aggregations                | ✅     | ⚠️ (partial) | Basic Count, Sum supported                 |
-| Q objects                   | ✅     | ⚠️ (partial) | Basic support                              |
+| Feature                             | Django | Alexi v2 | Notes                                                                                                   |
+| ----------------------------------- | ------ | -------- | ------------------------------------------------------------------------------------------------------- |
+| Model definitions & fields          | ✅     | ✅       | `AutoField`, `CharField`, `UUIDField`, `ForeignKey`, `ManyToManyField`, `FileField`, `ImageField`, etc. |
+| `Model.meta` options                | ✅     | ✅       | `dbTable`, `ordering`, `indexes`, `uniqueTogether`, `abstract`                                          |
+| QuerySet & Manager API              | ✅     | ✅       | `filter()`, `exclude()`, `orderBy()`, `distinct()`, `reverse()`, `first()`, `last()`, `count()`         |
+| Field lookups (`__icontains`, etc.) | ✅     | ✅       | Same double-underscore lookup syntax                                                                    |
+| Compound `Q` expressions            | ✅     | ✅       | `Q.and()`, `Q.or()`, `Q.not()` across SQL & NoSQL backends                                              |
+| `F()` expressions                   | ✅     | ✅       | Field-to-field comparisons and atomic field updates                                                     |
+| `selectRelated()`                   | ✅     | ✅       | SQL JOIN eager loading + hydration                                                                      |
+| `prefetchRelated()`                 | ✅     | ✅       | Batched secondary queries for reverse FKs and M2M                                                       |
+| `ManyToManyField` through tables    | ✅     | ✅       | Auto-created junction tables + `add`/`remove`/`set`/`clear`                                             |
+| `OnDelete` enforcement              | ✅     | ✅       | SQL DDL + ORM `Collector` (`CASCADE`, `PROTECT`, `SET_NULL`, etc.)                                      |
+| `annotate()` & aggregations         | ✅     | ✅       | `Count`, `Sum`, `Avg`, `Min`, `Max` with `GROUP BY`                                                     |
+| Transactions & savepoints           | ✅     | ✅       | Context-bound `atomic()` via `AsyncLocalStorage` + `onCommit()`                                         |
+| Migrations                          | ✅     | ✅       | `Migration` subclasses, `makemigrations`, `migrate`, `showmigrations`, `sqlmigrate`                     |
+| Signals                             | ✅     | ✅       | `preSave`, `postSave`, `preDelete`, `postDelete` (`@alexi/core/signals`)                                |
+| Model validation                    | ✅     | ✅       | `clean()` / `fullClean()`                                                                               |
+| Multiple databases                  | ✅     | ✅       | `DATABASES` dict + `.using()`                                                                           |
 
 ### Database Backends
 
-| Backend    | Django | Alexi                          |
-| ---------- | ------ | ------------------------------ |
-| PostgreSQL | ✅     | ✅                             |
-| MySQL      | ✅     | ❌                             |
-| SQLite     | ✅     | ✅ (via DenoKV)                |
-| Oracle     | ✅     | ❌                             |
-| DenoKV     | ❌     | ✅                             |
-| IndexedDB  | ❌     | ✅ (browser)                   |
-| REST API   | ❌     | ✅ (browser, maps ORM to HTTP) |
+| Backend    | Django | Alexi v2 | Package                             |
+| ---------- | ------ | -------- | ----------------------------------- |
+| PostgreSQL | ✅     | ✅       | `@alexi/db-postgres` (`npm:pg`)     |
+| SQLite     | ✅     | ✅       | `@alexi/db-sqlite` (`@db/sqlite`)   |
+| DenoKV     | ❌     | ✅       | `@alexi/core/db/backends/denokv`    |
+| IndexedDB  | ❌     | ✅       | `@alexi/core/db/backends/indexeddb` |
+| REST API   | ❌     | ✅       | `@alexi/core/db/backends/rest`      |
+| MySQL      | ✅     | ❌       | —                                   |
+| Oracle     | ✅     | ❌       | —                                   |
 
-### REST Framework
+### REST Framework (`@alexi/restframework`)
 
-| Feature             | Django REST Framework | Alexi REST Framework | Notes                                                  |
-| ------------------- | --------------------- | -------------------- | ------------------------------------------------------ |
-| Serializers         | ✅                    | ✅                   | Similar API                                            |
-| ModelSerializer     | ✅                    | ✅                   | Auto-generates fields from model                       |
-| ViewSets            | ✅                    | ✅                   | ModelViewSet, ReadOnlyModelViewSet                     |
-| Routers             | ✅                    | ✅                   | DefaultRouter                                          |
-| `@action` decorator | ✅                    | ✅                   | Custom actions on ViewSets                             |
-| Filter backends     | ✅                    | ✅                   | QueryParamFilterBackend, etc.                          |
-| Ordering            | ✅                    | ✅                   | OrderingFilter                                         |
-| Search              | ✅                    | ✅                   | SearchFilter                                           |
-| Pagination          | ✅                    | ✅                   | PageNumber, LimitOffset, Cursor                        |
-| Throttling          | ✅                    | ✅                   | AnonRateThrottle, UserRateThrottle, ScopedRateThrottle |
-| Permissions         | ✅                    | ✅                   | ViewSet permission_classes                             |
-| Versioning          | ✅                    | ✅                   | URLPath, QueryParameter, AcceptHeader                  |
-| Content negotiation | ✅                    | ✅                   | JSON, XML, CSV; custom renderers                       |
-| Browsable API       | ✅                    | ✅                   | HTML interface; login/logout; forms                    |
+| Feature                           | Django REST Framework | Alexi v2 | Notes                                                                                               |
+| --------------------------------- | --------------------- | -------- | --------------------------------------------------------------------------------------------------- |
+| `APIView` & `GenericAPIView`      | ✅                    | ✅       | Full lifecycle: negotiation, versioning, auth, permissions, throttles, parsers                      |
+| Composable mixins                 | ✅                    | ✅       | `ListModelMixin`, `CreateModelMixin`, `RetrieveModelMixin`, `UpdateModelMixin`, `DestroyModelMixin` |
+| Concrete generic views            | ✅                    | ✅       | `ListCreateAPIView`, `RetrieveUpdateDestroyAPIView`, etc.                                           |
+| `GenericViewSet` / `ModelViewSet` | ✅                    | ✅       | `ReadOnlyModelViewSet` does not inherit write methods                                               |
+| `Serializer` / `ModelSerializer`  | ✅                    | ✅       | Async validation, nested serializers, `FileField` upload, `static meta`                             |
+| `SimpleRouter` / `DefaultRouter`  | ✅                    | ✅       | API root view, `lookupUrlKwarg`, `@action` decorator                                                |
+| `APIException` & `status`         | ✅                    | ✅       | Centralized `exceptionHandler` + `HTTP_*` constants                                                 |
+| Authentication                    | ✅                    | ✅       | `authenticationClasses` (`JWTAuthentication`, etc.)                                                 |
+| Permissions                       | ✅                    | ✅       | `permissionClasses` + `And.of` / `Or.of` / `Not.of` combinators                                     |
+| Throttling                        | ✅                    | ✅       | `throttleClasses` (`AnonRateThrottle`, `UserRateThrottle`, `ScopedRateThrottle`)                    |
+| Filtering & Search                | ✅                    | ✅       | `filterBackends`: `QueryParamFilterBackend`, `OrderingFilter`, `SearchFilter`                       |
+| Pagination                        | ✅                    | ✅       | `paginationClass`: `PageNumberPagination`, `LimitOffsetPagination`, `CursorPagination`              |
+| Versioning                        | ✅                    | ✅       | `versioningClass`: `URLPathVersioning`, `QueryParameterVersioning`, `AcceptHeaderVersioning`        |
+| Parsers & Renderers               | ✅                    | ✅       | `parserClasses` (JSON, Form, MultiPart), `rendererClasses` (JSON, CSV, XML, BrowsableAPI)           |
 
-### URL Routing
+### URL Routing (`@alexi/core/urls`)
 
-| Feature        | Django         | Alexi | Notes                    |
-| -------------- | -------------- | ----- | ------------------------ |
-| `path()`       | ✅             | ✅    | Same syntax              |
-| `include()`    | ✅             | ✅    | Nested URL patterns      |
-| URL parameters | `<int:id>`     | `:id` | Different syntax         |
-| Named routes   | ✅             | ✅    | `{ name: "route-name" }` |
-| `reverse()`    | ✅             | ✅    | Generate URLs from names |
-| Regex patterns | ✅ (`re_path`) | ❌    | —                        |
-| URL namespaces | ✅             | ❌    | —                        |
+| Feature                   | Django      | Alexi v2                                                   | Notes                                          |
+| ------------------------- | ----------- | ---------------------------------------------------------- | ---------------------------------------------- |
+| `path()` / `include()`    | ✅          | ✅                                                         | Same composition model                         |
+| Path converters           | `<int:id>`  | `<int:id>`, `<slug:s>`, `<uuid:pk>`, `<path:rest>` + `:id` | Both Django angle-bracket & `:param` supported |
+| Regex patterns            | `re_path()` | `rePath()`                                                 | Full RegExp named-group support                |
+| Named routes & namespaces | ✅          | ✅                                                         | `{ name, appName }` + `reverse()`              |
+| `redirect()`              | ✅          | ✅                                                         | Returns HTTP 301 / 302 `Response`              |
 
-### Authentication
+### Views, Templates & Forms (`@alexi/core/views`, `@alexi/core/forms`)
 
-| Feature               | Django                 | Alexi                  |
-| --------------------- | ---------------------- | ---------------------- |
-| Session-based auth    | ✅                     | ❌                     |
-| JWT authentication    | ❌ (via packages)      | ✅ (built-in)          |
-| Token authentication  | ✅                     | ✅ (JWT)               |
-| Login decorators      | ✅ (`@login_required`) | ✅ (`loginRequired()`) |
-| Permission decorators | ✅                     | ✅ (`adminRequired()`) |
-| User model            | ✅                     | ⚠️ (user-defined)      |
-| Groups & permissions  | ✅                     | ❌                     |
-| OAuth / Social auth   | ❌ (via packages)      | ❌                     |
+| Feature                        | Django | Alexi v2 | Notes                                                                                                                                                                                                       |
+| ------------------------------ | ------ | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| DTL template engine            | ✅     | ✅       | Auto-escaped `{{ var }}`, `{% extends %}`, `{% block %}`, `{% include %}`, `{% for %}`, `{% if %}` (with `and`/`or`/`not`/`in`), `{% with %}`, `{% url %}`, `{% static %}`, `{% csrf_token %}`, AST caching |
+| Built-in template filters      | ✅     | ✅       | `escape`, `safe`, `default`, `length`, `lower`, `upper`, `title`, `date`, `truncatechars`, `join`, `json_script`, etc.                                                                                      |
+| Context processors             | ✅     | ✅       | `TEMPLATES[0].OPTIONS.contextProcessors`                                                                                                                                                                    |
+| Class-based views              | ✅     | ✅       | `View`, `TemplateView`, `RedirectView`, `ListView` (DB pagination), `DetailView`, `FormView`, `CreateView`, `UpdateView`, `DeleteView` via `.asView()`                                                      |
+| `Http404` / `getObjectOr404()` | ✅     | ✅       | Plus `getListOr404()` in `@alexi/core/http`                                                                                                                                                                 |
+| Forms & `ModelForm`            | ✅     | ✅       | Field validation, HTML widgets, `BoundField`, `ModelForm` with `static meta`                                                                                                                                |
+| Offline SW template bundling   | ❌     | ✅       | `MemoryTemplateLoader` + `FilesystemTemplateLoader` chain                                                                                                                                                   |
 
-### Middleware
+### Authentication, Middleware & Security (`@alexi/core/auth`, `@alexi/core/middleware`)
 
-| Feature             | Django       | Alexi         | Notes               |
-| ------------------- | ------------ | ------------- | ------------------- |
-| Middleware stack    | ✅           | ✅            | Similar pattern     |
-| CORS middleware     | ❌ (package) | ✅ (built-in) | —                   |
-| Logging middleware  | ❌ (custom)  | ✅ (built-in) | —                   |
-| Error handling      | ✅           | ✅            | —                   |
-| CSRF protection     | ✅           | ❌            | Not needed with JWT |
-| Security middleware | ✅           | ❌            | —                   |
+| Feature                | Django                                                 | Alexi v2                             | Notes                                                                                      |
+| ---------------------- | ------------------------------------------------------ | ------------------------------------ | ------------------------------------------------------------------------------------------ |
+| User models            | `AbstractBaseUser`, `AbstractUser`, `PermissionsMixin` | ✅                                   | Same hierarchy + `AUTH_USER_MODEL`                                                         |
+| Groups & Permissions   | ✅                                                     | ✅                                   | `Group`, `Permission`, `PermissionsMixin`                                                  |
+| JWT & Session auth     | Session built-in                                       | ✅ Both built-in                     | Cryptographic JWT verification (no unverified fallback) + session auth                     |
+| Auth decorators        | `@login_required`                                      | `loginRequired()`, `adminRequired()` | Unified `RequestContext` `WeakMap`                                                         |
+| Middleware lifecycle   | ✅                                                     | ✅                                   | Instantiated once at startup; `processView` & `processException`                           |
+| `SecurityMiddleware`   | ✅                                                     | ✅                                   | `ALLOWED_HOSTS`, security headers                                                          |
+| `CsrfViewMiddleware`   | ✅                                                     | ✅                                   | Double-submit CSRF + `{% csrf_token %}`                                                    |
+| `CommonMiddleware`     | ✅                                                     | ✅                                   | `APPEND_SLASH`                                                                             |
+| CORS / Logging / Error | Packages / custom                                      | ✅ Built-in                          | `corsMiddleware`, `loggingMiddleware`, `errorHandlerMiddleware`, `handler404`/`handler500` |
 
-### Admin Panel
+### Admin, Mail, Storage & Static Files
 
-| Feature              | Django | Alexi | Notes               |
-| -------------------- | ------ | ----- | ------------------- |
-| Auto-generated admin | ✅     | ✅    | Similar API         |
-| ModelAdmin           | ✅     | ✅    | Customization class |
-| List display         | ✅     | ✅    | —                   |
-| Search / filters     | ✅     | ✅    | —                   |
-| Fieldsets            | ✅     | ✅    | —                   |
-| Inline models        | ✅     | ❌    | —                   |
-| Actions              | ✅     | ✅    | Bulk actions        |
-
-### Management Commands
-
-| Feature           | Django | Alexi                | Notes                |
-| ----------------- | ------ | -------------------- | -------------------- |
-| `manage.py` CLI   | ✅     | ✅ (`manage.ts`)     | Same concept         |
-| Custom commands   | ✅     | ✅                   | Extend `BaseCommand` |
-| `runserver`       | ✅     | ✅                   | —                    |
-| `startproject`    | ✅     | ✅ (`@alexi/create`) | —                    |
-| `startapp`        | ✅     | ✅                   | —                    |
-| `test`            | ✅     | ✅                   | —                    |
-| `collectstatic`   | ✅     | ✅                   | —                    |
-| `makemigrations`  | ✅     | ✅                   | —                    |
-| `migrate`         | ✅     | ✅                   | —                    |
-| `showmigrations`  | ✅     | ✅                   | —                    |
-| `createsuperuser` | ✅     | ✅                   | —                    |
-| `shell`           | ✅     | ❌                   | Use `deno repl`      |
-
-### Views & Templates
-
-| Feature                 | Django | Alexi        | Notes                                            |
-| ----------------------- | ------ | ------------ | ------------------------------------------------ |
-| Template engine         | ✅     | ✅           | DTL-compatible syntax: `{{ }}`, `{% %}`, `{# #}` |
-| Template inheritance    | ✅     | ✅           | `{% extends %}` / `{% block %}`                  |
-| Template tags           | ✅     | ✅           | `{% for %}`, `{% if %}`, `{% include %}`         |
-| Template registry       | ✅     | ✅           | Global `templateRegistry` singleton              |
-| `templateView` helper   | ✅     | ✅           | Renders named template with context              |
-| Auto-load from app dirs | ✅     | ✅           | `AppConfig.templatesDir`; auto-loaded by server  |
-| Bundle embedding        | ❌     | ✅           | Templates embedded in SW bundles via `bundle`    |
-| Custom template tags    | ✅     | ❌ (planned) | —                                                |
-| Template filters        | ✅     | ❌ (planned) | —                                                |
-
-### Static Files
-
-| Feature             | Django      | Alexi | Notes                      |
-| ------------------- | ----------- | ----- | -------------------------- |
-| Static file serving | ✅          | ✅    | Development mode           |
-| `collectstatic`     | ✅          | ✅    | Production                 |
-| Finders             | ✅          | ✅    | AppDirectoriesFinder, etc. |
-| Storage backends    | ✅          | ✅    | Firebase, Memory, custom   |
-| `MEDIA_ROOT`        | ✅          | ✅    | User-upload directory      |
-| `MEDIA_URL`         | ✅          | ✅    | URL prefix for media files |
-| Media file serving  | ✅          | ✅    | Dev only (`runserver`)     |
-| ManifestStaticFiles | ✅          | ❌    | —                          |
-| CDN support         | ✅ (config) | ❌    | —                          |
-
-### File Storage
-
-| Feature           | Django           | Alexi        | Notes                  |
-| ----------------- | ---------------- | ------------ | ---------------------- |
-| Storage API       | ✅               | ✅           | Django-style interface |
-| FileField         | ✅               | ✅           | File upload field      |
-| ImageField        | ✅               | ✅           | Image-specific field   |
-| FileSystemStorage | ✅               | ✅           | Local filesystem       |
-| S3Storage         | ✅ (via package) | ❌ (planned) | AWS S3                 |
-| Firebase Storage  | ❌               | ✅           | Firebase Cloud Storage |
-| MemoryStorage     | ❌               | ✅           | In-memory for testing  |
+| Feature                    | Django                      | Alexi v2 | Notes                                                                                                                               |
+| -------------------------- | --------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Auto-generated Admin       | `admin.site` + autodiscover | ✅       | `admin.site` singleton, `admin.ts` autodiscovery, DTL templates, vendored HTMX                                                      |
+| `ModelAdmin` hooks         | ✅                          | ✅       | `listDisplay`, `listFilter`, `searchFields`, `fieldsets`, `readonlyFields`, `actions`, `has*Permission`, `saveModel`, `deleteModel` |
+| Inline admin models        | ✅                          | ❌       | Planned                                                                                                                             |
+| Email (`@alexi/core/mail`) | ✅                          | ✅       | `EmailMessage`, `sendMail`, SMTP / console / file / memory / dummy backends                                                         |
+| `STORAGES` (Django 4.2+)   | ✅                          | ✅       | Unified `STORAGES = { default, staticfiles }`                                                                                       |
+| Storage backends           | Filesystem (+ pkgs)         | ✅       | `FileSystemStorage`, `MemoryStorage`, `S3Storage`, `FirebaseStorage`                                                                |
+| Static & Media files       | ✅                          | ✅       | `collectstatic`, finders, `StaticFilesMiddleware`, `mediaFilesMiddleware` with `safeJoin`                                           |
 
 ---
 
-## Alexi-Only Features
+## Intentional TypeScript & Isomorphic Differences
 
-Features available in Alexi that Django does not provide out of the box:
-
-| Feature               | Description                                                       |
-| --------------------- | ----------------------------------------------------------------- |
-| **Isomorphic models** | Same ORM API runs on server (DenoKV) and browser (IndexedDB/REST) |
-| **REST backend**      | ORM queries automatically map to REST API calls in the browser    |
-| **QuerySet.save()**   | Bulk persist fetched objects                                      |
-| **ModelEndpoint**     | Declarative REST endpoint configuration (DRF `@action` style)     |
-| **WebUI integration** | Desktop application support using system browser                  |
-| **Capacitor support** | Mobile app packaging for iOS/Android (placeholder)                |
-| **TypeScript-first**  | Full static typing, IDE autocomplete, compile-time checks         |
-| **Deno Deploy ready** | Native deployment to edge functions with built-in KV              |
-| **No build step**     | Direct TypeScript execution, no transpilation needed              |
-| **Import maps**       | Clean module resolution via `deno.json`                           |
+| Concept            | Django (Python)                    | Alexi v2 (TypeScript)                                                        |
+| ------------------ | ---------------------------------- | ---------------------------------------------------------------------------- |
+| Field access       | `post.title` / `post.title = "Hi"` | `post.title.get()` / `post.title.set("Hi")` (static typing)                  |
+| QuerySet execution | Lazy iteration                     | Explicit `await qs.fetch()` (async-first I/O)                                |
+| Public API casing  | `as_view()`, `serializer_class`    | `asView()`, `serializerClass`, `static meta` (`camelCase`)                   |
+| Settings imports   | String dotted paths (`"myapp"`)    | Direct TS imports (`INSTALLED_APPS = [MyAppConfig]`) for tree-shaking        |
+| Request / Response | `HttpRequest` / `HttpResponse`     | Native Web Fetch `Request` / `Response` + `WeakMap<Request, RequestContext>` |
+| Pre-built backends | Engine path strings in `DATABASES` | Backend instances in `DATABASES` / `STORAGES` (esbuild tree-shakable)        |
 
 ---
 
-## Django-Only Features
+## Quick Import Mapping for Django Developers
 
-Features available in Django that Alexi does not currently provide:
-
-| Feature                    | Description                                    |
-| -------------------------- | ---------------------------------------------- |
-| **MySQL/Oracle**           | MySQL, Oracle database support                 |
-| **ORM raw SQL**            | Direct SQL queries                             |
-| **Session authentication** | Server-side session management                 |
-| **CSRF protection**        | Cross-site request forgery prevention          |
-| **Form handling**          | Django Forms with validation                   |
-| **Signals**                | Decoupled event system                         |
-| **Caching framework**      | Multi-backend caching (Redis, Memcached, etc.) |
-| **Email backend**          | Built-in email sending                         |
-| **Internationalization**   | i18n/l10n support                              |
-| **Syndication feeds**      | RSS/Atom feed generation                       |
-| **Sitemaps**               | XML sitemap generation                         |
-| **GIS support**            | GeoDjango for geographic data                  |
-| **Content types**          | Generic relations framework                    |
-
----
-
-## Key Differences
-
-### Field Value Access
-
-| Django               | Alexi                   |
-| -------------------- | ----------------------- |
-| `task.title`         | `task.title.get()`      |
-| `task.title = "New"` | `task.title.set("New")` |
-
-### QuerySet Execution
-
-| Django                    | Alexi                        |
-| ------------------------- | ---------------------------- |
-| `Task.objects.all()`      | `Task.objects.all().fetch()` |
-| Lazy by default, iterates | Explicit `.fetch()` required |
-
-### URL Parameters
-
-| Django                         | Alexi                     |
-| ------------------------------ | ------------------------- |
-| `path("users/<int:id>/", ...)` | `path("users/:id/", ...)` |
-
-### Settings Configuration
-
-| Django                      | Alexi                                          |
-| --------------------------- | ---------------------------------------------- |
-| `INSTALLED_APPS = ["app"]`  | `INSTALLED_APPS = [AppConfig]`                 |
-| String-based app references | Named `AppConfig` object imports from `mod.ts` |
-
-### Async Support
-
-| Django                          | Alexi                  |
-| ------------------------------- | ---------------------- |
-| Sync by default, async optional | Async-first throughout |
-
----
-
-## Migration Guide
-
-For developers coming from Django:
-
-| Django Concept          | Alexi Equivalent                              |
-| ----------------------- | --------------------------------------------- |
-| `models.Model`          | `Model` from `@alexi/db`                      |
-| `models.CharField`      | `CharField` from `@alexi/db`                  |
-| `ModelSerializer` (DRF) | `ModelSerializer` from `@alexi/restframework` |
-| `ModelViewSet` (DRF)    | `ModelViewSet` from `@alexi/restframework`    |
-| `DefaultRouter` (DRF)   | `DefaultRouter` from `@alexi/restframework`   |
-| `path()`, `include()`   | Same names from `@alexi/urls`                 |
-| `@login_required`       | `loginRequired()` from `@alexi/auth`          |
-| `python manage.py`      | `deno run -A manage.ts`                       |
-| `pip install`           | `deno add jsr:@alexi/...`                     |
-
----
-
-## When to Use Which
-
-### Choose Django When
-
-- You need MySQL or Oracle database support
-- You need session-based authentication
-- Your team is experienced with Python
-- You need Django's mature ecosystem of packages
-
-### Choose Alexi When
-
-- You want TypeScript throughout the stack
-- You need browser-side ORM (offline-first apps)
-- You're deploying to edge functions (Deno Deploy)
-- You want isomorphic code (server + browser)
-- You're building desktop apps with web technologies
-- You prefer Deno's security model and tooling
+| Django Import                                           | Alexi v2 Equivalent                                                                                                             |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `django.conf.settings`                                  | `conf` from `@alexi/core/conf`                                                                                                  |
+| `django.apps.apps` / `AppConfig`                        | `apps`, `AppConfig` from `@alexi/core/apps`                                                                                     |
+| `django.db.models`                                      | `Model`, `Manager`, fields, `Q`, `F`, `atomic` from `@alexi/core/db`                                                            |
+| `django.urls` (`path`, `re_path`, `include`, `reverse`) | `path`, `rePath`, `include`, `reverse` from `@alexi/core/urls`                                                                  |
+| `django.http` (`Http404`, `redirect`, `render`)         | `Http404` from `@alexi/core/exceptions`; `redirect`, `render`, `getObjectOr404` from `@alexi/core/http`                         |
+| `django.views.generic`                                  | `View`, `TemplateView`, `ListView`, `DetailView`, `FormView`, `CreateView`, `UpdateView`, `DeleteView` from `@alexi/core/views` |
+| `django.forms`                                          | `Form`, `ModelForm`, fields, widgets from `@alexi/core/forms`                                                                   |
+| `django.contrib.auth`                                   | `AbstractUser`, `Group`, `Permission`, `AuthenticationMiddleware` from `@alexi/core/auth`                                       |
+| `django.contrib.admin`                                  | `admin`, `AdminSite`, `ModelAdmin`, `register` from `@alexi/core/admin`                                                         |
+| `django.core.mail`                                      | `sendMail`, `EmailMessage` from `@alexi/core/mail`                                                                              |
+| `django.core.files.storage`                             | `Storage`, `FileSystemStorage`, `S3Storage` from `@alexi/core/storage`                                                          |
+| `rest_framework`                                        | `APIView`, `GenericAPIView`, `ModelViewSet`, `ModelSerializer`, `DefaultRouter` from `@alexi/restframework`                     |
+| `python manage.py <cmd>`                                | `deno run -A --unstable-kv manage.ts <cmd>`                                                                                     |

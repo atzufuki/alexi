@@ -14,19 +14,18 @@ export function generateUrlsTs(name: string): string {
  * @module ${name}/urls
  */
 
-import { path, include } from "@alexi/core/urls";
+import { include, path } from "@alexi/core/urls";
 import { DefaultRouter } from "@alexi/restframework";
 import { PostViewSet } from "@${name}/viewsets.ts";
 import {
   HomeView,
-  PostListView,
-  PostDetailView,
   PostCreateView,
-  PostPublishView,
   PostDeleteView,
+  PostDetailView,
+  PostListView,
+  PostPublishView,
   healthView,
 } from "@${name}/views.ts";
-import { adminSite } from "@${name}/admin.ts";
 
 // Create router and register viewsets
 const router = new DefaultRouter();
@@ -40,16 +39,15 @@ const apiPatterns = [
   ...router.urls,
 ];
 
-// Main URL patterns
+// Application URL patterns (included by project/urls.ts)
 export const urlpatterns = [
-  path("", HomeView.as_view()),
-  path("posts/", PostListView.as_view()),
-  path("posts/new/", PostCreateView.as_view()),
-  path("posts/:id/", PostDetailView.as_view()),
-  path("posts/:id/publish/", PostPublishView.as_view()),
-  path("posts/:id/delete/", PostDeleteView.as_view()),
+  path("", HomeView.asView()),
+  path("posts/", PostListView.asView()),
+  path("posts/new/", PostCreateView.asView()),
+  path("posts/:id/", PostDetailView.asView()),
+  path("posts/:id/publish/", PostPublishView.asView()),
+  path("posts/:id/delete/", PostDeleteView.asView()),
   path("api/", include(apiPatterns)),
-  path("admin/", include(adminSite.urls)),
 ];
 `;
 }

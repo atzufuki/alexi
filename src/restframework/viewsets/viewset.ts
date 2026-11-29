@@ -235,7 +235,7 @@ export function ViewSetMixin<TBase extends APIViewConstructor>(Base: TBase) {
  *
  * Combines {@link ViewSetMixin} with {@link APIView}. ViewSets do not provide
  * any default CRUD actions; subclasses implement desired actions (`list`,
- * `create`, `retrieve`, `update`, `partial_update`, `destroy`) or custom
+ * `create`, `retrieve`, `update`, `partialUpdate`, `destroy`) or custom
  * `@action` methods.
  *
  * @example
@@ -265,7 +265,7 @@ export class ViewSet extends ViewSetMixin(APIView) {
   async update?(context: ViewSetContext): Promise<Response>;
 
   /** Partially update an object (PATCH /:id/). */
-  async partial_update?(context: ViewSetContext): Promise<Response>;
+  async partialUpdate?(context: ViewSetContext): Promise<Response>;
 
   /** Delete an object (DELETE /:id/). */
   async destroy?(context: ViewSetContext): Promise<Response>;

@@ -1,16 +1,18 @@
 # Tutorial: Build a Blog App
 
-This step-by-step tutorial guides you through building a complete blog
-application with Alexi. You'll create a REST API backend, server-side rendered
-views, and a Service Worker-powered frontend.
+This step-by-step tutorial walks you through building a full-stack blog
+application with **Alexi v2**. You'll explore the generated project layout,
+customize the ORM model and REST API, work with class-based views and DTL
+templates, register the model in the admin panel, and run unit tests.
 
 **What you'll learn:**
 
-- Setting up an Alexi project
-- Creating models with the ORM
-- Building REST APIs with ViewSets
-- Server-side rendered views with templates
-- Connecting the frontend with RestBackend via a Service Worker
+- Scaffolding a project with `@alexi/create`
+- Working with `@alexi/core` and `@alexi/restframework`
+- Defining ORM models, migrations, serializers, and ViewSets
+- Building server-rendered views with DTL templates
+- Running the same templates offline in a Service Worker
+- Writing model and API tests
 
 **Prerequisites:**
 
@@ -18,7 +20,7 @@ views, and a Service Worker-powered frontend.
 - Basic TypeScript knowledge
 - Familiarity with REST APIs
 
-**Time:** ~30 minutes
+**Time:** ~25 minutes
 
 ---
 
@@ -26,39 +28,40 @@ views, and a Service Worker-powered frontend.
 
 ### Step 1: Create the Project
 
-Use `@alexi/create` to scaffold a new project:
+Scaffold a new project with `@alexi/create`:
 
 ```bash
 deno run -A jsr:@alexi/create my-blog
 cd my-blog
 ```
 
-This creates a unified full-stack project with a server app, Service Worker, and
-frontend assets all in one directory.
-
 ### Step 2: Explore the Structure
 
-```
+```text
 my-blog/
-├── manage.ts                    # CLI entry point
-├── deno.jsonc                   # Workspace config & import map
+├── manage.ts                    # Management CLI entry point
+├── deno.jsonc                   # Tasks, import map & compiler options
 ├── project/
-│   ├── http.ts                  # Production entry point
-│   ├── settings.ts              # Development settings
-│   └── production.ts            # Production settings
+│   ├── settings.ts              # Development settings (DATABASES, STORAGES, MIDDLEWARE)
+│   ├── production.ts            # Production settings (Deno Deploy)
+│   ├── urls.ts                  # Root URLconf (mounts /admin/ + app URLs)
+│   ├── http.ts                  # Production HTTP entry point (`deno serve`)
+│   ├── webui.ts                 # Desktop WebUI entry point
+│   └── capacitor.ts             # Mobile Capacitor entry point
 └── src/
     └── my-blog/                 # Unified app
-        ├── mod.ts               # Exports + MyBlogConfig
-        ├── models.ts            # PostModel
+        ├── mod.ts               # AppConfig & module exports
+        ├── admin.ts             # AdminSite & ModelAdmin registrations
+        ├── models.ts            # UserModel & PostModel
         ├── serializers.ts       # PostSerializer
         ├── viewsets.ts          # PostViewSet
-        ├── urls.ts              # Server URL routing
-        ├── views.ts             # Server-side views
-        ├── migrations/          # Database migrations
-        ├── tests/               # Tests
-        ├── templates/my-blog/   # HTML templates
-        ├── assets/my-blog/      # Frontend TypeScript
-        └── workers/my-blog/     # Service Worker
+        ├── urls.ts              # App URL routing (pages + /api/)
+        ├── views.ts             # Class-based & function views
+        ├── templates/my-blog/   # Shared DTL HTML templates
+        ├── migrations/          # Schema migrations (`0001_init.ts`)
+        ├── tests/               # Tests (`post_test.ts`)
+        ├── assets/my-blog/      # Frontend TypeScript entry point
+        └── workers/my-blog/     # Service Worker app
 ```
 
 ### Step 3: Start the Development Server
@@ -67,26 +70,22 @@ my-blog/
 deno task dev
 ```
 
-Open `http://localhost:8000` in your browser. You should see the default blog
-home page.
+Open `http://localhost:8000` in your browser to see the server-rendered home
+page, and `/posts/` for the blog posts list.
 
 ---
 
 ## Part 2: Understanding the Backend
 
-The scaffolded project already has a working Post API. Let's understand how it
-works.
-
-### Step 4: Examine the App Config
-
-Open `src/my-blog/mod.ts`:
+### Step 4: Examine the App Config (`src/my-blog/mod.ts`)
 
 ```ts
-import type { AppConfig } from "@alexi/types";
+import type { AppConfig } from "@alexi/core/apps";
 
 export const MyBlogConfig: AppConfig = {
   name: "my-blog",
   verboseName: "MyBlog",
+  appPath: new URL("./", import.meta.url).href,
 };
 
 export * from "./models.ts";
@@ -96,14 +95,20 @@ export * from "./serializers.ts";
 export * from "./viewsets.ts";
 ```
 
-The named `MyBlogConfig` export is what gets added to `INSTALLED_APPS` in
+`MyBlogConfig` is registered directly in `INSTALLED_APPS` inside
 `project/settings.ts`:
 
 ```ts
+import { DbConfig } from "@alexi/core/db";
+import { AuthConfig } from "@alexi/core/auth";
+import { AdminConfig } from "@alexi/core/admin";
+import { StaticfilesConfig } from "@alexi/core/staticfiles";
+import { BundlerConfig } from "@alexi/bundler";
 import { MyBlogConfig } from "@my-blog/mod.ts";
 
 export const INSTALLED_APPS = [
   StaticfilesConfig,
+  BundlerConfig,
   DbConfig,
   AuthConfig,
   AdminConfig,
@@ -111,165 +116,76 @@ export const INSTALLED_APPS = [
 ];
 ```
 
-### Step 5: Examine the Model
-
-Open `src/my-blog/models.ts`:
+### Step 5: Examine the Models (`src/my-blog/models.ts`)
 
 ```ts
+import { AbstractUser } from "@alexi/core/auth";
 import {
   AutoField,
   BooleanField,
   CharField,
   DateTimeField,
+  ImageField,
   Manager,
   Model,
   TextField,
-} from "@alexi/db";
+} from "@alexi/core/db";
+
+export class UserModel extends AbstractUser {
+  static objects = new Manager(UserModel);
+  static override meta = { dbTable: "users" };
+}
 
 export class PostModel extends Model {
   id = new AutoField({ primaryKey: true });
   title = new CharField({ maxLength: 200 });
   content = new TextField({ blank: true });
+  cover = new ImageField({ uploadTo: "covers/", null: true, blank: true });
   published = new BooleanField({ default: false });
   createdAt = new DateTimeField({ autoNowAdd: true });
   updatedAt = new DateTimeField({ autoNow: true });
 
   static objects = new Manager(PostModel);
 
-  static meta = {
+  static override meta = {
     dbTable: "posts",
     ordering: ["-createdAt"],
   };
 }
 ```
 
-**Key concepts:**
+### Step 6: Examine the Initial Migration (`src/my-blog/migrations/0001_init.ts`)
 
-- `Model` — Base class for all models
-- Fields (`AutoField`, `CharField`, etc.) — Define the schema
-- `Manager` — Provides query methods like `objects.all()`, `objects.filter()`
-- `meta` — Model configuration (table name, default ordering)
+```ts
+import { Migration } from "@alexi/core/db/migrations";
+import type { MigrationSchemaEditor } from "@alexi/core/db/migrations";
+import { PostModel, UserModel } from "../models.ts";
 
-### Step 6: Examine the Serializer
+export default class Migration0001 extends Migration {
+  readonly name = "0001_init";
+  override dependencies = [];
 
-Open `src/my-blog/serializers.ts`:
+  async forwards(schema: MigrationSchemaEditor): Promise<void> {
+    await schema.createModel(UserModel);
+    await schema.createModel(PostModel);
+  }
+}
+```
+
+### Step 7: Examine the Serializer (`src/my-blog/serializers.ts`)
 
 ```ts
 import { ModelSerializer } from "@alexi/restframework";
-import { PostModel } from "./models.ts";
+import { PostModel } from "@my-blog/models.ts";
 
 export class PostSerializer extends ModelSerializer {
-  static override Meta = {
-    model: PostModel,
-    fields: ["id", "title", "content", "published", "createdAt", "updatedAt"],
-    readOnlyFields: ["id", "createdAt", "updatedAt"],
-  };
-}
-```
-
-**Key concepts:**
-
-- `ModelSerializer` — Automatically generates fields from the model
-- `fields` — Which fields to include in API responses
-- `readOnlyFields` — Fields that can't be set via API
-
-### Step 7: Examine the ViewSet
-
-Open `src/my-blog/viewsets.ts`:
-
-```ts
-import { ModelViewSet } from "@alexi/restframework";
-import { PostModel } from "./models.ts";
-import { PostSerializer } from "./serializers.ts";
-
-export class PostViewSet extends ModelViewSet {
-  model = PostModel;
-  serializer_class = PostSerializer;
-}
-```
-
-**Key concepts:**
-
-- `ModelViewSet` — Provides full CRUD operations automatically
-- Just point it at a model and serializer — that's it!
-
-### Step 8: Test the API
-
-With the server running, test the API:
-
-```bash
-# List all posts
-curl http://localhost:8000/api/posts/
-
-# Create a post
-curl -X POST http://localhost:8000/api/posts/ \
-  -H "Content-Type: application/json" \
-  -d '{"title": "Hello Alexi", "content": "My first post.", "published": true}'
-
-# Get a specific post
-curl http://localhost:8000/api/posts/1/
-
-# Update a post
-curl -X PATCH http://localhost:8000/api/posts/1/ \
-  -H "Content-Type: application/json" \
-  -d '{"published": true}'
-
-# Delete a post
-curl -X DELETE http://localhost:8000/api/posts/1/
-```
-
----
-
-## Part 3: Customizing the Backend
-
-Let's add some features to our API.
-
-### Step 9: Add an Author Field
-
-Update `src/my-blog/models.ts` to add an author name:
-
-```ts
-import {
-  AutoField,
-  BooleanField,
-  CharField,
-  DateTimeField,
-  Manager,
-  Model,
-  TextField,
-} from "@alexi/db";
-
-export class PostModel extends Model {
-  id = new AutoField({ primaryKey: true });
-  title = new CharField({ maxLength: 200 });
-  content = new TextField({ blank: true });
-  author = new CharField({ maxLength: 100, blank: true }); // Add this
-  published = new BooleanField({ default: false });
-  createdAt = new DateTimeField({ autoNowAdd: true });
-  updatedAt = new DateTimeField({ autoNow: true });
-
-  static objects = new Manager(PostModel);
-
-  static meta = {
-    dbTable: "posts",
-    ordering: ["-createdAt"],
-  };
-}
-```
-
-### Step 10: Update the Serializer
-
-Update `src/my-blog/serializers.ts`:
-
-```ts
-export class PostSerializer extends ModelSerializer {
-  static override Meta = {
+  static override meta = {
     model: PostModel,
     fields: [
       "id",
       "title",
       "content",
-      "author",
+      "cover",
       "published",
       "createdAt",
       "updatedAt",
@@ -279,133 +195,194 @@ export class PostSerializer extends ModelSerializer {
 }
 ```
 
-### Step 11: Add Filtering
-
-Update `src/my-blog/viewsets.ts`:
+### Step 8: Examine the ViewSet (`src/my-blog/viewsets.ts`)
 
 ```ts
-import {
-  ModelViewSet,
-  OrderingFilter,
-  QueryParamFilterBackend,
-  SearchFilter,
-} from "@alexi/restframework";
-import { PostModel } from "./models.ts";
-import { PostSerializer } from "./serializers.ts";
-
-export class PostViewSet extends ModelViewSet {
-  model = PostModel;
-  serializer_class = PostSerializer;
-
-  filterBackends = [
-    new QueryParamFilterBackend(),
-    new OrderingFilter(),
-    new SearchFilter(),
-  ];
-
-  filtersetFields = ["published", "author"];
-  orderingFields = ["createdAt", "title"];
-  searchFields = ["title", "content"];
-}
-```
-
-### Step 12: Test Filtering
-
-```bash
-# Get only published posts
-curl "http://localhost:8000/api/posts/?published=true"
-
-# Search posts
-curl "http://localhost:8000/api/posts/?search=alexi"
-
-# Sort by title
-curl "http://localhost:8000/api/posts/?ordering=title"
-```
-
-### Step 13: Add a Custom Action
-
-Add a "publish" action that sets published to true:
-
-```ts
-import {
-  action,
-  ModelViewSet,
-  OrderingFilter,
-  QueryParamFilterBackend,
-  SearchFilter,
-} from "@alexi/restframework";
+import { action, ModelViewSet } from "@alexi/restframework";
 import type { ViewSetContext } from "@alexi/restframework";
-import { PostModel } from "./models.ts";
-import { PostSerializer } from "./serializers.ts";
+import { PostModel } from "@my-blog/models.ts";
+import { PostSerializer } from "@my-blog/serializers.ts";
 
 export class PostViewSet extends ModelViewSet {
-  model = PostModel;
-  serializer_class = PostSerializer;
+  override model = PostModel;
+  override serializerClass = PostSerializer;
 
-  filterBackends = [
-    new QueryParamFilterBackend(),
-    new OrderingFilter(),
-    new SearchFilter(),
-  ];
-
-  filtersetFields = ["published", "author"];
-  orderingFields = ["createdAt", "title"];
-  searchFields = ["title", "content"];
-
-  // Custom action: POST /api/posts/:id/publish/
   @action({ detail: true, methods: ["POST"] })
   async publish(context: ViewSetContext): Promise<Response> {
     const post = await this.getObject(context);
     post.published.set(true);
-    await post.save({ updateFields: ["published"] });
-
-    const serializer = new PostSerializer({ instance: post });
-    return Response.json(await serializer.data);
+    await post.save();
+    return Response.json(await new PostSerializer({ instance: post }).data);
   }
 }
 ```
 
-Test it:
+### Step 9: Examine Root & App URLs
+
+`project/urls.ts` mounts `/admin/` and includes your app's routes:
+
+```ts
+import { include, path } from "@alexi/core/urls";
+import { adminSite } from "@my-blog/admin.ts";
+import { urlpatterns as appPatterns } from "@my-blog/urls.ts";
+
+export const urlpatterns = [
+  path("admin/", include(adminSite.urls)),
+  path("", include(appPatterns)),
+];
+```
+
+`src/my-blog/urls.ts` mounts class-based views via `.asView()` and registers
+`PostViewSet` on a `DefaultRouter`:
+
+```ts
+import { include, path } from "@alexi/core/urls";
+import { DefaultRouter } from "@alexi/restframework";
+import { PostViewSet } from "@my-blog/viewsets.ts";
+import {
+  healthView,
+  HomeView,
+  PostCreateView,
+  PostDeleteView,
+  PostDetailView,
+  PostListView,
+  PostPublishView,
+} from "@my-blog/views.ts";
+
+const router = new DefaultRouter();
+router.register("posts", PostViewSet);
+
+const apiPatterns = [
+  path("health/", healthView),
+  ...router.urls,
+];
+
+export const urlpatterns = [
+  path("", HomeView.asView()),
+  path("posts/", PostListView.asView()),
+  path("posts/new/", PostCreateView.asView()),
+  path("posts/:id/", PostDetailView.asView()),
+  path("posts/:id/publish/", PostPublishView.asView()),
+  path("posts/:id/delete/", PostDeleteView.asView()),
+  path("api/", include(apiPatterns)),
+];
+```
+
+### Step 10: Test the REST API
 
 ```bash
-# Publish a post
+# List all posts
+curl http://localhost:8000/api/posts/
+
+# Create a post
+curl -X POST http://localhost:8000/api/posts/ \
+  -H "Content-Type: application/json" \
+  -d '{"title": "Hello Alexi v2", "content": "My first post.", "published": false}'
+
+# Retrieve a post
+curl http://localhost:8000/api/posts/1/
+
+# Partially update a post
+curl -X PATCH http://localhost:8000/api/posts/1/ \
+  -H "Content-Type: application/json" \
+  -d '{"title": "Updated Title"}'
+
+# Publish via custom @action
 curl -X POST http://localhost:8000/api/posts/1/publish/
+
+# Delete a post
+curl -X DELETE http://localhost:8000/api/posts/1/
 ```
 
 ---
 
-## Part 4: Server-Side Views and Templates
+## Part 3: Customizing the Backend
 
-The scaffolded project also includes server-side rendered HTML views.
+### Step 11: Add an Author Field & Filtering
 
-### Step 14: Examine the Views
-
-Open `src/my-blog/views.ts`:
+Add `author = new CharField({ maxLength: 100, blank: true });` to `PostModel` in
+`src/my-blog/models.ts`, include `"author"` in `PostSerializer.meta.fields`, and
+wire DRF filter backends in `src/my-blog/viewsets.ts`:
 
 ```ts
-import { TemplateView } from "@alexi/views";
-import { PostModel } from "./models.ts";
+import {
+  ModelViewSet,
+  OrderingFilter,
+  QueryParamFilterBackend,
+  SearchFilter,
+} from "@alexi/restframework";
+import { PostModel } from "@my-blog/models.ts";
+import { PostSerializer } from "@my-blog/serializers.ts";
 
-export class HomeView extends TemplateView {
-  templateName = "my-blog/index.html";
+export class PostViewSet extends ModelViewSet {
+  override model = PostModel;
+  override serializerClass = PostSerializer;
 
-  override async getContext(request: Request) {
-    const posts = await PostModel.objects
-      .filter({ published: true })
-      .fetch();
-    return { posts };
-  }
+  override filterBackends = [
+    new QueryParamFilterBackend(),
+    new OrderingFilter(),
+    new SearchFilter(),
+  ];
+
+  override filtersetFields = ["published", "author"];
+  override orderingFields = ["createdAt", "title"];
+  override searchFields = ["title", "content"];
 }
 ```
 
-### Step 15: Examine the Templates
+Test filtering, searching, and ordering:
 
-Templates live in `src/my-blog/templates/my-blog/` and use Django Template
-Language syntax:
+```bash
+curl "http://localhost:8000/api/posts/?published=true"
+curl "http://localhost:8000/api/posts/?search=alexi"
+curl "http://localhost:8000/api/posts/?ordering=-createdAt"
+```
+
+---
+
+## Part 4: Server-Side Views & Templates
+
+### Step 12: Examine Class-Based Views (`src/my-blog/views.ts`)
+
+```ts
+import { DetailView, ListView, TemplateView } from "@alexi/core/views";
+import { PostModel } from "@my-blog/models.ts";
+
+export class HomeView extends TemplateView {
+  override templateName = "my-blog/index.html";
+
+  override async getContextData(
+    request: Request,
+    params: Record<string, string>,
+  ): Promise<Record<string, unknown>> {
+    const base = await super.getContextData(request, params);
+    return { ...base, title: "MyBlog" };
+  }
+}
+
+export class PostListView extends ListView<typeof PostModel.prototype> {
+  override model = PostModel;
+  override templateName = "my-blog/post_list.html";
+}
+
+export class PostDetailView extends DetailView<typeof PostModel.prototype> {
+  override model = PostModel;
+  override templateName = "my-blog/post_detail.html";
+  override pkUrlKwarg = "id";
+}
+```
+
+### Step 13: Examine the Shared DTL Templates
+
+Templates live in `src/my-blog/templates/my-blog/` and are shared between the
+Deno server and the Service Worker. All `{{ ... }}` output is auto-escaped by
+default:
 
 ```html
-{# src/my-blog/templates/my-blog/post_list.html #} {% extends
-"my-blog/base.html" %} {% block content %}
+{# src/my-blog/templates/my-blog/post_list.html #}
+{% extends "my-blog/base.html" %}
+
+{% block content %}
 <h1>Posts</h1>
 {% for post in posts %}
 <article>
@@ -414,22 +391,21 @@ Language syntax:
 </article>
 {% empty %}
 <p>No posts yet.</p>
-{% endfor %} {% endblock %}
+{% endfor %}
+{% endblock %}
 ```
 
 ---
 
 ## Part 5: Service Worker Frontend
 
-The Service Worker intercepts fetch requests and renders templates in the
-browser using the same ORM and templates as the server.
-
-### Step 16: Examine the Worker Settings
-
-Open `src/my-blog/workers/my-blog/settings.ts`:
+The Service Worker in `src/my-blog/workers/my-blog/` uses `RestBackend` from
+`@alexi/core/db/backends/rest` so the exact same ORM queries and DTL templates
+run in the browser:
 
 ```ts
-import { RestBackend } from "@alexi/db/backends/rest";
+// src/my-blog/workers/my-blog/settings.ts
+import { RestBackend } from "@alexi/core/db/backends/rest";
 import { PostEndpoint } from "./endpoints.ts";
 import { urlpatterns } from "./urls.ts";
 
@@ -441,11 +417,8 @@ export const DATABASES = {
 };
 
 export const ROOT_URLCONF = urlpatterns;
-
 export const TEMPLATES = [{ APP_DIRS: true, DIRS: [] as string[] }];
 ```
-
-The `RestBackend` maps ORM queries to REST API calls:
 
 | ORM Operation                                | REST API Call          |
 | -------------------------------------------- | ---------------------- |
@@ -453,21 +426,51 @@ The `RestBackend` maps ORM queries to REST API calls:
 | `PostModel.objects.get({ id: 1 })`           | `GET /api/posts/1/`    |
 | `PostModel.objects.create({ title: "..." })` | `POST /api/posts/`     |
 | `post.save()`                                | `PUT /api/posts/1/`    |
+| `post.save({ updateFields: ["published"] })` | `PATCH /api/posts/1/`  |
 | `post.delete()`                              | `DELETE /api/posts/1/` |
 
 ---
 
-## Part 6: Adding Tests
+## Part 6: Admin Panel
 
-### Step 17: Write Backend Tests
+`src/my-blog/admin.ts` registers `PostModel` with the admin site:
 
-Create/update `src/my-blog/tests/post_test.ts`:
+```ts
+import { AdminSite, ModelAdmin, register } from "@alexi/core/admin";
+import { PostModel } from "@my-blog/models.ts";
+
+export const adminSite = new AdminSite({
+  title: "MyBlog Admin",
+  urlPrefix: "/admin",
+});
+
+@register(PostModel, adminSite)
+export class PostAdmin extends ModelAdmin {
+  listDisplay = ["id", "title", "published", "createdAt"];
+  searchFields = ["title", "content"];
+  listFilter = ["published"];
+  ordering = ["-createdAt"];
+}
+```
+
+Create a superuser and sign in at `http://localhost:8000/admin/`:
+
+```bash
+deno run -A --unstable-kv manage.ts createsuperuser --settings ./project/settings.ts
+```
+
+---
+
+## Part 7: Writing & Running Tests
+
+Open `src/my-blog/tests/post_test.ts`:
 
 ```ts
 import { assertEquals, assertExists } from "jsr:@std/assert@1";
-import { reset, setup } from "@alexi/db";
-import { DenoKVBackend } from "@alexi/db/backends/denokv";
-import { PostModel } from "../models.ts";
+import { setup } from "@alexi/core";
+import { reset } from "@alexi/core/db";
+import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
+import { PostModel } from "@my-blog/models.ts";
 
 Deno.test({
   name: "PostModel: CRUD operations",
@@ -475,33 +478,24 @@ Deno.test({
   sanitizeResources: false,
   async fn() {
     const backend = new DenoKVBackend({ name: "test", path: ":memory:" });
-    await backend.connect();
-    await setup({ backend });
+    await setup({ DATABASES: { default: backend } });
 
     try {
-      // Create
       const post = await PostModel.objects.create({
         title: "Hello Alexi",
         content: "My first post.",
-        published: true,
+        published: false,
       });
 
       assertExists(post.id.get());
       assertEquals(post.title.get(), "Hello Alexi");
-      assertEquals(post.published.get(), true);
 
-      // Read
-      const fetched = await PostModel.objects.get({ id: post.id.get() });
-      assertEquals(fetched.title.get(), "Hello Alexi");
-
-      // Update
-      post.title.set("Updated Title");
-      await post.save({ updateFields: ["title"] });
+      post.published.set(true);
+      await post.save({ updateFields: ["published"] });
 
       const updated = await PostModel.objects.get({ id: post.id.get() });
-      assertEquals(updated.title.get(), "Updated Title");
+      assertEquals(updated.published.get(), true);
 
-      // Delete
       await post.delete();
       const deleted = await PostModel.objects
         .filter({ id: post.id.get() })
@@ -513,34 +507,9 @@ Deno.test({
     }
   },
 });
-
-Deno.test({
-  name: "PostModel: filtering",
-  sanitizeOps: false,
-  sanitizeResources: false,
-  async fn() {
-    const backend = new DenoKVBackend({ name: "test", path: ":memory:" });
-    await backend.connect();
-    await setup({ backend });
-
-    try {
-      await PostModel.objects.create({ title: "Draft", published: false });
-      await PostModel.objects.create({ title: "Live", published: true });
-
-      const published = await PostModel.objects
-        .filter({ published: true })
-        .fetch();
-      assertEquals(published.length, 1);
-      assertEquals(published[0].title.get(), "Live");
-    } finally {
-      await reset();
-      await backend.disconnect();
-    }
-  },
-});
 ```
 
-### Step 18: Run Tests
+Run tests with:
 
 ```bash
 deno task test
@@ -548,39 +517,49 @@ deno task test
 
 ---
 
-## Part 7: Next Steps
+## Part 8: Next Steps
 
-Congratulations! You've built a complete blog application. Here are some ideas
-for extending it:
-
-### Add Authentication
+### Protect Endpoints with JWT Authentication
 
 ```ts
-// Protect the publish action with JWT
-import { JWTAuthentication } from "@alexi/restframework/authentication";
-import { IsAuthenticated } from "@alexi/restframework";
+import {
+  IsAuthenticated,
+  JWTAuthentication,
+  ModelViewSet,
+} from "@alexi/restframework";
 
 export class PostViewSet extends ModelViewSet {
-  // ...
-  authentication_classes = [JWTAuthentication];
-  permission_classes = [IsAuthenticated];
+  override model = PostModel;
+  override serializerClass = PostSerializer;
+  override authenticationClasses = [JWTAuthentication];
+  override permissionClasses = [IsAuthenticated];
 }
 ```
 
-### Add Categories
+### Add Related Models (`ForeignKey` / `ManyToManyField`)
 
 ```ts
+import {
+  AutoField,
+  CharField,
+  ForeignKey,
+  Manager,
+  Model,
+  OnDelete,
+} from "@alexi/core/db";
+
 export class CategoryModel extends Model {
   id = new AutoField({ primaryKey: true });
   name = new CharField({ maxLength: 100 });
-  slug = new CharField({ maxLength: 120 });
+  slug = new CharField({ maxLength: 120, unique: true });
 
   static objects = new Manager(CategoryModel);
+  static override meta = { dbTable: "categories" };
 }
 
 export class PostModel extends Model {
   // ...existing fields...
-  category = new ForeignKey("CategoryModel", {
+  category = new ForeignKey(CategoryModel, {
     onDelete: OnDelete.SET_NULL,
     null: true,
     relatedName: "posts",
@@ -588,32 +567,8 @@ export class PostModel extends Model {
 }
 ```
 
-### Deploy to Deno Deploy
+### Deploy to Production
 
-See the [Deployment Guide](./deployment.md) for instructions on deploying your
-app to Deno Deploy.
-
----
-
-## Summary
-
-In this tutorial, you learned:
-
-1. **Project Setup** — Using `@alexi/create` to scaffold a unified project
-2. **AppConfig** — Named export pattern for `INSTALLED_APPS`
-3. **Models** — Defining data with fields and managers
-4. **Serializers** — Controlling API input/output
-5. **ViewSets** — Building REST APIs with minimal code
-6. **Filtering** — Query parameter filtering, ordering, and search
-7. **Custom Actions** — Adding custom endpoints to ViewSets
-8. **Templates** — Server-side HTML rendering
-9. **Service Worker** — Connecting the frontend with RestBackend
-10. **Testing** — Writing tests for models and APIs
-
-For more details, see the full documentation:
-
-- [ORM Models](./db/models.md)
-- [REST Framework](./restframework/viewsets.md)
-- [Database Backends](./db/backends.md)
-- [Authentication](./auth/authentication.md)
-- [Scaffolding](./create/scaffolding.md)
+Run locally via `deno task serve`
+(`deno serve -A --unstable-kv project/http.ts`) or see the
+[Deployment Guide](./deployment.md) for Deno Deploy instructions.

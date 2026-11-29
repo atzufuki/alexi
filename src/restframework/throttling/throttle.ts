@@ -282,19 +282,19 @@ export abstract class BaseThrottle {
  * @example
  * ```ts
  * class MyViewSet extends ModelViewSet {
- *   throttle_classes = [AnonRateThrottle];
- *   throttle_rates = { anon: "100/day" };
+ *   throttleClasses = [AnonRateThrottle];
+ *   throttleRates = { anon: "100/day" };
  * }
  * ```
  */
 export class AnonRateThrottle extends BaseThrottle {
   /**
-   * Throttle scope name - used to look up the rate in throttle_rates
+   * Throttle scope name - used to look up the rate in throttleRates
    */
   scope = "anon";
 
   /**
-   * Default rate (null = disabled unless set via throttle_rates)
+   * Default rate (null = disabled unless set via throttleRates)
    */
   protected _rate: string | null = null;
 
@@ -304,7 +304,7 @@ export class AnonRateThrottle extends BaseThrottle {
   }
 
   /**
-   * Set the rate (called by ViewSet when throttle_rates is configured)
+   * Set the rate (called by ViewSet when throttleRates is configured)
    */
   setRate(rate: string): void {
     this._rate = rate;
@@ -345,19 +345,19 @@ export class AnonRateThrottle extends BaseThrottle {
  * @example
  * ```ts
  * class MyViewSet extends ModelViewSet {
- *   throttle_classes = [UserRateThrottle];
- *   throttle_rates = { user: "1000/day" };
+ *   throttleClasses = [UserRateThrottle];
+ *   throttleRates = { user: "1000/day" };
  * }
  * ```
  */
 export class UserRateThrottle extends BaseThrottle {
   /**
-   * Throttle scope name - used to look up the rate in throttle_rates
+   * Throttle scope name - used to look up the rate in throttleRates
    */
   scope = "user";
 
   /**
-   * Default rate (null = disabled unless set via throttle_rates)
+   * Default rate (null = disabled unless set via throttleRates)
    */
   protected _rate: string | null = null;
 
@@ -367,7 +367,7 @@ export class UserRateThrottle extends BaseThrottle {
   }
 
   /**
-   * Set the rate (called by ViewSet when throttle_rates is configured)
+   * Set the rate (called by ViewSet when throttleRates is configured)
    */
   setRate(rate: string): void {
     this._rate = rate;
@@ -388,7 +388,7 @@ export class UserRateThrottle extends BaseThrottle {
  * Rate limit requests by a named scope
  *
  * Useful for applying different rate limits to different parts of the API.
- * Set the `scope` property to identify the rate in `throttle_rates`.
+ * Set the `scope` property to identify the rate in `throttleRates`.
  *
  * @example
  * ```ts
@@ -401,8 +401,8 @@ export class UserRateThrottle extends BaseThrottle {
  * }
  *
  * class MyViewSet extends ModelViewSet {
- *   throttle_classes = [BurstThrottle, SustainedThrottle];
- *   throttle_rates = {
+ *   throttleClasses = [BurstThrottle, SustainedThrottle];
+ *   throttleRates = {
  *     burst: "60/minute",
  *     sustained: "1000/day",
  *   };
@@ -411,12 +411,12 @@ export class UserRateThrottle extends BaseThrottle {
  */
 export class ScopedRateThrottle extends BaseThrottle {
   /**
-   * Throttle scope name - must match a key in throttle_rates
+   * Throttle scope name - must match a key in throttleRates
    */
   scope = "default";
 
   /**
-   * Default rate (null = disabled unless set via throttle_rates)
+   * Default rate (null = disabled unless set via throttleRates)
    */
   protected _rate: string | null = null;
 
@@ -426,7 +426,7 @@ export class ScopedRateThrottle extends BaseThrottle {
   }
 
   /**
-   * Set the rate (called by ViewSet when throttle_rates is configured)
+   * Set the rate (called by ViewSet when throttleRates is configured)
    */
   setRate(rate: string): void {
     this._rate = rate;

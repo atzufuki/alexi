@@ -5,298 +5,343 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Alexi Design System</title>
     <style>
-      /* ==========================================================================
-      ALEXI DESIGN SYSTEM
-      A playful, friendly visual identity for the Alexi framework
-      Primary color: Green (bridging Django's green heritage with modern Deno)
-      ========================================================================== */
+    /* ==========================================================================
+    ALEXI DESIGN SYSTEM
+    A playful, friendly visual identity for the Alexi framework
+    Primary color: Green (bridging Django's green heritage with modern Deno)
+    ========================================================================== */
 
-      /* ==========================================================================
-      1. DESIGN TOKENS (CSS Custom Properties)
-      ========================================================================== */
+    /* ==========================================================================
+    1. DESIGN TOKENS (CSS Custom Properties)
+    ========================================================================== */
 
-      :root {
-        /* -------------------------------------------------------------------------
-        1.1 COLOR PALETTE
-        ------------------------------------------------------------------------- */
+    :root {
+      /* -------------------------------------------------------------------------
+      1.1 COLOR PALETTE
+      ------------------------------------------------------------------------- */
 
-        /* Primary - Fresh Green */
-        --alexi-primary-50: #ecfdf5;
-        --alexi-primary-100: #d1fae5;
-        --alexi-primary-200: #a7f3d0;
-        --alexi-primary-300: #6ee7b7;
-        --alexi-primary-400: #34d399;
-        --alexi-primary-500: #10b981;
-        --alexi-primary-600: #059669;
-        --alexi-primary-700: #047857;
-        --alexi-primary-800: #065f46;
-        --alexi-primary-900: #064e3b;
-        --alexi-primary-950: #022c22;
+      /* Primary - Fresh Green */
+      --alexi-primary-50: #ecfdf5;
+      --alexi-primary-100: #d1fae5;
+      --alexi-primary-200: #a7f3d0;
+      --alexi-primary-300: #6ee7b7;
+      --alexi-primary-400: #34d399;
+      --alexi-primary-500: #10b981;
+      --alexi-primary-600: #059669;
+      --alexi-primary-700: #047857;
+      --alexi-primary-800: #065f46;
+      --alexi-primary-900: #064e3b;
+      --alexi-primary-950: #022c22;
 
-        /* Accent - Deep Purple (playful complement) */
-        --alexi-accent-50: #f3e5f5;
-        --alexi-accent-100: #ede7f6;
-        --alexi-accent-200: #d1c4e9;
-        --alexi-accent-300: #b39ddb;
-        --alexi-accent-400: #7e57c2;
-        --alexi-accent-500: #673ab7;
-        --alexi-accent-600: #5e35b1;
-        --alexi-accent-700: #512da8;
-        --alexi-accent-800: #4527a0;
-        --alexi-accent-900: #311b92;
-        --alexi-accent-950: #1a0a52;
+      /* Accent - Deep Purple (playful complement) */
+      --alexi-accent-50: #f3e5f5;
+      --alexi-accent-100: #ede7f6;
+      --alexi-accent-200: #d1c4e9;
+      --alexi-accent-300: #b39ddb;
+      --alexi-accent-400: #7e57c2;
+      --alexi-accent-500: #673ab7;
+      --alexi-accent-600: #5e35b1;
+      --alexi-accent-700: #512da8;
+      --alexi-accent-800: #4527a0;
+      --alexi-accent-900: #311b92;
+      --alexi-accent-950: #1a0a52;
 
-        /* Neutral - Pure Gray (neutral, not warm) */
-        --alexi-neutral-0: #ffffff;
-        --alexi-neutral-50: #fafafa;
-        --alexi-neutral-100: #f4f4f5;
-        --alexi-neutral-200: #e4e4e7;
-        --alexi-neutral-300: #d4d4d8;
-        --alexi-neutral-400: #a1a1aa;
-        --alexi-neutral-500: #71717a;
-        --alexi-neutral-600: #52525b;
-        --alexi-neutral-700: #3f3f46;
-        --alexi-neutral-800: #27272a;
-        --alexi-neutral-900: #18181b;
-        --alexi-neutral-950: #09090b;
+      /* Neutral - Pure Gray (neutral, not warm) */
+      --alexi-neutral-0: #ffffff;
+      --alexi-neutral-50: #fafafa;
+      --alexi-neutral-100: #f4f4f5;
+      --alexi-neutral-200: #e4e4e7;
+      --alexi-neutral-300: #d4d4d8;
+      --alexi-neutral-400: #a1a1aa;
+      --alexi-neutral-500: #71717a;
+      --alexi-neutral-600: #52525b;
+      --alexi-neutral-700: #3f3f46;
+      --alexi-neutral-800: #27272a;
+      --alexi-neutral-900: #18181b;
+      --alexi-neutral-950: #09090b;
 
-        /* Semantic - Success (Green - same as primary) */
-        --alexi-success-50: #ecfdf5;
-        --alexi-success-100: #d1fae5;
-        --alexi-success-200: #a7f3d0;
-        --alexi-success-300: #6ee7b7;
-        --alexi-success-400: #34d399;
-        --alexi-success-500: #10b981;
-        --alexi-success-600: #059669;
-        --alexi-success-700: #047857;
-        --alexi-success-800: #065f46;
-        --alexi-success-900: #064e3b;
-        --alexi-success-950: #022c22;
+      /* Semantic - Success (Green - same as primary) */
+      --alexi-success-50: #ecfdf5;
+      --alexi-success-100: #d1fae5;
+      --alexi-success-200: #a7f3d0;
+      --alexi-success-300: #6ee7b7;
+      --alexi-success-400: #34d399;
+      --alexi-success-500: #10b981;
+      --alexi-success-600: #059669;
+      --alexi-success-700: #047857;
+      --alexi-success-800: #065f46;
+      --alexi-success-900: #064e3b;
+      --alexi-success-950: #022c22;
 
-        /* Semantic - Warning (Amber) */
-        --alexi-warning-50: #fffbeb;
-        --alexi-warning-100: #fef3c7;
-        --alexi-warning-200: #fde68a;
-        --alexi-warning-300: #fcd34d;
-        --alexi-warning-400: #fbbf24;
-        --alexi-warning-500: #f59e0b;
-        --alexi-warning-600: #d97706;
-        --alexi-warning-700: #b45309;
-        --alexi-warning-800: #92400e;
-        --alexi-warning-900: #78350f;
-        --alexi-warning-950: #451a03;
+      /* Semantic - Warning (Amber) */
+      --alexi-warning-50: #fffbeb;
+      --alexi-warning-100: #fef3c7;
+      --alexi-warning-200: #fde68a;
+      --alexi-warning-300: #fcd34d;
+      --alexi-warning-400: #fbbf24;
+      --alexi-warning-500: #f59e0b;
+      --alexi-warning-600: #d97706;
+      --alexi-warning-700: #b45309;
+      --alexi-warning-800: #92400e;
+      --alexi-warning-900: #78350f;
+      --alexi-warning-950: #451a03;
 
-        /* Semantic - Error (Rose) */
-        --alexi-error-50: #fff1f2;
-        --alexi-error-100: #ffe4e6;
-        --alexi-error-200: #fecdd3;
-        --alexi-error-300: #fda4af;
-        --alexi-error-400: #fb7185;
-        --alexi-error-500: #f43f5e;
-        --alexi-error-600: #e11d48;
-        --alexi-error-700: #be123c;
-        --alexi-error-800: #9f1239;
-        --alexi-error-900: #881337;
-        --alexi-error-950: #4c0519;
+      /* Semantic - Error (Rose) */
+      --alexi-error-50: #fff1f2;
+      --alexi-error-100: #ffe4e6;
+      --alexi-error-200: #fecdd3;
+      --alexi-error-300: #fda4af;
+      --alexi-error-400: #fb7185;
+      --alexi-error-500: #f43f5e;
+      --alexi-error-600: #e11d48;
+      --alexi-error-700: #be123c;
+      --alexi-error-800: #9f1239;
+      --alexi-error-900: #881337;
+      --alexi-error-950: #4c0519;
 
-        /* Semantic - Info (Sky Blue) */
-        --alexi-info-50: #f0f9ff;
-        --alexi-info-100: #e0f2fe;
-        --alexi-info-200: #bae6fd;
-        --alexi-info-300: #7dd3fc;
-        --alexi-info-400: #38bdf8;
-        --alexi-info-500: #0ea5e9;
-        --alexi-info-600: #0284c7;
-        --alexi-info-700: #0369a1;
-        --alexi-info-800: #075985;
-        --alexi-info-900: #0c4a6e;
-        --alexi-info-950: #082f49;
+      /* Semantic - Info (Sky Blue) */
+      --alexi-info-50: #f0f9ff;
+      --alexi-info-100: #e0f2fe;
+      --alexi-info-200: #bae6fd;
+      --alexi-info-300: #7dd3fc;
+      --alexi-info-400: #38bdf8;
+      --alexi-info-500: #0ea5e9;
+      --alexi-info-600: #0284c7;
+      --alexi-info-700: #0369a1;
+      --alexi-info-800: #075985;
+      --alexi-info-900: #0c4a6e;
+      --alexi-info-950: #082f49;
 
-        /* -------------------------------------------------------------------------
-        1.2 SEMANTIC COLOR MAPPINGS
-        ------------------------------------------------------------------------- */
+      /* -------------------------------------------------------------------------
+      1.2 SEMANTIC COLOR MAPPINGS
+      ------------------------------------------------------------------------- */
 
-        /* Surface colors */
-        --alexi-surface: var(--alexi-neutral-0);
-        --alexi-surface-dim: var(--alexi-neutral-100);
-        --alexi-surface-raised: var(--alexi-neutral-0);
-        --alexi-surface-sunken: var(--alexi-neutral-100);
+      /* Surface colors */
+      --alexi-surface: var(--alexi-neutral-0);
+      --alexi-surface-dim: var(--alexi-neutral-100);
+      --alexi-surface-raised: var(--alexi-neutral-0);
+      --alexi-surface-sunken: var(--alexi-neutral-100);
 
-        /* Text colors */
-        --alexi-text: var(--alexi-neutral-900);
-        --alexi-text-secondary: var(--alexi-neutral-600);
-        --alexi-text-muted: var(--alexi-neutral-400);
-        --alexi-text-inverse: var(--alexi-neutral-0);
+      /* Text colors */
+      --alexi-text: var(--alexi-neutral-900);
+      --alexi-text-secondary: var(--alexi-neutral-600);
+      --alexi-text-muted: var(--alexi-neutral-400);
+      --alexi-text-inverse: var(--alexi-neutral-0);
 
-        /* Primary colors (semantic) */
-        --alexi-primary: var(--alexi-primary-600);
-        --alexi-primary-hover: var(--alexi-primary-700);
-        --alexi-primary-active: var(--alexi-primary-800);
-        --alexi-primary-soft: var(--alexi-primary-100);
-        --alexi-primary-soft-text: var(--alexi-primary-800);
+      /* Primary colors (semantic) */
+      --alexi-primary: var(--alexi-primary-600);
+      --alexi-primary-hover: var(--alexi-primary-700);
+      --alexi-primary-active: var(--alexi-primary-800);
+      --alexi-primary-soft: var(--alexi-primary-100);
+      --alexi-primary-soft-text: var(--alexi-primary-800);
 
-        /* Accent colors (semantic) */
-        --alexi-accent: var(--alexi-accent-500);
-        --alexi-accent-hover: var(--alexi-accent-600);
-        --alexi-accent-soft: var(--alexi-accent-100);
-        --alexi-accent-soft-text: var(--alexi-accent-800);
+      /* Accent colors (semantic) */
+      --alexi-accent: var(--alexi-accent-500);
+      --alexi-accent-hover: var(--alexi-accent-600);
+      --alexi-accent-soft: var(--alexi-accent-100);
+      --alexi-accent-soft-text: var(--alexi-accent-800);
 
-        /* Border */
-        --alexi-border: var(--alexi-neutral-200);
-        --alexi-border-strong: var(--alexi-neutral-300);
+      /* Border */
+      --alexi-border: var(--alexi-neutral-200);
+      --alexi-border-strong: var(--alexi-neutral-300);
 
-        /* -------------------------------------------------------------------------
-        1.3 TYPOGRAPHY
-        ------------------------------------------------------------------------- */
+      /* -------------------------------------------------------------------------
+      1.3 TYPOGRAPHY
+      ------------------------------------------------------------------------- */
 
-        /* Font families - Friendly, rounded feel */
-        --alexi-font-sans:
-          "Nunito",
-          "Quicksand",
-          system-ui,
-          -apple-system,
-          sans-serif;
-        --alexi-font-display: "Fredoka", "Nunito", system-ui, sans-serif;
-        --alexi-font-mono:
-          "JetBrains Mono",
-          "Fira Code",
-          ui-monospace,
-          monospace;
+      /* Font families - Friendly, rounded feel */
+      --alexi-font-sans:
+        "Nunito",
+        "Quicksand",
+        system-ui,
+        -apple-system,
+        sans-serif;
+      --alexi-font-display: "Fredoka", "Nunito", system-ui, sans-serif;
+      --alexi-font-mono:
+        "JetBrains Mono",
+        "Fira Code",
+        ui-monospace,
+        monospace;
 
-        /* Font sizes */
-        --alexi-text-xs: 0.75rem;
-        --alexi-text-sm: 0.875rem;
-        --alexi-text-base: 1rem;
-        --alexi-text-lg: 1.125rem;
-        --alexi-text-xl: 1.25rem;
-        --alexi-text-2xl: 1.5rem;
-        --alexi-text-3xl: 2rem;
-        --alexi-text-4xl: 2.5rem;
-        --alexi-text-5xl: 3.5rem;
+      /* Font sizes */
+      --alexi-text-xs: 0.75rem;
+      --alexi-text-sm: 0.875rem;
+      --alexi-text-base: 1rem;
+      --alexi-text-lg: 1.125rem;
+      --alexi-text-xl: 1.25rem;
+      --alexi-text-2xl: 1.5rem;
+      --alexi-text-3xl: 2rem;
+      --alexi-text-4xl: 2.5rem;
+      --alexi-text-5xl: 3.5rem;
 
-        /* Line heights */
-        --alexi-leading-tight: 1.2;
-        --alexi-leading-snug: 1.35;
-        --alexi-leading-normal: 1.5;
-        --alexi-leading-relaxed: 1.7;
+      /* Line heights */
+      --alexi-leading-tight: 1.2;
+      --alexi-leading-snug: 1.35;
+      --alexi-leading-normal: 1.5;
+      --alexi-leading-relaxed: 1.7;
 
-        /* Font weights */
-        --alexi-font-normal: 400;
-        --alexi-font-medium: 500;
-        --alexi-font-semibold: 600;
-        --alexi-font-bold: 700;
-        --alexi-font-extrabold: 800;
+      /* Font weights */
+      --alexi-font-normal: 400;
+      --alexi-font-medium: 500;
+      --alexi-font-semibold: 600;
+      --alexi-font-bold: 700;
+      --alexi-font-extrabold: 800;
 
-        /* -------------------------------------------------------------------------
-        1.4 SPACING
-        ------------------------------------------------------------------------- */
+      /* -------------------------------------------------------------------------
+      1.4 SPACING
+      ------------------------------------------------------------------------- */
 
-        --alexi-space-0: 0;
-        --alexi-space-1: 0.25rem;
-        --alexi-space-2: 0.5rem;
-        --alexi-space-3: 0.75rem;
-        --alexi-space-4: 1rem;
-        --alexi-space-5: 1.25rem;
-        --alexi-space-6: 1.5rem;
-        --alexi-space-8: 2rem;
-        --alexi-space-10: 2.5rem;
-        --alexi-space-12: 3rem;
-        --alexi-space-16: 4rem;
-        --alexi-space-20: 5rem;
-        --alexi-space-24: 6rem;
+      --alexi-space-0: 0;
+      --alexi-space-1: 0.25rem;
+      --alexi-space-2: 0.5rem;
+      --alexi-space-3: 0.75rem;
+      --alexi-space-4: 1rem;
+      --alexi-space-5: 1.25rem;
+      --alexi-space-6: 1.5rem;
+      --alexi-space-8: 2rem;
+      --alexi-space-10: 2.5rem;
+      --alexi-space-12: 3rem;
+      --alexi-space-16: 4rem;
+      --alexi-space-20: 5rem;
+      --alexi-space-24: 6rem;
 
-        /* -------------------------------------------------------------------------
-        1.5 BORDER RADIUS (More playful, rounded)
-        ------------------------------------------------------------------------- */
+      /* -------------------------------------------------------------------------
+      1.5 BORDER RADIUS (More playful, rounded)
+      ------------------------------------------------------------------------- */
 
-        --alexi-radius-sm: 0.375rem;
-        --alexi-radius-md: 0.625rem;
-        --alexi-radius-lg: 1rem;
-        --alexi-radius-xl: 1.25rem;
-        --alexi-radius-2xl: 1.5rem;
-        --alexi-radius-3xl: 2rem;
-        --alexi-radius-full: 9999px;
+      --alexi-radius-sm: 0.375rem;
+      --alexi-radius-md: 0.625rem;
+      --alexi-radius-lg: 1rem;
+      --alexi-radius-xl: 1.25rem;
+      --alexi-radius-2xl: 1.5rem;
+      --alexi-radius-3xl: 2rem;
+      --alexi-radius-full: 9999px;
 
-        /* -------------------------------------------------------------------------
-        1.6 SHADOWS (Softer, more playful)
-        ------------------------------------------------------------------------- */
+      /* -------------------------------------------------------------------------
+      1.6 SHADOWS (Softer, more playful)
+      ------------------------------------------------------------------------- */
 
-        --alexi-shadow-sm: 0 2px 8px -2px rgba(0, 0, 0, 0.08);
-        --alexi-shadow-md: 0 4px 16px -4px rgba(0, 0, 0, 0.1);
-        --alexi-shadow-lg: 0 8px 24px -6px rgba(0, 0, 0, 0.12);
-        --alexi-shadow-xl: 0 16px 40px -8px rgba(0, 0, 0, 0.15);
-        --alexi-shadow-glow: 0 0 20px -5px var(--alexi-primary-400);
-        --alexi-shadow-inner: inset 0 2px 4px rgba(0, 0, 0, 0.06);
+      --alexi-shadow-sm: 0 2px 8px -2px rgba(0, 0, 0, 0.08);
+      --alexi-shadow-md: 0 4px 16px -4px rgba(0, 0, 0, 0.1);
+      --alexi-shadow-lg: 0 8px 24px -6px rgba(0, 0, 0, 0.12);
+      --alexi-shadow-xl: 0 16px 40px -8px rgba(0, 0, 0, 0.15);
+      --alexi-shadow-glow: 0 0 20px -5px var(--alexi-primary-400);
+      --alexi-shadow-inner: inset 0 2px 4px rgba(0, 0, 0, 0.06);
 
-        /* Focus ring */
-        --alexi-ring-width: 3px;
-        --alexi-ring-color: var(--alexi-primary-300);
-        --alexi-ring-offset: 2px;
-        --alexi-focus-ring:
-          0 0 0 var(--alexi-ring-offset) var(--alexi-surface),
-          0 0 0 calc(var(--alexi-ring-width) + var(--alexi-ring-offset)) var(
-          --alexi-ring-color
-        );
+      /* Focus ring */
+      --alexi-ring-width: 3px;
+      --alexi-ring-color: var(--alexi-primary-300);
+      --alexi-ring-offset: 2px;
+      --alexi-focus-ring:
+        0 0 0 var(--alexi-ring-offset) var(--alexi-surface),
+        0 0 0 calc(var(--alexi-ring-width) + var(--alexi-ring-offset)) var(
+        --alexi-ring-color
+      );
 
-        /* -------------------------------------------------------------------------
-        1.7 TRANSITIONS (Bouncy, playful)
-        ------------------------------------------------------------------------- */
+      /* -------------------------------------------------------------------------
+      1.7 TRANSITIONS (Bouncy, playful)
+      ------------------------------------------------------------------------- */
 
-        --alexi-ease-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
-        --alexi-ease-smooth: cubic-bezier(0.4, 0, 0.2, 1);
-        --alexi-duration-fast: 150ms;
-        --alexi-duration-normal: 250ms;
-        --alexi-duration-slow: 400ms;
+      --alexi-ease-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
+      --alexi-ease-smooth: cubic-bezier(0.4, 0, 0.2, 1);
+      --alexi-duration-fast: 150ms;
+      --alexi-duration-normal: 250ms;
+      --alexi-duration-slow: 400ms;
 
-        /* -------------------------------------------------------------------------
-        1.8 Z-INDEX
-        ------------------------------------------------------------------------- */
+      /* -------------------------------------------------------------------------
+      1.8 Z-INDEX
+      ------------------------------------------------------------------------- */
 
-        --alexi-z-dropdown: 100;
-        --alexi-z-sticky: 200;
-        --alexi-z-modal: 300;
-        --alexi-z-tooltip: 400;
-      }
+      --alexi-z-dropdown: 100;
+      --alexi-z-sticky: 200;
+      --alexi-z-modal: 300;
+      --alexi-z-tooltip: 400;
+    }
 
-      /* ==========================================================================
-      2. DARK MODE (Pure gray backgrounds)
-      ========================================================================== */
+    /* ==========================================================================
+    2. DARK MODE (Pure gray backgrounds)
+    ========================================================================== */
 
-      [data-theme="dark"],
-      .alexi-dark {
-        /* Surface colors - pure grays */
+    [data-theme="dark"],
+    .alexi-dark {
+      /* Surface colors - pure grays */
+      --alexi-surface: var(--alexi-neutral-900);
+      --alexi-surface-dim: var(--alexi-neutral-950);
+      --alexi-surface-raised: var(--alexi-neutral-800);
+      --alexi-surface-sunken: var(--alexi-neutral-950);
+
+      /* Text colors */
+      --alexi-text: var(--alexi-neutral-100);
+      --alexi-text-secondary: var(--alexi-neutral-400);
+      --alexi-text-muted: var(--alexi-neutral-500);
+      --alexi-text-inverse: var(--alexi-neutral-900);
+
+      /* Primary colors (brighter in dark mode) */
+      --alexi-primary: var(--alexi-primary-400);
+      --alexi-primary-hover: var(--alexi-primary-300);
+      --alexi-primary-active: var(--alexi-primary-200);
+      --alexi-primary-soft: var(--alexi-primary-900);
+      --alexi-primary-soft-text: var(--alexi-primary-200);
+
+      /* Accent colors */
+      --alexi-accent: var(--alexi-accent-400);
+      --alexi-accent-hover: var(--alexi-accent-300);
+      --alexi-accent-soft: var(--alexi-accent-900);
+      --alexi-accent-soft-text: var(--alexi-accent-200);
+
+      /* Border */
+      --alexi-border: var(--alexi-neutral-700);
+      --alexi-border-strong: var(--alexi-neutral-600);
+
+      /* Focus ring */
+      --alexi-ring-color: var(--alexi-primary-500);
+
+      /* Shadows */
+      --alexi-shadow-sm: 0 2px 8px -2px rgba(0, 0, 0, 0.3);
+      --alexi-shadow-md: 0 4px 16px -4px rgba(0, 0, 0, 0.4);
+      --alexi-shadow-lg: 0 8px 24px -6px rgba(0, 0, 0, 0.5);
+      --alexi-shadow-glow: 0 0 30px -5px var(--alexi-primary-500);
+
+      /* Alert backgrounds (dark mode) */
+      --alexi-alert-info-bg: var(--alexi-info-950);
+      --alexi-alert-info-text: var(--alexi-info-200);
+      --alexi-alert-success-bg: var(--alexi-success-950);
+      --alexi-alert-success-text: var(--alexi-success-200);
+      --alexi-alert-warning-bg: var(--alexi-warning-950);
+      --alexi-alert-warning-text: var(--alexi-warning-200);
+      --alexi-alert-error-bg: var(--alexi-error-950);
+      --alexi-alert-error-text: var(--alexi-error-200);
+
+      /* Demo item colors (dark mode) */
+      --alexi-demo-primary-1: var(--alexi-primary-800);
+      --alexi-demo-primary-2: var(--alexi-primary-700);
+      --alexi-demo-primary-3: var(--alexi-primary-600);
+      --alexi-demo-primary-text: var(--alexi-primary-100);
+      --alexi-demo-accent-1: var(--alexi-accent-900);
+      --alexi-demo-accent-2: var(--alexi-accent-800);
+      --alexi-demo-accent-3: var(--alexi-accent-700);
+      --alexi-demo-accent-4: var(--alexi-accent-600);
+      --alexi-demo-accent-text: var(--alexi-accent-100);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
         --alexi-surface: var(--alexi-neutral-900);
         --alexi-surface-dim: var(--alexi-neutral-950);
         --alexi-surface-raised: var(--alexi-neutral-800);
         --alexi-surface-sunken: var(--alexi-neutral-950);
-
-        /* Text colors */
         --alexi-text: var(--alexi-neutral-100);
         --alexi-text-secondary: var(--alexi-neutral-400);
         --alexi-text-muted: var(--alexi-neutral-500);
         --alexi-text-inverse: var(--alexi-neutral-900);
-
-        /* Primary colors (brighter in dark mode) */
         --alexi-primary: var(--alexi-primary-400);
         --alexi-primary-hover: var(--alexi-primary-300);
         --alexi-primary-active: var(--alexi-primary-200);
         --alexi-primary-soft: var(--alexi-primary-900);
         --alexi-primary-soft-text: var(--alexi-primary-200);
-
-        /* Accent colors */
-        --alexi-accent: var(--alexi-accent-400);
-        --alexi-accent-hover: var(--alexi-accent-300);
-        --alexi-accent-soft: var(--alexi-accent-900);
-        --alexi-accent-soft-text: var(--alexi-accent-200);
-
-        /* Border */
         --alexi-border: var(--alexi-neutral-700);
         --alexi-border-strong: var(--alexi-neutral-600);
-
-        /* Focus ring */
         --alexi-ring-color: var(--alexi-primary-500);
-
-        /* Shadows */
         --alexi-shadow-sm: 0 2px 8px -2px rgba(0, 0, 0, 0.3);
         --alexi-shadow-md: 0 4px 16px -4px rgba(0, 0, 0, 0.4);
         --alexi-shadow-lg: 0 8px 24px -6px rgba(0, 0, 0, 0.5);
@@ -323,1254 +368,1209 @@
         --alexi-demo-accent-4: var(--alexi-accent-600);
         --alexi-demo-accent-text: var(--alexi-accent-100);
       }
-
-      @media (prefers-color-scheme: dark) {
-        :root:not([data-theme="light"]) {
-          --alexi-surface: var(--alexi-neutral-900);
-          --alexi-surface-dim: var(--alexi-neutral-950);
-          --alexi-surface-raised: var(--alexi-neutral-800);
-          --alexi-surface-sunken: var(--alexi-neutral-950);
-          --alexi-text: var(--alexi-neutral-100);
-          --alexi-text-secondary: var(--alexi-neutral-400);
-          --alexi-text-muted: var(--alexi-neutral-500);
-          --alexi-text-inverse: var(--alexi-neutral-900);
-          --alexi-primary: var(--alexi-primary-400);
-          --alexi-primary-hover: var(--alexi-primary-300);
-          --alexi-primary-active: var(--alexi-primary-200);
-          --alexi-primary-soft: var(--alexi-primary-900);
-          --alexi-primary-soft-text: var(--alexi-primary-200);
-          --alexi-border: var(--alexi-neutral-700);
-          --alexi-border-strong: var(--alexi-neutral-600);
-          --alexi-ring-color: var(--alexi-primary-500);
-          --alexi-shadow-sm: 0 2px 8px -2px rgba(0, 0, 0, 0.3);
-          --alexi-shadow-md: 0 4px 16px -4px rgba(0, 0, 0, 0.4);
-          --alexi-shadow-lg: 0 8px 24px -6px rgba(0, 0, 0, 0.5);
-          --alexi-shadow-glow: 0 0 30px -5px var(--alexi-primary-500);
-
-          /* Alert backgrounds (dark mode) */
-          --alexi-alert-info-bg: var(--alexi-info-950);
-          --alexi-alert-info-text: var(--alexi-info-200);
-          --alexi-alert-success-bg: var(--alexi-success-950);
-          --alexi-alert-success-text: var(--alexi-success-200);
-          --alexi-alert-warning-bg: var(--alexi-warning-950);
-          --alexi-alert-warning-text: var(--alexi-warning-200);
-          --alexi-alert-error-bg: var(--alexi-error-950);
-          --alexi-alert-error-text: var(--alexi-error-200);
-
-          /* Demo item colors (dark mode) */
-          --alexi-demo-primary-1: var(--alexi-primary-800);
-          --alexi-demo-primary-2: var(--alexi-primary-700);
-          --alexi-demo-primary-3: var(--alexi-primary-600);
-          --alexi-demo-primary-text: var(--alexi-primary-100);
-          --alexi-demo-accent-1: var(--alexi-accent-900);
-          --alexi-demo-accent-2: var(--alexi-accent-800);
-          --alexi-demo-accent-3: var(--alexi-accent-700);
-          --alexi-demo-accent-4: var(--alexi-accent-600);
-          --alexi-demo-accent-text: var(--alexi-accent-100);
-        }
-      }
-
-      /* ==========================================================================
-      3. BASE STYLES
-      ========================================================================== */
-
-      @import url("https://fonts.googleapis.com/css2?family=Nunito:wght@400;500;600;700;800&family=Fredoka:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap");
-
-      *,
-      *::before,
-      *::after {
-        box-sizing: border-box;
-      }
-
-      html {
-        font-size: 16px;
-        scroll-behavior: smooth;
-      }
-
-      body {
-        margin: 0;
-        padding: 0;
-        font-family: var(--alexi-font-sans);
-        font-size: var(--alexi-text-base);
-        line-height: var(--alexi-leading-normal);
-        color: var(--alexi-text);
-        background-color: var(--alexi-surface);
-        transition:
-          background-color var(--alexi-duration-normal)
-          var(--alexi-ease-smooth),
-          color var(--alexi-duration-normal) var(--alexi-ease-smooth);
-      }
-
-      /* ==========================================================================
-      4. ICONS (Custom SVG icons - playful style)
-      ========================================================================== */
-
-      .alexi-icon {
-        display: inline-flex;
-        width: 1.25em;
-        height: 1.25em;
-        vertical-align: middle;
-        fill: none;
-        stroke: currentColor;
-        stroke-width: 2;
-        stroke-linecap: round;
-        stroke-linejoin: round;
-      }
-
-      .alexi-icon-sm {
-        width: 1em;
-        height: 1em;
-      }
-      .alexi-icon-lg {
-        width: 1.5em;
-        height: 1.5em;
-      }
-      .alexi-icon-xl {
-        width: 2em;
-        height: 2em;
-      }
-
-      /* ==========================================================================
-      5. TYPOGRAPHY
-      ========================================================================== */
-
-      h1,
-      .alexi-h1 {
-        font-family: var(--alexi-font-display);
-        font-size: var(--alexi-text-4xl);
-        font-weight: var(--alexi-font-bold);
-        line-height: var(--alexi-leading-tight);
-        color: var(--alexi-text);
-        margin: 0 0 var(--alexi-space-6) 0;
-      }
-
-      h2,
-      .alexi-h2 {
-        font-family: var(--alexi-font-display);
-        font-size: var(--alexi-text-3xl);
-        font-weight: var(--alexi-font-bold);
-        line-height: var(--alexi-leading-tight);
-        color: var(--alexi-text);
-        margin: 0 0 var(--alexi-space-5) 0;
-      }
-
-      h3,
-      .alexi-h3 {
-        font-family: var(--alexi-font-display);
-        font-size: var(--alexi-text-2xl);
-        font-weight: var(--alexi-font-semibold);
-        line-height: var(--alexi-leading-snug);
-        color: var(--alexi-text);
-        margin: 0 0 var(--alexi-space-4) 0;
-      }
-
-      h4,
-      .alexi-h4 {
-        font-size: var(--alexi-text-xl);
-        font-weight: var(--alexi-font-semibold);
-        line-height: var(--alexi-leading-snug);
-        color: var(--alexi-text);
-        margin: 0 0 var(--alexi-space-3) 0;
-      }
-
-      h5,
-      .alexi-h5 {
-        font-size: var(--alexi-text-lg);
-        font-weight: var(--alexi-font-semibold);
-        line-height: var(--alexi-leading-snug);
-        color: var(--alexi-text);
-        margin: 0 0 var(--alexi-space-2) 0;
-      }
-
-      h6,
-      .alexi-h6 {
-        font-size: var(--alexi-text-base);
-        font-weight: var(--alexi-font-semibold);
-        line-height: var(--alexi-leading-snug);
-        color: var(--alexi-text);
-        margin: 0 0 var(--alexi-space-2) 0;
-      }
-
-      p,
-      .alexi-body {
-        font-size: var(--alexi-text-base);
-        line-height: var(--alexi-leading-relaxed);
-        color: var(--alexi-text);
-        margin: 0 0 var(--alexi-space-4) 0;
-      }
-
-      .alexi-body-sm {
-        font-size: var(--alexi-text-sm);
-        line-height: var(--alexi-leading-normal);
-        color: var(--alexi-text-secondary);
-      }
-
-      .alexi-body-lg {
-        font-size: var(--alexi-text-lg);
-        line-height: var(--alexi-leading-relaxed);
-      }
-
-      .alexi-lead {
-        font-size: var(--alexi-text-xl);
-        line-height: var(--alexi-leading-relaxed);
-        color: var(--alexi-text-secondary);
-      }
-
-      .alexi-caption {
-        font-size: var(--alexi-text-xs);
-        color: var(--alexi-text-muted);
-      }
-
-      .alexi-label {
-        font-size: var(--alexi-text-sm);
-        font-weight: var(--alexi-font-semibold);
-        color: var(--alexi-text);
-      }
-
-      code,
-      .alexi-code {
-        font-family: var(--alexi-font-mono);
-        font-size: 0.9em;
-        background: var(--alexi-surface-sunken);
-        padding: 0.15em 0.4em;
-        border-radius: var(--alexi-radius-sm);
-        color: var(--alexi-primary);
-      }
-
-      pre,
-      .alexi-pre {
-        font-family: var(--alexi-font-mono);
-        font-size: var(--alexi-text-sm);
-        line-height: var(--alexi-leading-relaxed);
-        background: var(--alexi-surface-sunken);
-        padding: var(--alexi-space-4);
-        border-radius: var(--alexi-radius-lg);
-        overflow-x: auto;
-        margin: 0 0 var(--alexi-space-4) 0;
-        border: 1px solid var(--alexi-border);
-      }
-
-      a,
-      .alexi-link {
-        color: var(--alexi-primary);
-        text-decoration: none;
-        font-weight: var(--alexi-font-medium);
-        transition: color var(--alexi-duration-fast) var(--alexi-ease-smooth);
-        position: relative;
-      }
-
-      a:hover,
-      .alexi-link:hover {
-        color: var(--alexi-primary-hover);
-      }
-
-      a:focus-visible,
-      .alexi-link:focus-visible {
-        outline: none;
-        box-shadow: var(--alexi-focus-ring);
-        border-radius: var(--alexi-radius-sm);
-      }
-
-      /* Playful underline effect */
-      .alexi-link-fancy {
-        text-decoration: none;
-        background: linear-gradient(
-          to right,
-          var(--alexi-primary-300),
-          var(--alexi-primary-300)
-        ) no-repeat;
-        background-size: 100% 0.2em;
-        background-position: 0 88%;
-        transition: background-size var(--alexi-duration-fast)
-          var(--alexi-ease-bounce);
-      }
-
-      .alexi-link-fancy:hover {
-        background-size: 100% 0.4em;
-      }
-
-      /* ==========================================================================
-      6. BUTTONS (Playful, bouncy)
-      ========================================================================== */
-
-      .alexi-btn {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: var(--alexi-space-2);
-        padding: var(--alexi-space-3) var(--alexi-space-5);
-        font-family: var(--alexi-font-sans);
-        font-size: var(--alexi-text-sm);
-        font-weight: var(--alexi-font-semibold);
-        line-height: 1;
-        text-decoration: none;
-        border: 2px solid transparent;
-        border-radius: var(--alexi-radius-xl);
-        cursor: pointer;
-        transition: all var(--alexi-duration-fast) var(--alexi-ease-bounce);
-        user-select: none;
-        white-space: nowrap;
-        position: relative;
-        overflow: hidden;
-      }
-
-      .alexi-btn:focus-visible {
-        outline: none;
-        box-shadow: var(--alexi-focus-ring);
-      }
-
-      .alexi-btn:disabled {
-        opacity: 0.5;
-        cursor: not-allowed;
-        transform: none !important;
-      }
-
-      .alexi-btn:active:not(:disabled) {
-        transform: scale(0.96);
-      }
-
-      /* Primary button */
-      .alexi-btn-primary {
-        background: linear-gradient(
-          135deg,
-          var(--alexi-primary-500),
-          var(--alexi-primary-600)
-        );
-        color: var(--alexi-neutral-0);
-        box-shadow:
-          var(--alexi-shadow-sm),
-          0 2px 0 var(--alexi-primary-700);
-      }
-
-      .alexi-btn-primary:hover:not(:disabled) {
-        background: linear-gradient(
-          135deg,
-          var(--alexi-primary-400),
-          var(--alexi-primary-500)
-        );
-        transform: translateY(-2px);
-        box-shadow:
-          var(--alexi-shadow-md),
-          0 4px 0 var(--alexi-primary-700);
-      }
-
-      .alexi-btn-primary:active:not(:disabled) {
-        transform: translateY(0) scale(0.98);
-        box-shadow:
-          var(--alexi-shadow-sm),
-          0 1px 0 var(--alexi-primary-700);
-      }
-
-      /* Secondary button */
-      .alexi-btn-secondary {
-        background: var(--alexi-surface);
-        color: var(--alexi-primary);
-        border-color: var(--alexi-border-strong);
-        box-shadow: var(--alexi-shadow-sm);
-      }
-
-      .alexi-btn-secondary:hover:not(:disabled) {
-        background: var(--alexi-primary-soft);
-        border-color: var(--alexi-primary);
-        transform: translateY(-2px);
-        box-shadow: var(--alexi-shadow-md);
-      }
-
-      /* Ghost button */
-      .alexi-btn-ghost {
-        background: transparent;
-        color: var(--alexi-primary);
-        border-color: transparent;
-      }
-
-      .alexi-btn-ghost:hover:not(:disabled) {
-        background: var(--alexi-primary-soft);
-      }
-
-      /* Accent button */
-      .alexi-btn-accent {
-        background: linear-gradient(
-          135deg,
-          var(--alexi-accent-400),
-          var(--alexi-accent-500)
-        );
-        color: var(--alexi-neutral-0);
-        box-shadow:
-          var(--alexi-shadow-sm),
-          0 2px 0 var(--alexi-accent-700);
-      }
-
-      .alexi-btn-accent:hover:not(:disabled) {
-        background: linear-gradient(
-          135deg,
-          var(--alexi-accent-300),
-          var(--alexi-accent-400)
-        );
-        transform: translateY(-2px);
-        box-shadow:
-          var(--alexi-shadow-md),
-          0 4px 0 var(--alexi-accent-700);
-      }
-
-      /* Danger button */
-      .alexi-btn-danger {
-        background: linear-gradient(
-          135deg,
-          var(--alexi-error-500),
-          var(--alexi-error-600)
-        );
-        color: var(--alexi-neutral-0);
-        box-shadow:
-          var(--alexi-shadow-sm),
-          0 2px 0 var(--alexi-error-700);
-      }
-
-      .alexi-btn-danger:hover:not(:disabled) {
-        background: linear-gradient(
-          135deg,
-          var(--alexi-error-400),
-          var(--alexi-error-500)
-        );
-        transform: translateY(-2px);
-      }
-
-      /* Button sizes */
-      .alexi-btn-sm {
-        padding: var(--alexi-space-2) var(--alexi-space-3);
-        font-size: var(--alexi-text-xs);
-        border-radius: var(--alexi-radius-lg);
-      }
-
-      .alexi-btn-lg {
-        padding: var(--alexi-space-4) var(--alexi-space-8);
-        font-size: var(--alexi-text-base);
-        border-radius: var(--alexi-radius-2xl);
-      }
-
-      /* Icon button */
-      .alexi-btn-icon {
-        padding: var(--alexi-space-3);
-        border-radius: var(--alexi-radius-full);
-      }
-
-      .alexi-btn-icon.alexi-btn-sm {
-        padding: var(--alexi-space-2);
-      }
-
-      /* ==========================================================================
-      7. FORM INPUTS (Rounded, friendly)
-      ========================================================================== */
-
-      .alexi-input {
-        display: block;
-        width: 100%;
-        padding: var(--alexi-space-3) var(--alexi-space-4);
-        font-family: var(--alexi-font-sans);
-        font-size: var(--alexi-text-base);
-        line-height: var(--alexi-leading-normal);
-        color: var(--alexi-text);
-        background: var(--alexi-surface);
-        border: 2px solid var(--alexi-border);
-        border-radius: var(--alexi-radius-xl);
-        transition: all var(--alexi-duration-fast) var(--alexi-ease-smooth);
-        box-shadow: var(--alexi-shadow-inner);
-      }
-
-      .alexi-input::placeholder {
-        color: var(--alexi-text-muted);
-      }
-
-      .alexi-input:hover {
-        border-color: var(--alexi-border-strong);
-      }
-
-      .alexi-input:focus {
-        outline: none;
-        border-color: var(--alexi-primary);
-        box-shadow:
-          var(--alexi-focus-ring),
-          var(--alexi-shadow-inner);
-      }
-
-      .alexi-input:disabled {
-        opacity: 0.6;
-        cursor: not-allowed;
-        background: var(--alexi-surface-sunken);
-      }
-
-      .alexi-input-error {
-        border-color: var(--alexi-error-500);
-      }
-
-      .alexi-input-error:focus {
-        border-color: var(--alexi-error-500);
-        --alexi-ring-color: var(--alexi-error-300);
-      }
-
-      /* Textarea */
-      .alexi-textarea {
-        min-height: 120px;
-        resize: vertical;
-        border-radius: var(--alexi-radius-xl);
-      }
-
-      /* Select */
-      .alexi-select {
-        appearance: none;
-        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='%2378716c' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
-        background-repeat: no-repeat;
-        background-position: right var(--alexi-space-3) center;
-        padding-right: var(--alexi-space-10);
-        cursor: pointer;
-      }
-
-      /* Form group */
-      .alexi-form-group {
-        margin-bottom: var(--alexi-space-5);
-      }
-
-      .alexi-form-label {
-        display: block;
-        margin-bottom: var(--alexi-space-2);
-        font-size: var(--alexi-text-sm);
-        font-weight: var(--alexi-font-semibold);
-        color: var(--alexi-text);
-      }
-
-      .alexi-form-helper {
-        margin-top: var(--alexi-space-2);
-        font-size: var(--alexi-text-sm);
-        color: var(--alexi-text-muted);
-      }
-
-      .alexi-form-error-text {
-        margin-top: var(--alexi-space-2);
-        font-size: var(--alexi-text-sm);
-        color: var(--alexi-error-500);
-        display: flex;
-        align-items: center;
-        gap: var(--alexi-space-1);
-      }
-
-      /* Checkbox (Playful toggle style) */
-      .alexi-checkbox {
-        display: inline-flex;
-        align-items: center;
-        gap: var(--alexi-space-3);
-        cursor: pointer;
-      }
-
-      .alexi-checkbox-input {
-        appearance: none;
-        width: 1.5rem;
-        height: 1.5rem;
-        border: 2px solid var(--alexi-border-strong);
-        border-radius: var(--alexi-radius-md);
-        background: var(--alexi-surface);
-        cursor: pointer;
-        transition: all var(--alexi-duration-fast) var(--alexi-ease-bounce);
-        position: relative;
-      }
-
-      .alexi-checkbox-input:hover {
-        border-color: var(--alexi-primary);
-        transform: scale(1.05);
-      }
-
-      .alexi-checkbox-input:checked {
-        background: var(--alexi-primary);
-        border-color: var(--alexi-primary);
-      }
-
-      .alexi-checkbox-input:checked::after {
-        content: "";
-        position: absolute;
-        top: 50%;
-        left: 50%;
-        width: 0.5rem;
-        height: 0.75rem;
-        border: solid var(--alexi-neutral-0);
-        border-width: 0 2.5px 2.5px 0;
-        transform: translate(-50%, -60%) rotate(45deg);
-      }
-
-      .alexi-checkbox-input:focus-visible {
-        outline: none;
-        box-shadow: var(--alexi-focus-ring);
-      }
-
-      .alexi-checkbox-label {
-        font-size: var(--alexi-text-sm);
-        color: var(--alexi-text);
-      }
-
-      /* Radio */
-      .alexi-radio {
-        display: inline-flex;
-        align-items: center;
-        gap: var(--alexi-space-3);
-        cursor: pointer;
-      }
-
-      .alexi-radio-input {
-        appearance: none;
-        width: 1.5rem;
-        height: 1.5rem;
-        border: 2px solid var(--alexi-border-strong);
-        border-radius: var(--alexi-radius-full);
-        background: var(--alexi-surface);
-        cursor: pointer;
-        transition: all var(--alexi-duration-fast) var(--alexi-ease-bounce);
-        position: relative;
-      }
-
-      .alexi-radio-input:hover {
-        border-color: var(--alexi-primary);
-        transform: scale(1.05);
-      }
-
-      .alexi-radio-input:checked {
-        border-color: var(--alexi-primary);
-        border-width: 6px;
-      }
-
-      .alexi-radio-input:focus-visible {
-        outline: none;
-        box-shadow: var(--alexi-focus-ring);
-      }
-
-      /* Switch */
-      .alexi-switch {
-        display: inline-flex;
-        align-items: center;
-        gap: var(--alexi-space-3);
-        cursor: pointer;
-      }
-
-      .alexi-switch-input {
-        appearance: none;
-        width: 3rem;
-        height: 1.75rem;
-        background: var(--alexi-border-strong);
-        border-radius: var(--alexi-radius-full);
-        cursor: pointer;
-        transition: all var(--alexi-duration-fast) var(--alexi-ease-bounce);
-        position: relative;
-      }
-
-      .alexi-switch-input::before {
-        content: "";
-        position: absolute;
-        top: 3px;
-        left: 3px;
-        width: 1.25rem;
-        height: 1.25rem;
-        background: var(--alexi-neutral-0);
-        border-radius: var(--alexi-radius-full);
-        box-shadow: var(--alexi-shadow-sm);
-        transition: all var(--alexi-duration-fast) var(--alexi-ease-bounce);
-      }
-
-      .alexi-switch-input:checked {
-        background: var(--alexi-primary);
-      }
-
-      .alexi-switch-input:checked::before {
-        transform: translateX(1.25rem);
-      }
-
-      .alexi-switch-input:focus-visible {
-        outline: none;
-        box-shadow: var(--alexi-focus-ring);
-      }
-
-      /* ==========================================================================
-      8. CARDS (Soft, inviting)
-      ========================================================================== */
-
-      .alexi-card {
-        background: var(--alexi-surface);
-        border: 1px solid var(--alexi-border);
-        border-radius: var(--alexi-radius-2xl);
-        padding: var(--alexi-space-6);
-        transition: all var(--alexi-duration-normal) var(--alexi-ease-smooth);
-      }
-
-      .alexi-card-raised {
-        box-shadow: var(--alexi-shadow-md);
-        border: none;
-      }
-
-      .alexi-card-raised:hover {
-        box-shadow: var(--alexi-shadow-lg);
-        transform: translateY(-4px);
-      }
-
-      .alexi-card-soft {
-        background: var(--alexi-surface-sunken);
-        border: none;
-      }
-
-      .alexi-card-header {
-        margin-bottom: var(--alexi-space-4);
-      }
-
-      .alexi-card-title {
-        font-family: var(--alexi-font-display);
-        font-size: var(--alexi-text-xl);
-        font-weight: var(--alexi-font-semibold);
-        color: var(--alexi-text);
-        margin: 0 0 var(--alexi-space-1) 0;
-      }
-
-      .alexi-card-subtitle {
-        font-size: var(--alexi-text-sm);
-        color: var(--alexi-text-secondary);
-        margin: 0;
-      }
-
-      .alexi-card-footer {
-        margin-top: var(--alexi-space-5);
-        padding-top: var(--alexi-space-4);
-        border-top: 1px solid var(--alexi-border);
-        display: flex;
-        gap: var(--alexi-space-3);
-        justify-content: flex-end;
-      }
-
-      /* Feature card with icon */
-      .alexi-card-feature {
-        text-align: center;
-        padding: var(--alexi-space-8);
-      }
-
-      .alexi-card-feature-icon {
-        width: 3.5rem;
-        height: 3.5rem;
-        margin: 0 auto var(--alexi-space-4);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        background: var(--alexi-primary-soft);
-        border-radius: var(--alexi-radius-xl);
-        color: var(--alexi-primary);
-      }
-
-      .alexi-card-feature-icon .alexi-icon {
-        width: 1.75rem;
-        height: 1.75rem;
-      }
-
-      /* ==========================================================================
-      9. BADGES & TAGS (Pill-shaped, fun)
-      ========================================================================== */
-
-      .alexi-badge {
-        display: inline-flex;
-        align-items: center;
-        gap: var(--alexi-space-1);
-        padding: var(--alexi-space-1) var(--alexi-space-3);
-        font-size: var(--alexi-text-xs);
-        font-weight: var(--alexi-font-semibold);
-        border-radius: var(--alexi-radius-full);
-      }
-
-      .alexi-badge-primary {
-        background: var(--alexi-primary-soft);
-        color: var(--alexi-primary-soft-text);
-      }
-
-      .alexi-badge-accent {
-        background: var(--alexi-accent-soft);
-        color: var(--alexi-accent-soft-text);
-      }
-
-      .alexi-badge-success {
-        background: var(--alexi-success-100);
-        color: var(--alexi-success-800);
-      }
-
-      .alexi-badge-warning {
-        background: var(--alexi-warning-100);
-        color: var(--alexi-warning-800);
-      }
-
-      .alexi-badge-error {
-        background: var(--alexi-error-100);
-        color: var(--alexi-error-800);
-      }
-
-      .alexi-badge-info {
-        background: var(--alexi-info-100);
-        color: var(--alexi-info-800);
-      }
-
-      .alexi-badge-neutral {
-        background: var(--alexi-neutral-200);
-        color: var(--alexi-neutral-700);
-      }
-
-      [data-theme="dark"] .alexi-badge-success {
-        background: var(--alexi-success-900);
-        color: var(--alexi-success-200);
-      }
-      [data-theme="dark"] .alexi-badge-warning {
-        background: var(--alexi-warning-900);
-        color: var(--alexi-warning-200);
-      }
-      [data-theme="dark"] .alexi-badge-error {
-        background: var(--alexi-error-900);
-        color: var(--alexi-error-200);
-      }
-      [data-theme="dark"] .alexi-badge-info {
-        background: var(--alexi-info-900);
-        color: var(--alexi-info-200);
-      }
-      [data-theme="dark"] .alexi-badge-neutral {
-        background: var(--alexi-neutral-700);
-        color: var(--alexi-neutral-200);
-      }
-
-      /* Tag (clickable) */
-      .alexi-tag {
-        display: inline-flex;
-        align-items: center;
-        gap: var(--alexi-space-2);
-        padding: var(--alexi-space-2) var(--alexi-space-4);
-        font-size: var(--alexi-text-sm);
-        font-weight: var(--alexi-font-medium);
-        background: var(--alexi-surface);
-        border: 2px solid var(--alexi-border);
-        border-radius: var(--alexi-radius-full);
-        cursor: pointer;
-        transition: all var(--alexi-duration-fast) var(--alexi-ease-bounce);
-      }
-
-      .alexi-tag:hover {
-        border-color: var(--alexi-primary);
-        background: var(--alexi-primary-soft);
-        transform: scale(1.02);
-      }
-
-      .alexi-tag-selected {
-        background: var(--alexi-primary);
-        border-color: var(--alexi-primary);
-        color: var(--alexi-neutral-0);
-      }
-
-      /* ==========================================================================
-      10. ALERTS (Friendly, helpful)
-      ========================================================================== */
-
-      .alexi-alert {
-        display: flex;
-        gap: var(--alexi-space-4);
-        padding: var(--alexi-space-4) var(--alexi-space-5);
-        border-radius: var(--alexi-radius-xl);
-        border-left: 4px solid;
-      }
-
-      .alexi-alert-icon {
-        flex-shrink: 0;
-        font-size: 1.5rem;
-      }
-
-      .alexi-alert-content {
-        flex: 1;
-      }
-
-      .alexi-alert-title {
-        font-weight: var(--alexi-font-semibold);
-        margin: 0 0 var(--alexi-space-1) 0;
-      }
-
-      .alexi-alert-message {
-        margin: 0;
-        font-size: var(--alexi-text-sm);
-        opacity: 0.9;
-      }
-
-      .alexi-alert-info {
-        background: var(--alexi-alert-info-bg, var(--alexi-info-50));
-        border-color: var(--alexi-info-500);
-        color: var(--alexi-alert-info-text, var(--alexi-info-900));
-      }
-
-      .alexi-alert-success {
-        background: var(
-          --alexi-alert-success-bg,
-          var(--alexi-success-50)
-        );
-        border-color: var(--alexi-success-500);
-        color: var(
-          --alexi-alert-success-text,
-          var(--alexi-success-900)
-        );
-      }
-
-      .alexi-alert-warning {
-        background: var(
-          --alexi-alert-warning-bg,
-          var(--alexi-warning-50)
-        );
-        border-color: var(--alexi-warning-500);
-        color: var(
-          --alexi-alert-warning-text,
-          var(--alexi-warning-900)
-        );
-      }
-
-      .alexi-alert-error {
-        background: var(--alexi-alert-error-bg, var(--alexi-error-50));
-        border-color: var(--alexi-error-500);
-        color: var(--alexi-alert-error-text, var(--alexi-error-900));
-      }
-
-      /* ==========================================================================
-      11. LAYOUT
-      ========================================================================== */
-
-      .alexi-container {
-        width: 100%;
-        max-width: 1200px;
-        margin: 0 auto;
-        padding: 0 var(--alexi-space-5);
-      }
-
-      .alexi-container-sm {
-        max-width: 640px;
-      }
-      .alexi-container-md {
-        max-width: 800px;
-      }
-      .alexi-container-lg {
-        max-width: 1024px;
-      }
-
-      .alexi-flex {
-        display: flex;
-      }
-      .alexi-flex-col {
-        flex-direction: column;
-      }
-      .alexi-flex-wrap {
-        flex-wrap: wrap;
-      }
-      .alexi-items-center {
-        align-items: center;
-      }
-      .alexi-items-start {
-        align-items: flex-start;
-      }
-      .alexi-justify-center {
-        justify-content: center;
-      }
-      .alexi-justify-between {
-        justify-content: space-between;
-      }
-
-      .alexi-gap-2 {
-        gap: var(--alexi-space-2);
-      }
-      .alexi-gap-3 {
-        gap: var(--alexi-space-3);
-      }
-      .alexi-gap-4 {
-        gap: var(--alexi-space-4);
-      }
-      .alexi-gap-6 {
-        gap: var(--alexi-space-6);
-      }
-      .alexi-gap-8 {
-        gap: var(--alexi-space-8);
-      }
-
-      .alexi-grid {
-        display: grid;
-      }
-      .alexi-grid-cols-1 {
-        grid-template-columns: repeat(1, 1fr);
-      }
-      .alexi-grid-cols-2 {
+    }
+
+    /* ==========================================================================
+    3. BASE STYLES
+    ========================================================================== */
+
+    @import url("https://fonts.googleapis.com/css2?family=Nunito:wght@400;500;600;700;800&family=Fredoka:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap");
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      font-size: 16px;
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: var(--alexi-font-sans);
+      font-size: var(--alexi-text-base);
+      line-height: var(--alexi-leading-normal);
+      color: var(--alexi-text);
+      background-color: var(--alexi-surface);
+      transition:
+        background-color var(--alexi-duration-normal)
+        var(--alexi-ease-smooth),
+        color var(--alexi-duration-normal) var(--alexi-ease-smooth);
+    }
+
+    /* ==========================================================================
+    4. ICONS (Custom SVG icons - playful style)
+    ========================================================================== */
+
+    .alexi-icon {
+      display: inline-flex;
+      width: 1.25em;
+      height: 1.25em;
+      vertical-align: middle;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .alexi-icon-sm {
+      width: 1em;
+      height: 1em;
+    }
+    .alexi-icon-lg {
+      width: 1.5em;
+      height: 1.5em;
+    }
+    .alexi-icon-xl {
+      width: 2em;
+      height: 2em;
+    }
+
+    /* ==========================================================================
+    5. TYPOGRAPHY
+    ========================================================================== */
+
+    h1,
+    .alexi-h1 {
+      font-family: var(--alexi-font-display);
+      font-size: var(--alexi-text-4xl);
+      font-weight: var(--alexi-font-bold);
+      line-height: var(--alexi-leading-tight);
+      color: var(--alexi-text);
+      margin: 0 0 var(--alexi-space-6) 0;
+    }
+
+    h2,
+    .alexi-h2 {
+      font-family: var(--alexi-font-display);
+      font-size: var(--alexi-text-3xl);
+      font-weight: var(--alexi-font-bold);
+      line-height: var(--alexi-leading-tight);
+      color: var(--alexi-text);
+      margin: 0 0 var(--alexi-space-5) 0;
+    }
+
+    h3,
+    .alexi-h3 {
+      font-family: var(--alexi-font-display);
+      font-size: var(--alexi-text-2xl);
+      font-weight: var(--alexi-font-semibold);
+      line-height: var(--alexi-leading-snug);
+      color: var(--alexi-text);
+      margin: 0 0 var(--alexi-space-4) 0;
+    }
+
+    h4,
+    .alexi-h4 {
+      font-size: var(--alexi-text-xl);
+      font-weight: var(--alexi-font-semibold);
+      line-height: var(--alexi-leading-snug);
+      color: var(--alexi-text);
+      margin: 0 0 var(--alexi-space-3) 0;
+    }
+
+    h5,
+    .alexi-h5 {
+      font-size: var(--alexi-text-lg);
+      font-weight: var(--alexi-font-semibold);
+      line-height: var(--alexi-leading-snug);
+      color: var(--alexi-text);
+      margin: 0 0 var(--alexi-space-2) 0;
+    }
+
+    h6,
+    .alexi-h6 {
+      font-size: var(--alexi-text-base);
+      font-weight: var(--alexi-font-semibold);
+      line-height: var(--alexi-leading-snug);
+      color: var(--alexi-text);
+      margin: 0 0 var(--alexi-space-2) 0;
+    }
+
+    p,
+    .alexi-body {
+      font-size: var(--alexi-text-base);
+      line-height: var(--alexi-leading-relaxed);
+      color: var(--alexi-text);
+      margin: 0 0 var(--alexi-space-4) 0;
+    }
+
+    .alexi-body-sm {
+      font-size: var(--alexi-text-sm);
+      line-height: var(--alexi-leading-normal);
+      color: var(--alexi-text-secondary);
+    }
+
+    .alexi-body-lg {
+      font-size: var(--alexi-text-lg);
+      line-height: var(--alexi-leading-relaxed);
+    }
+
+    .alexi-lead {
+      font-size: var(--alexi-text-xl);
+      line-height: var(--alexi-leading-relaxed);
+      color: var(--alexi-text-secondary);
+    }
+
+    .alexi-caption {
+      font-size: var(--alexi-text-xs);
+      color: var(--alexi-text-muted);
+    }
+
+    .alexi-label {
+      font-size: var(--alexi-text-sm);
+      font-weight: var(--alexi-font-semibold);
+      color: var(--alexi-text);
+    }
+
+    code,
+    .alexi-code {
+      font-family: var(--alexi-font-mono);
+      font-size: 0.9em;
+      background: var(--alexi-surface-sunken);
+      padding: 0.15em 0.4em;
+      border-radius: var(--alexi-radius-sm);
+      color: var(--alexi-primary);
+    }
+
+    pre,
+    .alexi-pre {
+      font-family: var(--alexi-font-mono);
+      font-size: var(--alexi-text-sm);
+      line-height: var(--alexi-leading-relaxed);
+      background: var(--alexi-surface-sunken);
+      padding: var(--alexi-space-4);
+      border-radius: var(--alexi-radius-lg);
+      overflow-x: auto;
+      margin: 0 0 var(--alexi-space-4) 0;
+      border: 1px solid var(--alexi-border);
+    }
+
+    a,
+    .alexi-link {
+      color: var(--alexi-primary);
+      text-decoration: none;
+      font-weight: var(--alexi-font-medium);
+      transition: color var(--alexi-duration-fast) var(--alexi-ease-smooth);
+      position: relative;
+    }
+
+    a:hover,
+    .alexi-link:hover {
+      color: var(--alexi-primary-hover);
+    }
+
+    a:focus-visible,
+    .alexi-link:focus-visible {
+      outline: none;
+      box-shadow: var(--alexi-focus-ring);
+      border-radius: var(--alexi-radius-sm);
+    }
+
+    /* Playful underline effect */
+    .alexi-link-fancy {
+      text-decoration: none;
+      background: linear-gradient(
+        to right,
+        var(--alexi-primary-300),
+        var(--alexi-primary-300)
+      ) no-repeat;
+      background-size: 100% 0.2em;
+      background-position: 0 88%;
+      transition: background-size var(--alexi-duration-fast)
+        var(--alexi-ease-bounce);
+    }
+
+    .alexi-link-fancy:hover {
+      background-size: 100% 0.4em;
+    }
+
+    /* ==========================================================================
+    6. BUTTONS (Playful, bouncy)
+    ========================================================================== */
+
+    .alexi-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: var(--alexi-space-2);
+      padding: var(--alexi-space-3) var(--alexi-space-5);
+      font-family: var(--alexi-font-sans);
+      font-size: var(--alexi-text-sm);
+      font-weight: var(--alexi-font-semibold);
+      line-height: 1;
+      text-decoration: none;
+      border: 2px solid transparent;
+      border-radius: var(--alexi-radius-xl);
+      cursor: pointer;
+      transition: all var(--alexi-duration-fast) var(--alexi-ease-bounce);
+      user-select: none;
+      white-space: nowrap;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .alexi-btn:focus-visible {
+      outline: none;
+      box-shadow: var(--alexi-focus-ring);
+    }
+
+    .alexi-btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+      transform: none !important;
+    }
+
+    .alexi-btn:active:not(:disabled) {
+      transform: scale(0.96);
+    }
+
+    /* Primary button */
+    .alexi-btn-primary {
+      background: linear-gradient(
+        135deg,
+        var(--alexi-primary-500),
+        var(--alexi-primary-600)
+      );
+      color: var(--alexi-neutral-0);
+      box-shadow:
+        var(--alexi-shadow-sm),
+        0 2px 0 var(--alexi-primary-700);
+    }
+
+    .alexi-btn-primary:hover:not(:disabled) {
+      background: linear-gradient(
+        135deg,
+        var(--alexi-primary-400),
+        var(--alexi-primary-500)
+      );
+      transform: translateY(-2px);
+      box-shadow:
+        var(--alexi-shadow-md),
+        0 4px 0 var(--alexi-primary-700);
+    }
+
+    .alexi-btn-primary:active:not(:disabled) {
+      transform: translateY(0) scale(0.98);
+      box-shadow:
+        var(--alexi-shadow-sm),
+        0 1px 0 var(--alexi-primary-700);
+    }
+
+    /* Secondary button */
+    .alexi-btn-secondary {
+      background: var(--alexi-surface);
+      color: var(--alexi-primary);
+      border-color: var(--alexi-border-strong);
+      box-shadow: var(--alexi-shadow-sm);
+    }
+
+    .alexi-btn-secondary:hover:not(:disabled) {
+      background: var(--alexi-primary-soft);
+      border-color: var(--alexi-primary);
+      transform: translateY(-2px);
+      box-shadow: var(--alexi-shadow-md);
+    }
+
+    /* Ghost button */
+    .alexi-btn-ghost {
+      background: transparent;
+      color: var(--alexi-primary);
+      border-color: transparent;
+    }
+
+    .alexi-btn-ghost:hover:not(:disabled) {
+      background: var(--alexi-primary-soft);
+    }
+
+    /* Accent button */
+    .alexi-btn-accent {
+      background: linear-gradient(
+        135deg,
+        var(--alexi-accent-400),
+        var(--alexi-accent-500)
+      );
+      color: var(--alexi-neutral-0);
+      box-shadow:
+        var(--alexi-shadow-sm),
+        0 2px 0 var(--alexi-accent-700);
+    }
+
+    .alexi-btn-accent:hover:not(:disabled) {
+      background: linear-gradient(
+        135deg,
+        var(--alexi-accent-300),
+        var(--alexi-accent-400)
+      );
+      transform: translateY(-2px);
+      box-shadow:
+        var(--alexi-shadow-md),
+        0 4px 0 var(--alexi-accent-700);
+    }
+
+    /* Danger button */
+    .alexi-btn-danger {
+      background: linear-gradient(
+        135deg,
+        var(--alexi-error-500),
+        var(--alexi-error-600)
+      );
+      color: var(--alexi-neutral-0);
+      box-shadow:
+        var(--alexi-shadow-sm),
+        0 2px 0 var(--alexi-error-700);
+    }
+
+    .alexi-btn-danger:hover:not(:disabled) {
+      background: linear-gradient(
+        135deg,
+        var(--alexi-error-400),
+        var(--alexi-error-500)
+      );
+      transform: translateY(-2px);
+    }
+
+    /* Button sizes */
+    .alexi-btn-sm {
+      padding: var(--alexi-space-2) var(--alexi-space-3);
+      font-size: var(--alexi-text-xs);
+      border-radius: var(--alexi-radius-lg);
+    }
+
+    .alexi-btn-lg {
+      padding: var(--alexi-space-4) var(--alexi-space-8);
+      font-size: var(--alexi-text-base);
+      border-radius: var(--alexi-radius-2xl);
+    }
+
+    /* Icon button */
+    .alexi-btn-icon {
+      padding: var(--alexi-space-3);
+      border-radius: var(--alexi-radius-full);
+    }
+
+    .alexi-btn-icon.alexi-btn-sm {
+      padding: var(--alexi-space-2);
+    }
+
+    /* ==========================================================================
+    7. FORM INPUTS (Rounded, friendly)
+    ========================================================================== */
+
+    .alexi-input {
+      display: block;
+      width: 100%;
+      padding: var(--alexi-space-3) var(--alexi-space-4);
+      font-family: var(--alexi-font-sans);
+      font-size: var(--alexi-text-base);
+      line-height: var(--alexi-leading-normal);
+      color: var(--alexi-text);
+      background: var(--alexi-surface);
+      border: 2px solid var(--alexi-border);
+      border-radius: var(--alexi-radius-xl);
+      transition: all var(--alexi-duration-fast) var(--alexi-ease-smooth);
+      box-shadow: var(--alexi-shadow-inner);
+    }
+
+    .alexi-input::placeholder {
+      color: var(--alexi-text-muted);
+    }
+
+    .alexi-input:hover {
+      border-color: var(--alexi-border-strong);
+    }
+
+    .alexi-input:focus {
+      outline: none;
+      border-color: var(--alexi-primary);
+      box-shadow:
+        var(--alexi-focus-ring),
+        var(--alexi-shadow-inner);
+    }
+
+    .alexi-input:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+      background: var(--alexi-surface-sunken);
+    }
+
+    .alexi-input-error {
+      border-color: var(--alexi-error-500);
+    }
+
+    .alexi-input-error:focus {
+      border-color: var(--alexi-error-500);
+      --alexi-ring-color: var(--alexi-error-300);
+    }
+
+    /* Textarea */
+    .alexi-textarea {
+      min-height: 120px;
+      resize: vertical;
+      border-radius: var(--alexi-radius-xl);
+    }
+
+    /* Select */
+    .alexi-select {
+      appearance: none;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='%2378716c' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right var(--alexi-space-3) center;
+      padding-right: var(--alexi-space-10);
+      cursor: pointer;
+    }
+
+    /* Form group */
+    .alexi-form-group {
+      margin-bottom: var(--alexi-space-5);
+    }
+
+    .alexi-form-label {
+      display: block;
+      margin-bottom: var(--alexi-space-2);
+      font-size: var(--alexi-text-sm);
+      font-weight: var(--alexi-font-semibold);
+      color: var(--alexi-text);
+    }
+
+    .alexi-form-helper {
+      margin-top: var(--alexi-space-2);
+      font-size: var(--alexi-text-sm);
+      color: var(--alexi-text-muted);
+    }
+
+    .alexi-form-error-text {
+      margin-top: var(--alexi-space-2);
+      font-size: var(--alexi-text-sm);
+      color: var(--alexi-error-500);
+      display: flex;
+      align-items: center;
+      gap: var(--alexi-space-1);
+    }
+
+    /* Checkbox (Playful toggle style) */
+    .alexi-checkbox {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--alexi-space-3);
+      cursor: pointer;
+    }
+
+    .alexi-checkbox-input {
+      appearance: none;
+      width: 1.5rem;
+      height: 1.5rem;
+      border: 2px solid var(--alexi-border-strong);
+      border-radius: var(--alexi-radius-md);
+      background: var(--alexi-surface);
+      cursor: pointer;
+      transition: all var(--alexi-duration-fast) var(--alexi-ease-bounce);
+      position: relative;
+    }
+
+    .alexi-checkbox-input:hover {
+      border-color: var(--alexi-primary);
+      transform: scale(1.05);
+    }
+
+    .alexi-checkbox-input:checked {
+      background: var(--alexi-primary);
+      border-color: var(--alexi-primary);
+    }
+
+    .alexi-checkbox-input:checked::after {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 0.5rem;
+      height: 0.75rem;
+      border: solid var(--alexi-neutral-0);
+      border-width: 0 2.5px 2.5px 0;
+      transform: translate(-50%, -60%) rotate(45deg);
+    }
+
+    .alexi-checkbox-input:focus-visible {
+      outline: none;
+      box-shadow: var(--alexi-focus-ring);
+    }
+
+    .alexi-checkbox-label {
+      font-size: var(--alexi-text-sm);
+      color: var(--alexi-text);
+    }
+
+    /* Radio */
+    .alexi-radio {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--alexi-space-3);
+      cursor: pointer;
+    }
+
+    .alexi-radio-input {
+      appearance: none;
+      width: 1.5rem;
+      height: 1.5rem;
+      border: 2px solid var(--alexi-border-strong);
+      border-radius: var(--alexi-radius-full);
+      background: var(--alexi-surface);
+      cursor: pointer;
+      transition: all var(--alexi-duration-fast) var(--alexi-ease-bounce);
+      position: relative;
+    }
+
+    .alexi-radio-input:hover {
+      border-color: var(--alexi-primary);
+      transform: scale(1.05);
+    }
+
+    .alexi-radio-input:checked {
+      border-color: var(--alexi-primary);
+      border-width: 6px;
+    }
+
+    .alexi-radio-input:focus-visible {
+      outline: none;
+      box-shadow: var(--alexi-focus-ring);
+    }
+
+    /* Switch */
+    .alexi-switch {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--alexi-space-3);
+      cursor: pointer;
+    }
+
+    .alexi-switch-input {
+      appearance: none;
+      width: 3rem;
+      height: 1.75rem;
+      background: var(--alexi-border-strong);
+      border-radius: var(--alexi-radius-full);
+      cursor: pointer;
+      transition: all var(--alexi-duration-fast) var(--alexi-ease-bounce);
+      position: relative;
+    }
+
+    .alexi-switch-input::before {
+      content: "";
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      width: 1.25rem;
+      height: 1.25rem;
+      background: var(--alexi-neutral-0);
+      border-radius: var(--alexi-radius-full);
+      box-shadow: var(--alexi-shadow-sm);
+      transition: all var(--alexi-duration-fast) var(--alexi-ease-bounce);
+    }
+
+    .alexi-switch-input:checked {
+      background: var(--alexi-primary);
+    }
+
+    .alexi-switch-input:checked::before {
+      transform: translateX(1.25rem);
+    }
+
+    .alexi-switch-input:focus-visible {
+      outline: none;
+      box-shadow: var(--alexi-focus-ring);
+    }
+
+    /* ==========================================================================
+    8. CARDS (Soft, inviting)
+    ========================================================================== */
+
+    .alexi-card {
+      background: var(--alexi-surface);
+      border: 1px solid var(--alexi-border);
+      border-radius: var(--alexi-radius-2xl);
+      padding: var(--alexi-space-6);
+      transition: all var(--alexi-duration-normal) var(--alexi-ease-smooth);
+    }
+
+    .alexi-card-raised {
+      box-shadow: var(--alexi-shadow-md);
+      border: none;
+    }
+
+    .alexi-card-raised:hover {
+      box-shadow: var(--alexi-shadow-lg);
+      transform: translateY(-4px);
+    }
+
+    .alexi-card-soft {
+      background: var(--alexi-surface-sunken);
+      border: none;
+    }
+
+    .alexi-card-header {
+      margin-bottom: var(--alexi-space-4);
+    }
+
+    .alexi-card-title {
+      font-family: var(--alexi-font-display);
+      font-size: var(--alexi-text-xl);
+      font-weight: var(--alexi-font-semibold);
+      color: var(--alexi-text);
+      margin: 0 0 var(--alexi-space-1) 0;
+    }
+
+    .alexi-card-subtitle {
+      font-size: var(--alexi-text-sm);
+      color: var(--alexi-text-secondary);
+      margin: 0;
+    }
+
+    .alexi-card-footer {
+      margin-top: var(--alexi-space-5);
+      padding-top: var(--alexi-space-4);
+      border-top: 1px solid var(--alexi-border);
+      display: flex;
+      gap: var(--alexi-space-3);
+      justify-content: flex-end;
+    }
+
+    /* Feature card with icon */
+    .alexi-card-feature {
+      text-align: center;
+      padding: var(--alexi-space-8);
+    }
+
+    .alexi-card-feature-icon {
+      width: 3.5rem;
+      height: 3.5rem;
+      margin: 0 auto var(--alexi-space-4);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--alexi-primary-soft);
+      border-radius: var(--alexi-radius-xl);
+      color: var(--alexi-primary);
+    }
+
+    .alexi-card-feature-icon .alexi-icon {
+      width: 1.75rem;
+      height: 1.75rem;
+    }
+
+    /* ==========================================================================
+    9. BADGES & TAGS (Pill-shaped, fun)
+    ========================================================================== */
+
+    .alexi-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--alexi-space-1);
+      padding: var(--alexi-space-1) var(--alexi-space-3);
+      font-size: var(--alexi-text-xs);
+      font-weight: var(--alexi-font-semibold);
+      border-radius: var(--alexi-radius-full);
+    }
+
+    .alexi-badge-primary {
+      background: var(--alexi-primary-soft);
+      color: var(--alexi-primary-soft-text);
+    }
+
+    .alexi-badge-accent {
+      background: var(--alexi-accent-soft);
+      color: var(--alexi-accent-soft-text);
+    }
+
+    .alexi-badge-success {
+      background: var(--alexi-success-100);
+      color: var(--alexi-success-800);
+    }
+
+    .alexi-badge-warning {
+      background: var(--alexi-warning-100);
+      color: var(--alexi-warning-800);
+    }
+
+    .alexi-badge-error {
+      background: var(--alexi-error-100);
+      color: var(--alexi-error-800);
+    }
+
+    .alexi-badge-info {
+      background: var(--alexi-info-100);
+      color: var(--alexi-info-800);
+    }
+
+    .alexi-badge-neutral {
+      background: var(--alexi-neutral-200);
+      color: var(--alexi-neutral-700);
+    }
+
+    [data-theme="dark"] .alexi-badge-success {
+      background: var(--alexi-success-900);
+      color: var(--alexi-success-200);
+    }
+    [data-theme="dark"] .alexi-badge-warning {
+      background: var(--alexi-warning-900);
+      color: var(--alexi-warning-200);
+    }
+    [data-theme="dark"] .alexi-badge-error {
+      background: var(--alexi-error-900);
+      color: var(--alexi-error-200);
+    }
+    [data-theme="dark"] .alexi-badge-info {
+      background: var(--alexi-info-900);
+      color: var(--alexi-info-200);
+    }
+    [data-theme="dark"] .alexi-badge-neutral {
+      background: var(--alexi-neutral-700);
+      color: var(--alexi-neutral-200);
+    }
+
+    /* Tag (clickable) */
+    .alexi-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--alexi-space-2);
+      padding: var(--alexi-space-2) var(--alexi-space-4);
+      font-size: var(--alexi-text-sm);
+      font-weight: var(--alexi-font-medium);
+      background: var(--alexi-surface);
+      border: 2px solid var(--alexi-border);
+      border-radius: var(--alexi-radius-full);
+      cursor: pointer;
+      transition: all var(--alexi-duration-fast) var(--alexi-ease-bounce);
+    }
+
+    .alexi-tag:hover {
+      border-color: var(--alexi-primary);
+      background: var(--alexi-primary-soft);
+      transform: scale(1.02);
+    }
+
+    .alexi-tag-selected {
+      background: var(--alexi-primary);
+      border-color: var(--alexi-primary);
+      color: var(--alexi-neutral-0);
+    }
+
+    /* ==========================================================================
+    10. ALERTS (Friendly, helpful)
+    ========================================================================== */
+
+    .alexi-alert {
+      display: flex;
+      gap: var(--alexi-space-4);
+      padding: var(--alexi-space-4) var(--alexi-space-5);
+      border-radius: var(--alexi-radius-xl);
+      border-left: 4px solid;
+    }
+
+    .alexi-alert-icon {
+      flex-shrink: 0;
+      font-size: 1.5rem;
+    }
+
+    .alexi-alert-content {
+      flex: 1;
+    }
+
+    .alexi-alert-title {
+      font-weight: var(--alexi-font-semibold);
+      margin: 0 0 var(--alexi-space-1) 0;
+    }
+
+    .alexi-alert-message {
+      margin: 0;
+      font-size: var(--alexi-text-sm);
+      opacity: 0.9;
+    }
+
+    .alexi-alert-info {
+      background: var(--alexi-alert-info-bg, var(--alexi-info-50));
+      border-color: var(--alexi-info-500);
+      color: var(--alexi-alert-info-text, var(--alexi-info-900));
+    }
+
+    .alexi-alert-success {
+      background: var(
+        --alexi-alert-success-bg,
+        var(--alexi-success-50)
+      );
+      border-color: var(--alexi-success-500);
+      color: var(
+        --alexi-alert-success-text,
+        var(--alexi-success-900)
+      );
+    }
+
+    .alexi-alert-warning {
+      background: var(
+        --alexi-alert-warning-bg,
+        var(--alexi-warning-50)
+      );
+      border-color: var(--alexi-warning-500);
+      color: var(
+        --alexi-alert-warning-text,
+        var(--alexi-warning-900)
+      );
+    }
+
+    .alexi-alert-error {
+      background: var(--alexi-alert-error-bg, var(--alexi-error-50));
+      border-color: var(--alexi-error-500);
+      color: var(--alexi-alert-error-text, var(--alexi-error-900));
+    }
+
+    /* ==========================================================================
+    11. LAYOUT
+    ========================================================================== */
+
+    .alexi-container {
+      width: 100%;
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 0 var(--alexi-space-5);
+    }
+
+    .alexi-container-sm {
+      max-width: 640px;
+    }
+    .alexi-container-md {
+      max-width: 800px;
+    }
+    .alexi-container-lg {
+      max-width: 1024px;
+    }
+
+    .alexi-flex {
+      display: flex;
+    }
+    .alexi-flex-col {
+      flex-direction: column;
+    }
+    .alexi-flex-wrap {
+      flex-wrap: wrap;
+    }
+    .alexi-items-center {
+      align-items: center;
+    }
+    .alexi-items-start {
+      align-items: flex-start;
+    }
+    .alexi-justify-center {
+      justify-content: center;
+    }
+    .alexi-justify-between {
+      justify-content: space-between;
+    }
+
+    .alexi-gap-2 {
+      gap: var(--alexi-space-2);
+    }
+    .alexi-gap-3 {
+      gap: var(--alexi-space-3);
+    }
+    .alexi-gap-4 {
+      gap: var(--alexi-space-4);
+    }
+    .alexi-gap-6 {
+      gap: var(--alexi-space-6);
+    }
+    .alexi-gap-8 {
+      gap: var(--alexi-space-8);
+    }
+
+    .alexi-grid {
+      display: grid;
+    }
+    .alexi-grid-cols-1 {
+      grid-template-columns: repeat(1, 1fr);
+    }
+    .alexi-grid-cols-2 {
+      grid-template-columns: repeat(2, 1fr);
+    }
+    .alexi-grid-cols-3 {
+      grid-template-columns: repeat(3, 1fr);
+    }
+    .alexi-grid-cols-4 {
+      grid-template-columns: repeat(4, 1fr);
+    }
+
+    @media (min-width: 640px) {
+      .alexi-sm\:grid-cols-2 {
         grid-template-columns: repeat(2, 1fr);
       }
-      .alexi-grid-cols-3 {
+      .alexi-sm\:grid-cols-3 {
         grid-template-columns: repeat(3, 1fr);
       }
-      .alexi-grid-cols-4 {
+    }
+
+    @media (min-width: 768px) {
+      .alexi-md\:grid-cols-2 {
+        grid-template-columns: repeat(2, 1fr);
+      }
+      .alexi-md\:grid-cols-3 {
+        grid-template-columns: repeat(3, 1fr);
+      }
+      .alexi-md\:grid-cols-4 {
         grid-template-columns: repeat(4, 1fr);
       }
+    }
 
-      @media (min-width: 640px) {
-        .alexi-sm\:grid-cols-2 {
-          grid-template-columns: repeat(2, 1fr);
-        }
-        .alexi-sm\:grid-cols-3 {
-          grid-template-columns: repeat(3, 1fr);
-        }
+    @media (min-width: 1024px) {
+      .alexi-lg\:grid-cols-3 {
+        grid-template-columns: repeat(3, 1fr);
       }
+      .alexi-lg\:grid-cols-4 {
+        grid-template-columns: repeat(4, 1fr);
+      }
+    }
 
-      @media (min-width: 768px) {
-        .alexi-md\:grid-cols-2 {
-          grid-template-columns: repeat(2, 1fr);
-        }
-        .alexi-md\:grid-cols-3 {
-          grid-template-columns: repeat(3, 1fr);
-        }
-        .alexi-md\:grid-cols-4 {
-          grid-template-columns: repeat(4, 1fr);
-        }
-      }
+    .alexi-mt-2 {
+      margin-top: var(--alexi-space-2);
+    }
+    .alexi-mt-4 {
+      margin-top: var(--alexi-space-4);
+    }
+    .alexi-mt-6 {
+      margin-top: var(--alexi-space-6);
+    }
+    .alexi-mt-8 {
+      margin-top: var(--alexi-space-8);
+    }
+    .alexi-mb-0 {
+      margin-bottom: 0;
+    }
+    .alexi-mb-2 {
+      margin-bottom: var(--alexi-space-2);
+    }
+    .alexi-mb-4 {
+      margin-bottom: var(--alexi-space-4);
+    }
+    .alexi-mb-6 {
+      margin-bottom: var(--alexi-space-6);
+    }
+    .alexi-mb-8 {
+      margin-bottom: var(--alexi-space-8);
+    }
 
-      @media (min-width: 1024px) {
-        .alexi-lg\:grid-cols-3 {
-          grid-template-columns: repeat(3, 1fr);
-        }
-        .alexi-lg\:grid-cols-4 {
-          grid-template-columns: repeat(4, 1fr);
-        }
-      }
+    .alexi-text-center {
+      text-align: center;
+    }
 
-      .alexi-mt-2 {
-        margin-top: var(--alexi-space-2);
-      }
-      .alexi-mt-4 {
-        margin-top: var(--alexi-space-4);
-      }
-      .alexi-mt-6 {
-        margin-top: var(--alexi-space-6);
-      }
-      .alexi-mt-8 {
-        margin-top: var(--alexi-space-8);
-      }
-      .alexi-mb-0 {
-        margin-bottom: 0;
-      }
-      .alexi-mb-2 {
-        margin-bottom: var(--alexi-space-2);
-      }
-      .alexi-mb-4 {
-        margin-bottom: var(--alexi-space-4);
-      }
-      .alexi-mb-6 {
-        margin-bottom: var(--alexi-space-6);
-      }
-      .alexi-mb-8 {
-        margin-bottom: var(--alexi-space-8);
-      }
+    .alexi-divider {
+      border: none;
+      border-top: 2px solid var(--alexi-border);
+      margin: var(--alexi-space-6) 0;
+    }
 
-      .alexi-text-center {
-        text-align: center;
-      }
+    /* ==========================================================================
+    12. DEMO STYLES
+    ========================================================================== */
 
-      .alexi-divider {
-        border: none;
-        border-top: 2px solid var(--alexi-border);
-        margin: var(--alexi-space-6) 0;
-      }
+    .demo-section {
+      margin-bottom: var(--alexi-space-16);
+    }
 
-      /* ==========================================================================
-      12. DEMO STYLES
-      ========================================================================== */
+    .demo-title {
+      font-family: var(--alexi-font-display);
+      font-size: var(--alexi-text-2xl);
+      font-weight: var(--alexi-font-bold);
+      color: var(--alexi-primary);
+      margin-bottom: var(--alexi-space-6);
+      padding-bottom: var(--alexi-space-3);
+      border-bottom: 3px solid var(--alexi-primary-200);
+      display: flex;
+      align-items: center;
+      gap: var(--alexi-space-3);
+    }
 
-      .demo-section {
-        margin-bottom: var(--alexi-space-16);
-      }
+    .demo-subtitle {
+      font-size: var(--alexi-text-lg);
+      font-weight: var(--alexi-font-semibold);
+      color: var(--alexi-text);
+      margin-bottom: var(--alexi-space-4);
+    }
 
-      .demo-title {
-        font-family: var(--alexi-font-display);
-        font-size: var(--alexi-text-2xl);
-        font-weight: var(--alexi-font-bold);
-        color: var(--alexi-primary);
-        margin-bottom: var(--alexi-space-6);
-        padding-bottom: var(--alexi-space-3);
-        border-bottom: 3px solid var(--alexi-primary-200);
-        display: flex;
-        align-items: center;
-        gap: var(--alexi-space-3);
-      }
+    .demo-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--alexi-space-4);
+      align-items: center;
+      margin-bottom: var(--alexi-space-6);
+    }
 
-      .demo-subtitle {
-        font-size: var(--alexi-text-lg);
-        font-weight: var(--alexi-font-semibold);
-        color: var(--alexi-text);
-        margin-bottom: var(--alexi-space-4);
-      }
+    .demo-grid {
+      display: grid;
+      gap: var(--alexi-space-4);
+    }
 
-      .demo-row {
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--alexi-space-4);
-        align-items: center;
-        margin-bottom: var(--alexi-space-6);
-      }
+    .color-chip {
+      display: flex;
+      flex-direction: column;
+      border-radius: var(--alexi-radius-xl);
+      overflow: hidden;
+      box-shadow: var(--alexi-shadow-sm);
+      min-width: 90px;
+    }
 
-      .demo-grid {
-        display: grid;
-        gap: var(--alexi-space-4);
-      }
+    .color-chip-preview {
+      height: 50px;
+    }
 
-      .color-chip {
-        display: flex;
-        flex-direction: column;
-        border-radius: var(--alexi-radius-xl);
-        overflow: hidden;
-        box-shadow: var(--alexi-shadow-sm);
-        min-width: 90px;
-      }
+    .color-chip-label {
+      padding: var(--alexi-space-2);
+      font-size: var(--alexi-text-xs);
+      font-family: var(--alexi-font-mono);
+      background: var(--alexi-surface);
+      text-align: center;
+    }
 
-      .color-chip-preview {
-        height: 50px;
-      }
+    /* Demo layout items - adapt to dark mode via CSS custom properties */
+    .demo-item-primary {
+      background: var(
+        --alexi-demo-primary-1,
+        var(--alexi-primary-200)
+      );
+      color: var(--alexi-demo-primary-text, var(--alexi-primary-900));
+      padding: var(--alexi-space-4);
+      border-radius: var(--alexi-radius-lg);
+      display: flex;
+      align-items: center;
+      gap: var(--alexi-space-2);
+    }
 
-      .color-chip-label {
-        padding: var(--alexi-space-2);
-        font-size: var(--alexi-text-xs);
-        font-family: var(--alexi-font-mono);
-        background: var(--alexi-surface);
-        text-align: center;
-      }
+    .demo-item-primary-2 {
+      background: var(
+        --alexi-demo-primary-2,
+        var(--alexi-primary-300)
+      );
+      color: var(--alexi-demo-primary-text, var(--alexi-primary-900));
+      padding: var(--alexi-space-4);
+      border-radius: var(--alexi-radius-lg);
+      display: flex;
+      align-items: center;
+      gap: var(--alexi-space-2);
+    }
 
-      /* Demo layout items - adapt to dark mode via CSS custom properties */
-      .demo-item-primary {
-        background: var(
-          --alexi-demo-primary-1,
-          var(--alexi-primary-200)
-        );
-        color: var(--alexi-demo-primary-text, var(--alexi-primary-900));
-        padding: var(--alexi-space-4);
-        border-radius: var(--alexi-radius-lg);
-        display: flex;
-        align-items: center;
-        gap: var(--alexi-space-2);
-      }
+    .demo-item-primary-3 {
+      background: var(
+        --alexi-demo-primary-3,
+        var(--alexi-primary-400)
+      );
+      color: var(--alexi-demo-primary-text, var(--alexi-primary-900));
+      padding: var(--alexi-space-4);
+      border-radius: var(--alexi-radius-lg);
+      display: flex;
+      align-items: center;
+      gap: var(--alexi-space-2);
+    }
 
-      .demo-item-primary-2 {
-        background: var(
-          --alexi-demo-primary-2,
-          var(--alexi-primary-300)
-        );
-        color: var(--alexi-demo-primary-text, var(--alexi-primary-900));
-        padding: var(--alexi-space-4);
-        border-radius: var(--alexi-radius-lg);
-        display: flex;
-        align-items: center;
-        gap: var(--alexi-space-2);
-      }
+    .demo-grid-item {
+      padding: var(--alexi-space-6);
+      border-radius: var(--alexi-radius-xl);
+      text-align: center;
+      font-weight: var(--alexi-font-semibold);
+    }
 
-      .demo-item-primary-3 {
-        background: var(
-          --alexi-demo-primary-3,
-          var(--alexi-primary-400)
-        );
-        color: var(--alexi-demo-primary-text, var(--alexi-primary-900));
-        padding: var(--alexi-space-4);
-        border-radius: var(--alexi-radius-lg);
-        display: flex;
-        align-items: center;
-        gap: var(--alexi-space-2);
-      }
+    .demo-grid-item-1 {
+      background: var(--alexi-demo-accent-1, var(--alexi-accent-100));
+      color: var(--alexi-demo-accent-text, var(--alexi-accent-900));
+    }
+    .demo-grid-item-2 {
+      background: var(--alexi-demo-accent-2, var(--alexi-accent-200));
+      color: var(--alexi-demo-accent-text, var(--alexi-accent-900));
+    }
+    .demo-grid-item-3 {
+      background: var(--alexi-demo-accent-3, var(--alexi-accent-300));
+      color: var(--alexi-demo-accent-text, var(--alexi-accent-900));
+    }
+    .demo-grid-item-4 {
+      background: var(--alexi-demo-accent-4, var(--alexi-accent-400));
+      color: var(--alexi-demo-accent-text, var(--alexi-accent-900));
+    }
 
-      .demo-grid-item {
-        padding: var(--alexi-space-6);
-        border-radius: var(--alexi-radius-xl);
-        text-align: center;
-        font-weight: var(--alexi-font-semibold);
-      }
+    .theme-toggle {
+      position: fixed;
+      top: var(--alexi-space-4);
+      right: var(--alexi-space-4);
+      z-index: var(--alexi-z-sticky);
+    }
 
-      .demo-grid-item-1 {
-        background: var(--alexi-demo-accent-1, var(--alexi-accent-100));
-        color: var(--alexi-demo-accent-text, var(--alexi-accent-900));
-      }
-      .demo-grid-item-2 {
-        background: var(--alexi-demo-accent-2, var(--alexi-accent-200));
-        color: var(--alexi-demo-accent-text, var(--alexi-accent-900));
-      }
-      .demo-grid-item-3 {
-        background: var(--alexi-demo-accent-3, var(--alexi-accent-300));
-        color: var(--alexi-demo-accent-text, var(--alexi-accent-900));
-      }
-      .demo-grid-item-4 {
-        background: var(--alexi-demo-accent-4, var(--alexi-accent-400));
-        color: var(--alexi-demo-accent-text, var(--alexi-accent-900));
-      }
+    /* Hero Header */
+    .demo-hero {
+      text-align: center;
+      padding: var(--alexi-space-20) var(--alexi-space-4);
+      margin-bottom: var(--alexi-space-16);
+      background: linear-gradient(
+        145deg,
+        var(--alexi-primary-500),
+        var(--alexi-primary-700)
+      );
+      border-radius: var(--alexi-radius-3xl);
+      color: var(--alexi-neutral-0);
+      position: relative;
+      overflow: hidden;
+    }
 
-      .theme-toggle {
-        position: fixed;
-        top: var(--alexi-space-4);
-        right: var(--alexi-space-4);
-        z-index: var(--alexi-z-sticky);
-      }
+    .demo-hero::before {
+      content: "";
+      position: absolute;
+      top: -50%;
+      right: -20%;
+      width: 60%;
+      height: 200%;
+      background: radial-gradient(
+        circle,
+        rgba(255, 255, 255, 0.1) 0%,
+        transparent 70%
+      );
+      pointer-events: none;
+    }
 
-      /* Hero Header */
-      .demo-hero {
-        text-align: center;
-        padding: var(--alexi-space-20) var(--alexi-space-4);
-        margin-bottom: var(--alexi-space-16);
-        background: linear-gradient(
-          145deg,
-          var(--alexi-primary-500),
-          var(--alexi-primary-700)
-        );
-        border-radius: var(--alexi-radius-3xl);
-        color: var(--alexi-neutral-0);
-        position: relative;
-        overflow: hidden;
-      }
+    .demo-hero-logo {
+      font-family: var(--alexi-font-display);
+      font-size: var(--alexi-text-5xl);
+      font-weight: var(--alexi-font-extrabold);
+      margin-bottom: var(--alexi-space-2);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: var(--alexi-space-3);
+    }
 
-      .demo-hero::before {
-        content: "";
-        position: absolute;
-        top: -50%;
-        right: -20%;
-        width: 60%;
-        height: 200%;
-        background: radial-gradient(
-          circle,
-          rgba(255, 255, 255, 0.1) 0%,
-          transparent 70%
-        );
-        pointer-events: none;
-      }
+    .demo-hero-logo svg {
+      width: 64px;
+      height: 64px;
+    }
 
-      .demo-hero-logo {
-        font-family: var(--alexi-font-display);
-        font-size: var(--alexi-text-5xl);
-        font-weight: var(--alexi-font-extrabold);
-        margin-bottom: var(--alexi-space-2);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: var(--alexi-space-3);
-      }
+    .demo-hero h1 {
+      color: inherit;
+      margin-bottom: var(--alexi-space-3);
+    }
 
-      .demo-hero-logo svg {
-        width: 64px;
-        height: 64px;
-      }
+    .demo-hero p {
+      color: var(--alexi-primary-100);
+      font-size: var(--alexi-text-lg);
+      margin: 0;
+    }
 
-      .demo-hero h1 {
-        color: inherit;
-        margin-bottom: var(--alexi-space-3);
-      }
-
-      .demo-hero p {
-        color: var(--alexi-primary-100);
-        font-size: var(--alexi-text-lg);
-        margin: 0;
-      }
-
-      .demo-hero-badge {
-        display: inline-flex;
-        align-items: center;
-        gap: var(--alexi-space-2);
-        background: rgba(255, 255, 255, 0.2);
-        padding: var(--alexi-space-2) var(--alexi-space-4);
-        border-radius: var(--alexi-radius-full);
-        font-size: var(--alexi-text-sm);
-        font-weight: var(--alexi-font-semibold);
-        margin-top: var(--alexi-space-4);
-      }
+    .demo-hero-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--alexi-space-2);
+      background: rgba(255, 255, 255, 0.2);
+      padding: var(--alexi-space-2) var(--alexi-space-4);
+      border-radius: var(--alexi-radius-full);
+      font-size: var(--alexi-text-sm);
+      font-weight: var(--alexi-font-semibold);
+      margin-top: var(--alexi-space-4);
+    }
     </style>
   </head>
   <body>
@@ -2062,80 +2062,70 @@
             <div
               class="color-chip-preview"
               style="background: var(--alexi-primary-50)"
-            >
-            </div>
+            ></div>
             <div class="color-chip-label">50</div>
           </div>
           <div class="color-chip">
             <div
               class="color-chip-preview"
               style="background: var(--alexi-primary-100)"
-            >
-            </div>
+            ></div>
             <div class="color-chip-label">100</div>
           </div>
           <div class="color-chip">
             <div
               class="color-chip-preview"
               style="background: var(--alexi-primary-200)"
-            >
-            </div>
+            ></div>
             <div class="color-chip-label">200</div>
           </div>
           <div class="color-chip">
             <div
               class="color-chip-preview"
               style="background: var(--alexi-primary-300)"
-            >
-            </div>
+            ></div>
             <div class="color-chip-label">300</div>
           </div>
           <div class="color-chip">
             <div
               class="color-chip-preview"
               style="background: var(--alexi-primary-400)"
-            >
-            </div>
+            ></div>
             <div class="color-chip-label">400</div>
           </div>
           <div class="color-chip">
             <div
               class="color-chip-preview"
               style="background: var(--alexi-primary-500)"
-            >
-            </div>
+            ></div>
             <div class="color-chip-label">500</div>
           </div>
           <div class="color-chip">
             <div
               class="color-chip-preview"
               style="background: var(--alexi-primary-600)"
-            >
-            </div>
+            ></div>
             <div class="color-chip-label">600</div>
           </div>
           <div class="color-chip">
             <div
               class="color-chip-preview"
               style="background: var(--alexi-primary-700)"
-            >
-            </div>
+            ></div>
             <div class="color-chip-label">700</div>
           </div>
           <div class="color-chip">
             <div
               class="color-chip-preview"
               style="background: var(--alexi-primary-800)"
-            >
-            </div>
+            ></div>
             <div class="color-chip-label">800</div>
           </div>
           <div class="color-chip">
             <div
               class="color-chip-preview"
               style="background: var(--alexi-primary-900)"
-            >
-            </div>
+            ></div>
             <div class="color-chip-label">900</div>
           </div>
         </div>
@@ -2146,32 +2136,28 @@
             <div
               class="color-chip-preview"
               style="background: var(--alexi-accent-100)"
-            >
-            </div>
+            ></div>
             <div class="color-chip-label">100</div>
           </div>
           <div class="color-chip">
             <div
               class="color-chip-preview"
               style="background: var(--alexi-accent-300)"
-            >
-            </div>
+            ></div>
             <div class="color-chip-label">300</div>
           </div>
           <div class="color-chip">
             <div
               class="color-chip-preview"
               style="background: var(--alexi-accent-500)"
-            >
-            </div>
+            ></div>
             <div class="color-chip-label">500</div>
           </div>
           <div class="color-chip">
             <div
               class="color-chip-preview"
               style="background: var(--alexi-accent-700)"
-            >
-            </div>
+            ></div>
             <div class="color-chip-label">700</div>
           </div>
         </div>
@@ -2182,32 +2168,28 @@
             <div
               class="color-chip-preview"
               style="background: var(--alexi-success-500)"
-            >
-            </div>
+            ></div>
             <div class="color-chip-label">✓ Success</div>
           </div>
           <div class="color-chip">
             <div
               class="color-chip-preview"
               style="background: var(--alexi-warning-500)"
-            >
-            </div>
+            ></div>
             <div class="color-chip-label">⚠ Warning</div>
           </div>
           <div class="color-chip">
             <div
               class="color-chip-preview"
               style="background: var(--alexi-error-500)"
-            >
-            </div>
+            ></div>
             <div class="color-chip-label">✕ Error</div>
           </div>
           <div class="color-chip">
             <div
               class="color-chip-preview"
               style="background: var(--alexi-info-500)"
-            >
-            </div>
+            ></div>
             <div class="color-chip-label">ℹ Info</div>
           </div>
         </div>
@@ -2218,48 +2200,42 @@
             <div
               class="color-chip-preview"
               style="background: var(--alexi-neutral-0); border: 1px solid var(--alexi-border)"
-            >
-            </div>
+            ></div>
             <div class="color-chip-label">0</div>
           </div>
           <div class="color-chip">
             <div
               class="color-chip-preview"
               style="background: var(--alexi-neutral-100)"
-            >
-            </div>
+            ></div>
             <div class="color-chip-label">100</div>
           </div>
           <div class="color-chip">
             <div
               class="color-chip-preview"
               style="background: var(--alexi-neutral-300)"
-            >
-            </div>
+            ></div>
             <div class="color-chip-label">300</div>
           </div>
           <div class="color-chip">
             <div
               class="color-chip-preview"
               style="background: var(--alexi-neutral-500)"
-            >
-            </div>
+            ></div>
             <div class="color-chip-label">500</div>
           </div>
           <div class="color-chip">
             <div
               class="color-chip-preview"
               style="background: var(--alexi-neutral-700)"
-            >
-            </div>
+            ></div>
             <div class="color-chip-label">700</div>
           </div>
           <div class="color-chip">
             <div
               class="color-chip-preview"
               style="background: var(--alexi-neutral-900)"
-            >
-            </div>
+            ></div>
             <div class="color-chip-label">900</div>
           </div>
         </div>
@@ -2391,7 +2367,9 @@ console.log("🚀 Server running!");</pre>
           <button
             class="alexi-btn alexi-btn-primary alexi-btn-icon alexi-btn-sm"
           >
-            <svg class="alexi-icon"><use href="#icon-plus" /></svg>
+            <svg class="alexi-icon">
+              <use href="#icon-plus" />
+            </svg>
           </button>
           <button
             class="alexi-btn alexi-btn-secondary alexi-btn-icon"
@@ -2401,10 +2379,14 @@ console.log("🚀 Server running!");</pre>
             </svg>
           </button>
           <button class="alexi-btn alexi-btn-ghost alexi-btn-icon">
-            <svg class="alexi-icon"><use href="#icon-heart" /></svg>
+            <svg class="alexi-icon">
+              <use href="#icon-heart" />
+            </svg>
           </button>
           <button class="alexi-btn alexi-btn-accent alexi-btn-icon">
-            <svg class="alexi-icon"><use href="#icon-zap" /></svg>
+            <svg class="alexi-icon">
+              <use href="#icon-zap" />
+            </svg>
           </button>
         </div>
 
@@ -3411,7 +3393,9 @@ console.log("🚀 Server running!");</pre>
             <span class="alexi-caption">sm</span>
           </div>
           <div class="alexi-flex alexi-items-center alexi-gap-2">
-            <svg class="alexi-icon"><use href="#icon-heart" /></svg>
+            <svg class="alexi-icon">
+              <use href="#icon-heart" />
+            </svg>
             <span class="alexi-caption">default</span>
           </div>
           <div class="alexi-flex alexi-items-center alexi-gap-2">
@@ -3502,59 +3486,59 @@ console.log("🚀 Server running!");</pre>
     </div>
 
     <script>
-      const THEME_STORAGE_KEY = "alexi-design-system-theme";
+    const THEME_STORAGE_KEY = "alexi-design-system-theme";
 
-      // Check if currently in dark mode (saved preference > system preference)
-      function isDarkMode() {
-        const html = document.documentElement;
-        const dataTheme = html.getAttribute("data-theme");
-        if (dataTheme === "dark") return true;
-        if (dataTheme === "light") return false;
-        // No explicit theme set, check system preference
-        return (
-          window.matchMedia &&
-          window.matchMedia("(prefers-color-scheme: dark)").matches
-        );
+    // Check if currently in dark mode (saved preference > system preference)
+    function isDarkMode() {
+      const html = document.documentElement;
+      const dataTheme = html.getAttribute("data-theme");
+      if (dataTheme === "dark") return true;
+      if (dataTheme === "light") return false;
+      // No explicit theme set, check system preference
+      return (
+        window.matchMedia &&
+        window.matchMedia("(prefers-color-scheme: dark)").matches
+      );
+    }
+
+    function updateThemeUI(dark) {
+      const iconUse = document.querySelector("#theme-icon use");
+      const label = document.getElementById("theme-label");
+      if (dark) {
+        iconUse.setAttribute("href", "#icon-sun");
+        iconUse.setAttribute("xlink:href", "#icon-sun");
+        label.textContent = "Light";
+      } else {
+        iconUse.setAttribute("href", "#icon-moon");
+        iconUse.setAttribute("xlink:href", "#icon-moon");
+        label.textContent = "Dark";
       }
+    }
 
-      function updateThemeUI(dark) {
-        const iconUse = document.querySelector("#theme-icon use");
-        const label = document.getElementById("theme-label");
-        if (dark) {
-          iconUse.setAttribute("href", "#icon-sun");
-          iconUse.setAttribute("xlink:href", "#icon-sun");
-          label.textContent = "Light";
-        } else {
-          iconUse.setAttribute("href", "#icon-moon");
-          iconUse.setAttribute("xlink:href", "#icon-moon");
-          label.textContent = "Dark";
-        }
+    function setTheme(theme) {
+      const html = document.documentElement;
+      html.setAttribute("data-theme", theme);
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+      updateThemeUI(theme === "dark");
+    }
+
+    function toggleTheme() {
+      const currentlyDark = isDarkMode();
+      setTheme(currentlyDark ? "light" : "dark");
+    }
+
+    // Initialize theme on page load
+    (function initTheme() {
+      const saved = localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved) {
+        document.documentElement.setAttribute("data-theme", saved);
       }
+    })();
 
-      function setTheme(theme) {
-        const html = document.documentElement;
-        html.setAttribute("data-theme", theme);
-        localStorage.setItem(THEME_STORAGE_KEY, theme);
-        updateThemeUI(theme === "dark");
-      }
-
-      function toggleTheme() {
-        const currentlyDark = isDarkMode();
-        setTheme(currentlyDark ? "light" : "dark");
-      }
-
-      // Initialize theme on page load
-      (function initTheme() {
-        const saved = localStorage.getItem(THEME_STORAGE_KEY);
-        if (saved) {
-          document.documentElement.setAttribute("data-theme", saved);
-        }
-      })();
-
-      // Initialize UI on page load
-      document.addEventListener("DOMContentLoaded", function () {
-        updateThemeUI(isDarkMode());
-      });
+    // Initialize UI on page load
+    document.addEventListener("DOMContentLoaded", function () {
+      updateThemeUI(isDarkMode());
+    });
     </script>
   </body>
 </html>

@@ -12,7 +12,7 @@
  * export const EMAIL_BACKEND = "dummy";
  * ```
  *
- * @module alexi_mail/backends/dummy
+ * @module @alexi/core/mail/backends/dummy
  */
 
 import { BaseEmailBackend } from "./base.ts";

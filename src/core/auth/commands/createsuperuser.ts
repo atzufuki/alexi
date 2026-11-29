@@ -7,7 +7,7 @@
  * Requires AUTH_USER_MODEL setting in project settings that points to
  * a module exporting UserModel and hashPassword.
  *
- * @module @alexi/auth/commands/createsuperuser
+ * @module @alexi/core/auth/commands/createsuperuser
  */
 
 import { setup } from "../../setup.ts";

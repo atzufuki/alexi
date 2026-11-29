@@ -142,7 +142,7 @@ Deno.test({
 
     class PublicItemViewSet extends ReadOnlyModelViewSet {
       override model = {} as never;
-      override serializer_class: SerializerClass = StubSerializer;
+      override serializerClass: SerializerClass = StubSerializer;
 
       override async list(_context: ViewSetContext): Promise<Response> {
         return Response.json([{ id: 1 }]);
@@ -307,7 +307,7 @@ Deno.test({
   fn() {
     class SlugArticleViewSet extends ReadOnlyModelViewSet {
       override model = {} as never;
-      override serializer_class: SerializerClass = Serializer;
+      override serializerClass: SerializerClass = Serializer;
       override lookupField = "slug";
 
       @action({ detail: true, methods: ["POST"] })
@@ -318,7 +318,7 @@ Deno.test({
 
     class CustomKwargViewSet extends ReadOnlyModelViewSet {
       override model = {} as never;
-      override serializer_class: SerializerClass = Serializer;
+      override serializerClass: SerializerClass = Serializer;
       override lookupField = "id";
       override lookupUrlKwarg = "user_id";
     }

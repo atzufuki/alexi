@@ -187,7 +187,7 @@ export interface AuthenticationMiddlewareOptions {
  * Anonymous requests (missing or invalid token) pass through unchanged with no
  * user attached.  The middleware never rejects a request on its own; use
  * {@link loginRequired}, {@link permissionRequired}, or ViewSet
- * `permission_classes` to enforce access control.
+ * `permissionClasses` to enforce access control.
  *
  * Place this middleware **after** logging/CORS middleware and **before** any
  * middleware or view that needs to know who the user is.

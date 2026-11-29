@@ -3,7 +3,7 @@
  *
  * Provides type definitions for the management command system.
  *
- * @module @alexi/management/types
+ * @module @alexi/core/management/types
  */
 
 // =============================================================================

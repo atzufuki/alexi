@@ -5,7 +5,7 @@
  * {@link mailAdmins}, {@link mailManagers}) and the low-level
  * {@link getConnection} factory — mirroring `django.core.mail`.
  *
- * @module alexi_mail/mail
+ * @module @alexi/core/mail
  */
 
 import { BaseEmailBackend } from "./backends/base.ts";

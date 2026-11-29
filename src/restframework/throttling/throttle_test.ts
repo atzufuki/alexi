@@ -384,7 +384,7 @@ Deno.test({
 // ============================================================================
 
 Deno.test({
-  name: "ViewSet.checkThrottles: returns null when no throttle_classes",
+  name: "ViewSet.checkThrottles: returns null when no throttleClasses",
   fn() {
     clearThrottleCache();
     const vs = new ViewSet();
@@ -398,8 +398,8 @@ Deno.test({
   fn() {
     clearThrottleCache();
     const vs = new ViewSet();
-    vs.throttle_classes = [AnonRateThrottle];
-    vs.throttle_rates = { anon: "10/minute" };
+    vs.throttleClasses = [AnonRateThrottle];
+    vs.throttleRates = { anon: "10/minute" };
     const ctx = makeAnonContext("2.2.2.2");
     assertEquals(vs.checkThrottles(ctx), null);
   },
@@ -410,8 +410,8 @@ Deno.test({
   fn() {
     clearThrottleCache();
     const vs = new ViewSet();
-    vs.throttle_classes = [AnonRateThrottle];
-    vs.throttle_rates = { anon: "2/minute" };
+    vs.throttleClasses = [AnonRateThrottle];
+    vs.throttleRates = { anon: "2/minute" };
     const ctx = makeAnonContext("3.3.3.3");
 
     vs.checkThrottles(ctx); // 1
@@ -419,8 +419,8 @@ Deno.test({
 
     // Re-create viewset to reset throttle instance (but cache persists)
     const vs2 = new ViewSet();
-    vs2.throttle_classes = [AnonRateThrottle];
-    vs2.throttle_rates = { anon: "2/minute" };
+    vs2.throttleClasses = [AnonRateThrottle];
+    vs2.throttleRates = { anon: "2/minute" };
 
     const response = vs2.checkThrottles(ctx); // 3 - should be throttled
     assertExists(response);
@@ -430,12 +430,12 @@ Deno.test({
 });
 
 Deno.test({
-  name: "ViewSet.getThrottles: applies throttle_rates to scoped throttles",
+  name: "ViewSet.getThrottles: applies throttleRates to scoped throttles",
   fn() {
     clearThrottleCache();
     const vs = new ViewSet();
-    vs.throttle_classes = [AnonRateThrottle, UserRateThrottle];
-    vs.throttle_rates = { anon: "50/hour", user: "500/hour" };
+    vs.throttleClasses = [AnonRateThrottle, UserRateThrottle];
+    vs.throttleRates = { anon: "50/hour", user: "500/hour" };
 
     const throttles = vs.getThrottles();
     assertEquals(throttles.length, 2);
@@ -465,10 +465,10 @@ Deno.test({
     clearThrottleCache();
 
     class ThrottledUserViewSet extends ViewSet {
-      override authentication_classes = [HeaderUserAuth];
-      override permission_classes = [IsAuthenticated];
-      override throttle_classes = [UserRateThrottle];
-      override throttle_rates = { user: "2/minute" };
+      override authenticationClasses = [HeaderUserAuth];
+      override permissionClasses = [IsAuthenticated];
+      override throttleClasses = [UserRateThrottle];
+      override throttleRates = { user: "2/minute" };
 
       override async list(context: ViewSetContext): Promise<Response> {
         return Response.json({ userId: context.user?.id });
@@ -506,9 +506,9 @@ Deno.test({
     clearThrottleCache();
 
     class AnonThrottledViewSet extends ViewSet {
-      override authentication_classes = [HeaderUserAuth];
-      override throttle_classes = [AnonRateThrottle];
-      override throttle_rates = { anon: "1/minute" };
+      override authenticationClasses = [HeaderUserAuth];
+      override throttleClasses = [AnonRateThrottle];
+      override throttleRates = { anon: "1/minute" };
 
       override async list(context: ViewSetContext): Promise<Response> {
         return Response.json({ user: context.user?.id ?? "anon" });
@@ -585,9 +585,9 @@ Deno.test({
     }
 
     class OrderedViewSet extends ViewSet {
-      override authentication_classes = [OrderAuth];
-      override permission_classes = [OrderPermission];
-      override throttle_classes = [OrderThrottle];
+      override authenticationClasses = [OrderAuth];
+      override permissionClasses = [OrderPermission];
+      override throttleClasses = [OrderThrottle];
 
       override async list(_context: ViewSetContext): Promise<Response> {
         order.push("action");
@@ -629,9 +629,9 @@ Deno.test({
     }
 
     class ProtectedViewSet extends ViewSet {
-      override authentication_classes = [HeaderUserAuth];
-      override permission_classes = [IsAuthenticated];
-      override throttle_classes = [SpyThrottle];
+      override authenticationClasses = [HeaderUserAuth];
+      override permissionClasses = [IsAuthenticated];
+      override throttleClasses = [SpyThrottle];
 
       override async list(_context: ViewSetContext): Promise<Response> {
         return Response.json({ ok: true });

@@ -1,219 +1,169 @@
-# Alexi Release Process
+# Alexi Release Process (v2)
 
-This document describes how to release new versions of Alexi packages.
+This document describes the package layout, versioning policy, and release
+workflow for Alexi v2.
 
 ## Package Structure
 
-Alexi is a monorepo that publishes multiple packages to JSR under the `@alexi`
-scope:
+Alexi v2 is a Deno workspace monorepo that publishes **8 focused packages** to
+JSR under the `@alexi` scope:
 
-- `@alexi/core` - Universal setup (`setup`, `DatabasesConfig`)
-- `@alexi/core` (management) - Management commands and CLI framework
-  (`@alexi/core/management`)
-- `@alexi/db` - ORM with DenoKV and IndexedDB backends
-- `@alexi/urls` - URL routing
-- `@alexi/middleware` - Middleware system
-- `@alexi/restframework` - REST API framework
-- `@alexi/auth` - Authentication (JWT)
-- `@alexi/admin` - Admin panel
-- `@alexi/staticfiles` - Static file handling
-- `@alexi/views` - Template views
-- `@alexi/web` - Web server
-- `@alexi/webui` - Desktop app support (WebUI)
-- `@alexi/http` - HTTP utilities
-- `@alexi/capacitor` - Mobile app support
-- `@alexi/types` - Shared TypeScript types
-- `@alexi/create` - Project scaffolding
+| Package                | Directory           | Description                                                                                                                                                                                                                                            |
+| ---------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `@alexi/core`          | `src/core`          | Pure-TypeScript Django-aligned core (`conf`, `apps`, `exceptions`, `signals`, `http`, `urls`, `middleware`, `management`, `db`, `views`, `forms`, `mail`, `storage`, `auth`, `admin`, `staticfiles`)                                                   |
+| `@alexi/restframework` | `src/restframework` | Django REST Framework-aligned API layer (`APIView`, `GenericAPIView`, `ViewSet`, `ModelViewSet`, `ReadOnlyModelViewSet`, `Serializer`, `ModelSerializer`, routers, auth, permissions, throttling, pagination, filters, versioning, parsers, renderers) |
+| `@alexi/db-postgres`   | `src/db-postgres`   | PostgreSQL ORM backend and migration schema editor (`npm:pg`)                                                                                                                                                                                          |
+| `@alexi/db-sqlite`     | `src/db-sqlite`     | SQLite native ORM backend and migration schema editor (`@db/sqlite`)                                                                                                                                                                                   |
+| `@alexi/bundler`       | `src/bundler`       | `esbuild` + `esbuild-deno-loader` client and Service Worker asset bundler                                                                                                                                                                              |
+| `@alexi/webui`         | `src/webui`         | Native desktop host via `@webui/deno-webui`                                                                                                                                                                                                            |
+| `@alexi/capacitor`     | `src/capacitor`     | Mobile packaging helper for Capacitor (iOS / Android)                                                                                                                                                                                                  |
+| `@alexi/create`        | `src/create`        | Project scaffolding CLI (`deno run -A jsr:@alexi/create <name>`)                                                                                                                                                                                       |
+
+> **Dependency invariant:** `@alexi/core` has zero native/FFI/npm dependencies
+> (`@std/path` only). All other packages depend strictly downward on
+> `@alexi/core` (and `@alexi/restframework` depends only on `@alexi/core`).
 
 ## Versioning Strategy
 
-All packages share the **same version number** (synchronized versioning). This
-simplifies dependency management and ensures compatibility across the framework.
+All workspace packages share a **synchronized version number** using Semantic
+Versioning (`MAJOR.MINOR.PATCH`):
 
-**Version format:** Semantic Versioning (`MAJOR.MINOR.PATCH`)
+- `MAJOR` — Breaking architectural or API changes (e.g. `2.0.0`)
+- `MINOR` — Backward-compatible new features
+- `PATCH` — Backward-compatible bug fixes
 
-- `MAJOR` - Breaking changes
-- `MINOR` - New features (backward compatible)
-- `PATCH` - Bug fixes
+## Pre-Release Verification Checklist
+
+Before bumping a version or creating a release tag, confirm all checks pass from
+the repository root:
+
+- [ ] `deno fmt --check`
+- [ ] `deno lint`
+- [ ] `deno task check`
+- [ ] `deno task test:unit`
+- [ ] `deno task test:scaffold`
+- [ ] `deno task test:e2e`
+- [ ] `deno task test:admin:e2e`
+- [ ] Verify `src/core/deno.jsonc` imports contain only `@std/path` (zero
+      FFI/npm deps)
+- [ ] Update `CHANGELOG.md` and document breaking changes for major releases
 
 ## Release Steps
 
-### 1. Make Your Changes
+> **Important:** Releases are cut from the designated release branch only after
+> explicit maintainer approval. Never push `v*` tags while work is still in
+> progress — `.github/workflows/publish.yml` automatically publishes on `v*`
+> tags.
 
-Create a feature branch and make your changes:
+### 1. Update Root Version
 
-```bash
-git checkout -b feature/my-feature
-# Make changes...
-git commit -m "feat: add new feature"
-```
-
-### 2. Update Version
-
-Edit the root `deno.json` file and bump the version:
+Edit `version` in the root `deno.json`:
 
 ```json
 {
   "name": "@atzufuki/alexi",
-  "version": "0.7.0",  // ← Update this
-  ...
+  "version": "2.0.0"
 }
 ```
 
-### 3. Sync Versions Across Packages
+### 2. Synchronize Workspace Versions
 
-Run the version sync script to update all subpackage versions and their
-`@alexi/*` import dependencies:
+Run the version sync script to update all 8 `src/*/deno.jsonc` manifests,
+internal `@alexi/*` version ranges, and `src/create/version.ts`:
 
 ```bash
 deno task version:sync
 ```
 
-This will update:
+Verify the diff before committing:
 
-- All `src/*/deno.jsonc` version fields
-- All `@alexi/*` imports in each package's `imports` field
+```bash
+git diff
+```
 
-### 4. Commit Version Changes
+### 3. Verify Publish Dry-Run
+
+Run a local dry-run publish across the workspace to verify JSR exports, module
+doc headers, and zero slow-type errors:
+
+```bash
+deno publish --dry-run --allow-dirty
+```
+
+### 4. Commit, Tag, and Push
 
 ```bash
 git add -A
-git commit -m "chore: bump version to 0.7.0"
-```
-
-### 5. Create and Push Tag
-
-Create a version tag and push it to trigger the release:
-
-```bash
-git tag v0.7.0
+git commit -m "chore: release v2.0.0"
+git tag v2.0.0
 git push origin main
-git push origin v0.7.0
+git push origin v2.0.0
 ```
 
-### 6. Automatic Publishing
+### 5. Automated Publishing (CI)
 
-Once the tag is pushed, the GitHub Actions workflow will automatically:
+When a `v*` tag is pushed, `.github/workflows/publish.yml`:
 
-1. Checkout the tagged commit
-2. Run formatting check (`deno fmt --check`)
-3. Run linter (`deno lint`)
-4. Run tests (`deno task test`)
-5. Publish all workspace packages to JSR under `@alexi/*` scope
-6. Create a summary in the GitHub Actions run
+1. Checks out the tagged commit
+2. Runs formatting (`deno fmt --check`), lint (`deno lint`), type-check
+   (`deno task check`), and tests
+3. Publishes all 8 workspace packages to JSR under `@alexi/*` in dependency
+   order (`@alexi/core` first, followed by downstream packages)
 
-## Quick Release (TL;DR)
+## Manual Publishing (Fallback)
 
-```bash
-# 1. Update version in deno.json
-# 2. Sync all packages
-deno task version:sync
-
-# 3. Commit, tag, and push
-git add -A
-git commit -m "chore: bump version to 0.7.0"
-git tag v0.7.0
-git push origin main
-git push origin v0.7.0
-```
-
-## Manual Publishing (if needed)
-
-If you need to publish manually:
+If manual publishing is ever needed, publish `@alexi/core` first so downstream
+packages resolve the new version:
 
 ```bash
-# Publish a specific package
-cd src/db
-deno publish
+(cd src/core && deno publish)
 
-# Or publish all workspace packages
-for dir in $(jq -r '.workspace[]' deno.json); do
+for dir in src/db-postgres src/db-sqlite src/bundler src/restframework src/webui src/capacitor src/create; do
   echo "Publishing $dir..."
   (cd "$dir" && deno publish)
 done
 ```
 
-## Checking Published Versions
-
-Visit JSR to see published packages:
-
-- https://jsr.io/@alexi
-- https://jsr.io/@alexi/db
-- https://jsr.io/@alexi/core
-- etc.
-
-## Pre-release Checklist
-
-Before creating a release tag:
-
-- [ ] All tests pass (`deno task test`)
-- [ ] Code is formatted (`deno task fmt`)
-- [ ] Code is linted (`deno task lint`)
-- [ ] Type checking passes (`deno task check`)
-- [ ] Version synced (`deno task version:sync`)
-- [ ] CHANGELOG updated (if you maintain one)
-- [ ] Breaking changes documented (if `MAJOR` bump)
-
-## Troubleshooting
-
-### "Package already published"
-
-JSR doesn't allow republishing the same version. If you need to fix something:
-
-1. Increment the patch version (e.g., `0.7.0` → `0.7.1`)
-2. Run `deno task version:sync`
-3. Commit, tag with new version, and push
-
-### "Permission denied" during publish
-
-Make sure:
-
-1. You have write access to the `@alexi` scope on JSR
-2. The GitHub Actions workflow has `id-token: write` permission (it does)
-3. OIDC is configured for the repository
-
-### Version mismatch between packages
-
-Run `deno task version:sync` to synchronize all package versions and imports.
-
-### Tag already exists
-
-If you need to re-tag (e.g., after fixing something):
-
-```bash
-# Delete local and remote tag
-git tag -d v0.7.0
-git push origin :refs/tags/v0.7.0
-
-# Create new tag and push
-git tag v0.7.0
-git push origin v0.7.0
-```
-
 ## Workspace Configuration
 
-The monorepo uses Deno's workspace feature. The root `deno.json` defines:
+The root `deno.json` defines the 8-member Deno workspace:
 
 ```json
 {
   "workspace": [
-    "./src/types",
-    "./src/urls",
-    "./src/middleware",
-    ...
+    "./src/core",
+    "./src/db-postgres",
+    "./src/db-sqlite",
+    "./src/bundler",
+    "./src/restframework",
+    "./src/webui",
+    "./src/capacitor",
+    "./src/create"
   ]
 }
 ```
 
-This allows packages to reference each other using JSR specifiers
-(`jsr:@alexi/db@0.7.0`) while Deno resolves them locally during development.
+Deno resolves inter-package imports locally inside the workspace during
+development while JSR resolves published version specifiers for external users.
+
+## Troubleshooting
+
+### Package version already published
+
+JSR versions are immutable. Increment the patch version (e.g. `2.0.0` →
+`2.0.1`), run `deno task version:sync`, commit, and push a new tag.
+
+### Permission denied during CI publish
+
+Verify:
+
+1. The GitHub repository is linked to each `@alexi/*` package on JSR
+2. The publish workflow has `id-token: write` permission for OIDC
+3. No unexported subpath or slow-type error blocks `deno publish`
 
 ## Notes
 
-- The root package `@atzufuki/alexi` is NOT published - only subpackages under
-  `@alexi/*`
-- All packages must be published from their respective directories (`src/*/`)
-- The workflow uses `--allow-dirty` flag to publish from CI
-- Only tags matching `v*` pattern trigger the publish workflow
-- The `@alexi/admin` package is currently excluded from workspace due to
-  html-props compatibility issues
+- The root `@atzufuki/alexi` package is a workspace container and is NOT
+  published to JSR — only the 8 packages under `src/*/` are published.
+- `@alexi/admin` is now integrated as `@alexi/core/admin` and is published as
+  part of `@alexi/core`.

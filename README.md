@@ -1,10 +1,13 @@
 # Alexi
 
-A Django-inspired full-stack framework for Deno, written in TypeScript.
+A **Django-aligned full-stack framework for Deno**, written in TypeScript.
 
-Alexi brings Django's developer-friendly patterns to the Deno ecosystem: ORM
-with multiple backends, REST framework, admin panel, and project scaffolding—all
-with first-class TypeScript support.
+Alexi brings Django's batteries-included architecture to the Deno ecosystem: one
+pure-TypeScript core package (`@alexi/core`) covering ORM, migrations,
+class-based views, Django Template Language (DTL), forms, auth, admin, mail,
+storage, staticfiles, URLs, middleware, and management commands — plus opt-in
+packages for REST APIs, PostgreSQL/SQLite drivers, bundling, desktop (WebUI),
+and mobile (Capacitor).
 
 ## Quick Start
 
@@ -16,29 +19,33 @@ cd my-project
 deno task dev
 ```
 
-This scaffolds a full-stack blog application (inspired by the Django tutorial)
-with:
+This scaffolds a full-stack Posts application with:
 
 - **Server** — SSR + REST API on `http://localhost:8000`
-- **Service Worker** — same templates rendered in the browser via
+- **Service Worker** — shared DTL templates rendered in the browser via
   offline-capable SW
-- **Admin panel** — auto-generated at `/admin/`
+- **Admin panel** — auto-generated Django-style admin at `/admin/`
 - **Desktop** — native window via `deno task webui`
 - **Mobile** — iOS/Android via `deno task mobile:ios` /
   `deno task mobile:android`
 
-## Features
+## Package Architecture (v2)
 
-| Feature                 | Description                                                                            |
-| ----------------------- | -------------------------------------------------------------------------------------- |
-| **ORM**                 | Django-style models, QuerySets, and Managers with SQLite, IndexedDB, and REST backends |
-| **REST Framework**      | Serializers, ViewSets, Routers, and filter backends                                    |
-| **Admin Panel**         | Auto-generated admin interface for your models                                         |
-| **Project Scaffolding** | `@alexi/create` generates full-stack projects instantly                                |
-| **URL Routing**         | Django-style `path()`, `include()`, and URL patterns                                   |
-| **Authentication**      | JWT-based auth with decorators                                                         |
-| **Desktop Apps**        | WebUI integration for native-like desktop applications                                 |
-| **Mobile Apps**         | Capacitor integration for iOS/Android                                                  |
+Like Django's own ecosystem, Alexi ships **one zero-FFI, pure-TypeScript core
+package (`@alexi/core`)** that runs cleanly on Deno, Deno Deploy, and Browser
+Service Workers, alongside focused addon packages for DRF, native database
+drivers, asset bundling, and runtime hosts:
+
+| Package                    | Django Equivalent             | Role                                                                                                                                                                                                                                                                       |
+| -------------------------- | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`@alexi/core`**          | `django` (core + `contrib.*`) | Pure TS (`@std/path` only). Subpaths: `/conf`, `/apps`, `/exceptions`, `/signals`, `/http`, `/urls`, `/middleware`, `/management`, `/db` (ORM, migrations, DenoKV/IndexedDB/REST), `/views` (CBVs + DTL), `/forms`, `/mail`, `/storage`, `/auth`, `/admin`, `/staticfiles` |
+| **`@alexi/restframework`** | `djangorestframework`         | `APIView`, `GenericAPIView`, `GenericViewSet`, `ModelViewSet`, `ReadOnlyModelViewSet`, `Serializer`, `ModelSerializer`, `SimpleRouter`/`DefaultRouter`, auth, permissions, throttling, pagination, filters, versioning, parsers, renderers                                 |
+| **`@alexi/db-postgres`**   | `psycopg`                     | PostgreSQL ORM backend & migration schema editor (`npm:pg`)                                                                                                                                                                                                                |
+| **`@alexi/db-sqlite`**     | SQLite driver                 | SQLite ORM backend & migration schema editor (`@db/sqlite`)                                                                                                                                                                                                                |
+| **`@alexi/bundler`**       | `django-vite` / bundler       | `esbuild` client & Service Worker bundling (`ASSETFILES_DIRS`, `bundle` command)                                                                                                                                                                                           |
+| **`@alexi/webui`**         | —                             | Native desktop host via `@webui/deno-webui`                                                                                                                                                                                                                                |
+| **`@alexi/capacitor`**     | —                             | Mobile packaging for iOS and Android                                                                                                                                                                                                                                       |
+| **`@alexi/create`**        | `django-admin startproject`   | Full-stack project scaffolding CLI                                                                                                                                                                                                                                         |
 
 ## Installation
 
@@ -48,26 +55,33 @@ with:
 deno run -A jsr:@alexi/create my-project
 ```
 
-### Add to Existing Project
+### Add to an Existing Project
 
 ```bash
-deno add jsr:@alexi/db jsr:@alexi/restframework jsr:@alexi/core
+deno add jsr:@alexi/core jsr:@alexi/restframework
 ```
 
-Or import directly:
+Optional native database drivers and bundler:
 
-```typescript
-import { CharField, Manager, Model } from "jsr:@alexi/db";
-import { ModelSerializer, ModelViewSet } from "jsr:@alexi/restframework";
+```bash
+deno add jsr:@alexi/db-postgres   # PostgreSQL
+deno add jsr:@alexi/db-sqlite     # SQLite
+deno add jsr:@alexi/bundler       # Client / Service Worker esbuild bundling
 ```
 
 ## Example
 
 ### Define a Model
 
-```typescript
-// models.ts
-import { AutoField, BooleanField, CharField, Manager, Model } from "@alexi/db";
+```ts
+// src/todos/models.ts
+import {
+  AutoField,
+  BooleanField,
+  CharField,
+  Manager,
+  Model,
+} from "@alexi/core/db";
 
 export class TodoModel extends Model {
   id = new AutoField({ primaryKey: true });
@@ -76,21 +90,22 @@ export class TodoModel extends Model {
 
   static objects = new Manager(TodoModel);
 
-  static meta = {
+  static override meta = {
     dbTable: "todos",
+    ordering: ["-id"],
   };
 }
 ```
 
 ### Create a Serializer
 
-```typescript
-// serializers.ts
+```ts
+// src/todos/serializers.ts
 import { ModelSerializer } from "@alexi/restframework";
 import { TodoModel } from "./models.ts";
 
 export class TodoSerializer extends ModelSerializer {
-  static override Meta = {
+  static override meta = {
     model: TodoModel,
     fields: ["id", "title", "completed"],
     readOnlyFields: ["id"],
@@ -100,247 +115,246 @@ export class TodoSerializer extends ModelSerializer {
 
 ### Create a ViewSet
 
-```typescript
-// viewsets.ts
+```ts
+// src/todos/viewsets.ts
 import { ModelViewSet, QueryParamFilterBackend } from "@alexi/restframework";
 import { TodoModel } from "./models.ts";
 import { TodoSerializer } from "./serializers.ts";
 
 export class TodoViewSet extends ModelViewSet {
-  model = TodoModel;
-  serializer_class = TodoSerializer;
+  override model = TodoModel;
+  override serializerClass = TodoSerializer;
 
-  // Enable query parameter filtering
-  filterBackends = [new QueryParamFilterBackend()];
-  filtersetFields = ["id", "completed"];
+  override filterBackends = [new QueryParamFilterBackend()];
+  override filtersetFields = ["id", "completed"];
 }
 ```
 
 ### Register Routes
 
-```typescript
-// urls.ts
+```ts
+// src/todos/urls.ts
+import { include, path } from "@alexi/core/urls";
 import { DefaultRouter } from "@alexi/restframework";
 import { TodoViewSet } from "./viewsets.ts";
+import { HomeView } from "./views.ts";
 
 const router = new DefaultRouter();
 router.register("todos", TodoViewSet);
 
-export const urlpatterns = router.urls;
+export const urlpatterns = [
+  path("", HomeView.asView(), { name: "home" }),
+  path("api/", include(router.urls)),
+];
 ```
 
-### Configure Settings
+### Root URLs & Settings
 
-```typescript
-// settings.ts
-import { DenoKVBackend } from "@alexi/db/backends/denokv";
-import { DbConfig } from "@alexi/db";
-import { TodoAppConfig } from "./web.ts";
+```ts
+// project/urls.ts
+import { include, path } from "@alexi/core/urls";
+import { admin } from "@alexi/core/admin";
+import { urlpatterns as todoPatterns } from "@todos/urls.ts";
 
-export const INSTALLED_APPS = [DbConfig, TodoAppConfig];
+export const urlpatterns = [
+  path("admin/", include(admin.site.urls)),
+  path("", include(todoPatterns)),
+];
+```
+
+```ts
+// project/settings.ts
+import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
+import { DbConfig } from "@alexi/core/db";
+import { AuthConfig, AuthenticationMiddleware } from "@alexi/core/auth";
+import { AdminConfig } from "@alexi/core/admin";
+import { FileSystemStorage } from "@alexi/core/storage/backends/filesystem";
+import { StaticfilesConfig, StaticFilesStorage } from "@alexi/core/staticfiles";
+import { TodosConfig } from "@todos/mod.ts";
+import { UserModel } from "@todos/models.ts";
+
+export const INSTALLED_APPS = [
+  StaticfilesConfig,
+  DbConfig,
+  AuthConfig,
+  AdminConfig,
+  TodosConfig,
+];
+
 export const ROOT_URLCONF = () => import("./urls.ts");
+export const AUTH_USER_MODEL = UserModel;
 
 export const DATABASES = {
   default: new DenoKVBackend({ name: "todos", path: "./data/todos.db" }),
 };
+
+export const STORAGES = {
+  default: {
+    BACKEND: new FileSystemStorage({
+      location: "./uploads",
+      baseUrl: "/uploads/",
+    }),
+  },
+  staticfiles: {
+    BACKEND: new StaticFilesStorage({
+      location: "./static",
+      baseUrl: "/static/",
+    }),
+  },
+};
+
+export const MIDDLEWARE = [
+  AuthenticationMiddleware.configure({ userModel: UserModel }),
+];
 ```
 
-### Start the Server
+### Production HTTP Entrypoint
 
-```typescript
-// http.ts
-import { getHttpApplication } from "@alexi/core";
+```ts
+// project/http.ts
+import { getHttpApplication, isSettingsConfigured } from "@alexi/core";
 
-export default await getHttpApplication();
+export default isSettingsConfigured() || Deno.env.get("ALEXI_SETTINGS_MODULE")
+  ? await getHttpApplication()
+  : await getHttpApplication(await import("./settings.ts"));
 ```
 
 ```bash
-deno serve -A --unstable-kv http.ts
+deno serve -A --unstable-kv project/http.ts
 ```
 
-Now you have a full REST API:
+Now you have a full REST API & SSR server:
 
-```
+```text
+GET    /                              # Server-rendered HTML view
+GET    /admin/                        # Auto-generated Admin Panel
 GET    /api/todos/                    # List all todos
 POST   /api/todos/                    # Create a todo
-GET    /api/todos/:id/                # Get a todo
-PUT    /api/todos/:id/                # Update a todo
+GET    /api/todos/:id/                # Retrieve a todo
+PUT    /api/todos/:id/                # Replace a todo
+PATCH  /api/todos/:id/                # Partially update a todo
 DELETE /api/todos/:id/                # Delete a todo
 GET    /api/todos/?completed=true     # Filter by completed
 ```
 
-## Modules
+## ORM Highlights
 
-| Module                 | Description                                                  |
-| ---------------------- | ------------------------------------------------------------ |
-| `@alexi/create`        | Project scaffolding CLI                                      |
-| `@alexi/db`            | ORM with DenoKV, SQLite, IndexedDB, and REST backends        |
-| `@alexi/restframework` | REST API framework (Serializers, ViewSets, Routers, Filters) |
-| `@alexi/core`          | HTTP application, management commands, and utilities         |
-| `@alexi/admin`         | Auto-generated admin panel                                   |
-| `@alexi/auth`          | JWT authentication                                           |
-| `@alexi/middleware`    | CORS, logging, and error handling middleware                 |
-| `@alexi/urls`          | URL routing utilities                                        |
-| `@alexi/views`         | Template engine and class-based views                        |
-| `@alexi/storage`       | File storage backends                                        |
-| `@alexi/staticfiles`   | Static file handling and bundling                            |
-| `@alexi/webui`         | Desktop app support via WebUI                                |
-| `@alexi/capacitor`     | Mobile app support via Capacitor                             |
-| `@alexi/types`         | Shared TypeScript type definitions                           |
+```ts
+import { atomic, F, Q } from "@alexi/core/db";
 
-## ORM
-
-### Querying
-
-```typescript
-// Get all todos
-const todos = await TodoModel.objects.all().fetch();
-
-// Filter
-const completed = await TodoModel.objects
-  .filter({ completed: true })
-  .fetch();
-
-// Chained filters with lookups
-const recent = await TodoModel.objects
-  .filter({ title__contains: "important" })
-  .orderBy("-createdAt")
+// Query with compound Q expressions and lookups
+const results = await TodoModel.objects
+  .filter(Q.or({ title__icontains: "urgent" }, { completed: false }))
+  .orderBy("-id")
   .limit(10)
   .fetch();
 
-// Get single object
-const todo = await TodoModel.objects.get({ id: 1 });
-
-// Create
-const newTodo = await TodoModel.objects.create({
-  title: "Learn Alexi",
-  completed: false,
+// Atomic transactions with nested savepoints
+await atomic(async () => {
+  const todo = await TodoModel.objects.create({ title: "Ship v2" });
+  todo.completed.set(true);
+  await todo.save({ updateFields: ["completed"] });
 });
 
-// Update
-todo.completed.set(true);
-await todo.save();
-
-// Delete
-await todo.delete();
-```
-
-### Multiple Backends
-
-```typescript
-// settings.ts
-import { DenoKVBackend } from "@alexi/db/backends/denokv";
-import { RestBackend } from "@alexi/db/backends/rest";
-
-export const DATABASES = {
-  default: new DenoKVBackend({ name: "myapp", path: "./data/myapp.db" }),
-  api: new RestBackend({ apiUrl: "https://api.example.com/api" }),
-};
-
-// Use specific backend
+// Multi-database selection
 const remote = await TodoModel.objects.using("api").all().fetch();
 ```
 
-## REST Framework
+## REST Framework Highlights
 
-### Filter Backends
-
-```typescript
+```ts
 import {
+  action,
+  IsAuthenticated,
+  JWTAuthentication,
   ModelViewSet,
   OrderingFilter,
+  PageNumberPagination,
   QueryParamFilterBackend,
   SearchFilter,
 } from "@alexi/restframework";
+import type { ViewSetContext } from "@alexi/restframework";
 
-class ArticleViewSet extends ModelViewSet {
-  model = ArticleModel;
-  serializer_class = ArticleSerializer;
+export class ArticleViewSet extends ModelViewSet {
+  override model = ArticleModel;
+  override serializerClass = ArticleSerializer;
+  override authenticationClasses = [JWTAuthentication];
+  override permissionClasses = [IsAuthenticated];
+  override paginationClass = PageNumberPagination;
 
-  filterBackends = [
+  override filterBackends = [
     new QueryParamFilterBackend(),
     new OrderingFilter(),
     new SearchFilter(),
   ];
 
-  filtersetFields = ["id", "status", "author"];
-  orderingFields = ["createdAt", "title"];
-  searchFields = ["title", "body"];
-  ordering = ["-createdAt"]; // default ordering
-}
-
-// Supports:
-// GET /api/articles/?status=published
-// GET /api/articles/?ordering=-createdAt
-// GET /api/articles/?search=typescript
-// GET /api/articles/?title__contains=guide
-```
-
-### Custom Actions
-
-```typescript
-import { action, ModelViewSet } from "@alexi/restframework";
-import type { ViewSetContext } from "@alexi/restframework";
-
-class TodoViewSet extends ModelViewSet {
-  model = TodoModel;
-  serializer_class = TodoSerializer;
+  override filtersetFields = ["id", "status", "author"];
+  override orderingFields = ["createdAt", "title"];
+  override searchFields = ["title", "body"];
+  override ordering = ["-createdAt"];
 
   @action({ detail: true, methods: ["POST"] })
-  async toggle(context: ViewSetContext): Promise<Response> {
-    const todo = await this.getObject(context);
-    todo.completed.set(!todo.completed.get());
-    await todo.save();
-    return Response.json(await new TodoSerializer({ instance: todo }).data);
+  async publish(context: ViewSetContext): Promise<Response> {
+    const article = await this.getObject(context);
+    article.published.set(true);
+    await article.save({ updateFields: ["published"] });
+    return Response.json(
+      await new ArticleSerializer({ instance: article }).data,
+    );
   }
 }
-
-// POST /api/todos/:id/toggle/
 ```
 
 ## Project Structure
 
-When you run `deno run -A jsr:@alexi/create my-project`, you get:
+Running `deno run -A jsr:@alexi/create my-project` creates a Django-aligned
+unified project:
 
-```
+```text
 my-project/
 ├── manage.ts                    # Management CLI entry point
-├── deno.jsonc                   # Workspace configuration
+├── deno.jsonc                   # Tasks, import map & compiler options
 ├── project/
-│   ├── settings.ts              # Shared settings
-│   ├── web.settings.ts          # Web server settings
-│   ├── ui.settings.ts           # UI settings
-│   └── desktop.settings.ts      # Desktop settings
+│   ├── settings.ts              # Development settings (DATABASES, STORAGES, etc.)
+│   ├── production.ts            # Production settings (Deno Deploy)
+│   ├── urls.ts                  # Root URL configuration (mounts /admin/ + app)
+│   ├── http.ts                  # Production HTTP entrypoint (`deno serve`)
+│   ├── webui.ts                 # Desktop WebUI entrypoint
+│   └── capacitor.ts             # Mobile Capacitor entrypoint
 └── src/
-    ├── my-project-web/          # Backend REST API
-    │   ├── app.ts
-    │   ├── models.ts
-    │   ├── serializers.ts
-    │   ├── viewsets.ts
-    │   └── urls.ts
-    ├── my-project-ui/           # Frontend SPA
-    │   ├── main.ts
-    │   ├── models.ts
-    │   ├── views.ts
-    │   ├── templates/
-    │   └── components/
-    └── my-project-desktop/      # Desktop app
-        └── app.ts
+    └── my-project/              # Unified app
+        ├── mod.ts               # AppConfig & module exports
+        ├── admin.ts             # AdminSite & ModelAdmin registrations
+        ├── models.ts            # ORM models (UserModel, PostModel)
+        ├── serializers.ts       # REST serializers
+        ├── viewsets.ts          # REST viewsets
+        ├── urls.ts              # App URL routing
+        ├── views.ts             # Class-based & function views
+        ├── templates/           # Shared DTL templates (SSR + Service Worker)
+        ├── migrations/          # Schema migrations (`Migration` subclasses)
+        ├── tests/               # Unit & integration tests
+        ├── static/              # Built static output
+        ├── assets/              # Frontend TypeScript entry points
+        └── workers/             # Service Worker app (offline-capable)
 ```
 
 ## Management Commands
 
 ```bash
-deno run -A --unstable-kv manage.ts runserver --settings ./project/settings.ts
-deno run -A --unstable-kv manage.ts makemigrations myapp --settings ./project/settings.ts
+deno task dev
+deno run -A --unstable-kv manage.ts startapp blog
+deno run -A --unstable-kv manage.ts makemigrations my-project --settings ./project/settings.ts
 deno run -A --unstable-kv manage.ts migrate --settings ./project/settings.ts
 deno run -A --unstable-kv manage.ts createsuperuser --settings ./project/settings.ts
+deno run -A --unstable-kv manage.ts collectstatic --no-input --settings ./project/settings.ts
+deno run -A --unstable-kv manage.ts bundle --settings ./project/settings.ts
 ```
 
 ## Requirements
 
 - Deno 2.0+
-- `--unstable-kv` flag for DenoKV backend
+- `--unstable-kv` flag when using the DenoKV backend
+- `--unstable-ffi` flag only when using `@alexi/db-sqlite` or `@alexi/webui`
 
 ## Documentation
 
@@ -349,48 +363,35 @@ See the [docs/](./docs/) directory for detailed guides:
 ### Getting Started
 
 - [Getting Started](./docs/getting-started.md)
-- [Tutorial: Build a Todo App](./docs/tutorial.md)
-- [Project Scaffolding](./docs/create/scaffolding.md)
-- [Deployment Guide](./docs/deployment.md)
+- [Tutorial: Build a Blog App](./docs/tutorial.md)
 - [Django vs Alexi](./docs/django-comparison.md)
+- [v2 Architecture](./docs/architecture-v2.md)
+- [Deployment Guide](./docs/deployment.md)
 
-### Core Concepts
+### Core & Modules
 
 - [URL Routing](./docs/urls.md)
-- [Views](./docs/views.md)
+- [Views & Templates](./docs/views.md)
+- [Offline MPA Guide](./docs/offline-mpa.md)
 - [Middleware](./docs/middleware/middleware.md)
 - [Management Commands](./docs/core/management.md)
-
-### Database
-
 - [ORM Models](./docs/db/models.md)
 - [Database Backends](./docs/db/backends.md)
-
-### REST Framework
-
-- [ViewSets](./docs/restframework/viewsets.md)
-- [Serializers](./docs/restframework/serializers.md)
-- [Filtering](./docs/restframework/filtering.md)
-
-### Additional Modules
-
+- [REST Framework ViewSets](./docs/restframework/viewsets.md)
+- [REST Framework Serializers](./docs/restframework/serializers.md)
+- [REST Framework Filtering](./docs/restframework/filtering.md)
 - [Static Files](./docs/staticfiles/staticfiles.md)
 - [Authentication](./docs/auth/authentication.md)
 - [Admin Panel](./docs/admin/admin.md)
 - [WebUI (Desktop)](./docs/webui/webui.md)
 - [Capacitor (Mobile)](./docs/capacitor/capacitor.md)
 
-## Contributing
-
-Contributions are welcome! Please read our contributing guidelines before
-submitting PRs.
-
 ## License
 
-MIT License - see [LICENSE](./LICENSE) for details.
+MIT License — see [LICENSE](./LICENSE) for details.
 
 ## Links
 
 - [GitHub Repository](https://github.com/atzufuki/alexi)
-- [JSR Package](https://jsr.io/@alexi)
+- [JSR Scope (`@alexi`)](https://jsr.io/@alexi)
 - [Issue Tracker](https://github.com/atzufuki/alexi/issues)

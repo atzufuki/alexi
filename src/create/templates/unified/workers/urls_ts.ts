@@ -27,12 +27,12 @@ import {
 } from "./views.ts";
 
 export const urlpatterns = [
-  path("", HomeView.as_view(), { name: "home" }),
-  path("posts/", PostListView.as_view(), { name: "post-list" }),
-  path("posts/new/", PostCreateView.as_view(), { name: "post-create" }),
-  path("posts/:id/", PostDetailView.as_view(), { name: "post-detail" }),
-  path("posts/:id/publish/", PostPublishView.as_view(), { name: "post-publish" }),
-  path("posts/:id/delete/", PostDeleteView.as_view(), { name: "post-delete" }),
+  path("", HomeView.asView(), { name: "home" }),
+  path("posts/", PostListView.asView(), { name: "post-list" }),
+  path("posts/new/", PostCreateView.asView(), { name: "post-create" }),
+  path("posts/:id/", PostDetailView.asView(), { name: "post-detail" }),
+  path("posts/:id/publish/", PostPublishView.asView(), { name: "post-publish" }),
+  path("posts/:id/delete/", PostDeleteView.asView(), { name: "post-delete" }),
 ];
 `;
 }

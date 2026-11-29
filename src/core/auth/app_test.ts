@@ -4,7 +4,7 @@
  * Verifies that AuthConfig is exported as a named export so that
  * `import { AuthConfig } from "@alexi/auth"` works in INSTALLED_APPS.
  *
- * @module @alexi/auth/app_test
+ * @module @alexi/core/auth/app_test
  */
 
 import { assertEquals, assertExists } from "@std/assert";

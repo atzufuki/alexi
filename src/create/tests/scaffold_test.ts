@@ -10,6 +10,8 @@
 
 import { assertEquals, assertExists } from "jsr:@std/assert@1";
 import { generateDenoJsonc } from "../templates/root/deno_jsonc.ts";
+import { generateManageTs } from "../templates/root/manage_ts.ts";
+import { VERSION } from "../version.ts";
 import {
   cleanupTempDir,
   cleanupTestProject,
@@ -84,6 +86,9 @@ Deno.test({
         ".gitignore",
         "README.md",
         "project/http.ts",
+        "project/urls.ts",
+        "project/webui.ts",
+        "project/capacitor.ts",
       ];
 
       for (const file of expectedFiles) {
@@ -161,6 +166,7 @@ Deno.test({
       );
       const requiredExports = [
         "DATABASES",
+        "STORAGES",
         "INSTALLED_APPS",
         "ROOT_URLCONF",
         "DEFAULT_HOST",
@@ -182,7 +188,70 @@ Deno.test({
           `settings.ts should contain ${exp}`,
         );
       }
+      assertEquals(
+        content.includes('import("./urls.ts")'),
+        true,
+        "settings.ts ROOT_URLCONF should import ./urls.ts",
+      );
     });
+
+    await t.step(
+      "project/urls.ts mounts admin and includes app urls",
+      async () => {
+        const content = await Deno.readTextFile(
+          `${project.path}/project/urls.ts`,
+        );
+        assertEquals(
+          content.includes('path("admin/", include(adminSite.urls))'),
+          true,
+          "project/urls.ts should mount adminSite.urls at admin/",
+        );
+        assertEquals(
+          content.includes(`@${project.name}/urls.ts`),
+          true,
+          "project/urls.ts should include app urls",
+        );
+      },
+    );
+
+    await t.step(
+      "manage.ts uses alexiManagementCommands and dynamic VERSION",
+      async () => {
+        const content = await Deno.readTextFile(`${project.path}/manage.ts`);
+        assertEquals(
+          content.includes("alexiManagementCommands"),
+          true,
+          "manage.ts should use camelCase alexiManagementCommands",
+        );
+        assertEquals(
+          content.includes("v0.8.0"),
+          false,
+          "manage.ts must NOT hardcode v0.8.0",
+        );
+        assertEquals(
+          content.includes(`v${VERSION}`),
+          true,
+          `manage.ts should include dynamic version v${VERSION}`,
+        );
+        // Direct generator check with custom version
+        const custom = generateManageTs("2.0.0");
+        assertEquals(custom.includes("Alexi Framework v2.0.0"), true);
+      },
+    );
+
+    await t.step(
+      "project/capacitor.ts parses --target flag for mobile tasks",
+      async () => {
+        const content = await Deno.readTextFile(
+          `${project.path}/project/capacitor.ts`,
+        );
+        assertEquals(
+          content.includes("--target"),
+          true,
+          "capacitor.ts should parse --target flag passed by mobile:ios / mobile:android",
+        );
+      },
+    );
 
     await t.step("creates production.ts settings file", async () => {
       const fullPath = `${project.path}/project/production.ts`;
@@ -404,7 +473,7 @@ Deno.test({
     });
 
     await t.step(
-      "urls.ts includes root route with HomeView.as_view()",
+      "urls.ts includes root route with HomeView.asView()",
       async () => {
         const content = await Deno.readTextFile(
           `${project.path}/src/${project.name}/urls.ts`,
@@ -415,14 +484,66 @@ Deno.test({
           "urls.ts should import and use HomeView",
         );
         assertEquals(
-          content.includes('path("", HomeView.as_view())'),
+          content.includes('path("", HomeView.asView())'),
           true,
-          'urls.ts should have path("", HomeView.as_view()) for the root route',
+          'urls.ts should have path("", HomeView.asView()) for the root route',
+        );
+        assertEquals(
+          content.includes("as_view"),
+          false,
+          "urls.ts must use camelCase asView() instead of as_view()",
         );
         assertEquals(
           content.includes("uploadsView"),
           false,
           "urls.ts must NOT wire unsafe uploadsView (uses MediaFilesMiddleware instead)",
+        );
+      },
+    );
+
+    await t.step(
+      "serializers.ts, viewsets.ts, and 0001_init.ts follow v2 conventions",
+      async () => {
+        const serializers = await Deno.readTextFile(
+          `${project.path}/src/${project.name}/serializers.ts`,
+        );
+        assertEquals(
+          serializers.includes("static override meta ="),
+          true,
+          "serializers.ts should use camelCase static override meta",
+        );
+
+        const viewsets = await Deno.readTextFile(
+          `${project.path}/src/${project.name}/viewsets.ts`,
+        );
+        assertEquals(
+          viewsets.includes("serializerClass = PostSerializer"),
+          true,
+          "viewsets.ts should use camelCase serializerClass",
+        );
+        assertEquals(
+          viewsets.includes("serializer_class"),
+          false,
+          "viewsets.ts must NOT use snake_case serializer_class",
+        );
+
+        const migration = await Deno.readTextFile(
+          `${project.path}/src/${project.name}/migrations/0001_init.ts`,
+        );
+        assertEquals(
+          migration.includes("extends Migration"),
+          true,
+          "0001_init.ts must be a valid Migration subclass",
+        );
+        assertEquals(
+          migration.includes("@alexi/core/db/migrations"),
+          true,
+          "0001_init.ts must import Migration from @alexi/core/db/migrations",
+        );
+        assertEquals(
+          migration.includes("async forwards("),
+          true,
+          "0001_init.ts must implement forwards()",
         );
       },
     );
@@ -675,6 +796,16 @@ Deno.test({
           content.includes("PostDeleteView"),
           true,
           "views.ts should define PostDeleteView",
+        );
+        assertEquals(
+          content.includes('Response.redirect("/posts/"'),
+          false,
+          "worker views.ts must NOT pass relative URL to Response.redirect()",
+        );
+        assertEquals(
+          content.includes('Response.redirect(new URL("/posts/", request.url)'),
+          true,
+          "worker views.ts should resolve absolute redirect URLs against request.url",
         );
       },
     );

@@ -69,7 +69,7 @@ export class PostDetailView extends DetailView<typeof PostModel.prototype> {
 /** Handles creating a new post via a GET form and a POST submission. */
 export class PostCreateView extends View {
   async get(request: Request, params: Record<string, string>): Promise<Response> {
-    const view = TemplateView.as_view({ templateName: "${name}/post_form.html" });
+    const view = TemplateView.asView({ templateName: "${name}/post_form.html" });
     return view(request, params);
   }
 

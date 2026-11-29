@@ -26,7 +26,7 @@
  * import { AssetModel } from "@myapp/models";
  *
  * class AssetSerializer extends ModelSerializer {
- *   static Meta = {
+ *   static override meta = {
  *     model: AssetModel,
  *     fields: ["id", "name", "description", "createdAt"],
  *     readOnlyFields: ["id", "createdAt"],

@@ -69,7 +69,7 @@ export interface BrowsableAPIContext {
  * @example
  * ```ts
  * class MyViewSet extends ModelViewSet {
- *   renderer_classes = [JSONRenderer, BrowsableAPIRenderer];
+ *   rendererClasses = [JSONRenderer, BrowsableAPIRenderer];
  * }
  * // Browser request (Accept: text/html) → HTML interface
  * // API request (Accept: application/json) → JSON response

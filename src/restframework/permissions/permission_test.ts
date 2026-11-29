@@ -450,7 +450,7 @@ Deno.test({
 });
 
 // ============================================================================
-// ViewSet permission_classes Combinator Integration Tests
+// ViewSet permissionClasses Combinator Integration Tests
 // ============================================================================
 
 class HeaderRoleAuth extends BaseAuthentication {
@@ -485,11 +485,11 @@ class IsStaffOrSpecialHeader extends BasePermission {
 }
 
 Deno.test({
-  name: "And.of: works in ViewSet.permission_classes and getPermissions()",
+  name: "And.of: works in ViewSet.permissionClasses and getPermissions()",
   async fn() {
     class AdminViewSet extends ViewSet {
-      override authentication_classes = [HeaderRoleAuth];
-      override permission_classes = [And.of(IsAuthenticated, IsAdminUser)];
+      override authenticationClasses = [HeaderRoleAuth];
+      override permissionClasses = [And.of(IsAuthenticated, IsAdminUser)];
 
       override async list(_context: ViewSetContext): Promise<Response> {
         return Response.json({ ok: true });
@@ -528,11 +528,11 @@ Deno.test({
 });
 
 Deno.test({
-  name: "Or.of: works in ViewSet.permission_classes",
+  name: "Or.of: works in ViewSet.permissionClasses",
   async fn() {
     class FlexibleViewSet extends ViewSet {
-      override authentication_classes = [HeaderRoleAuth];
-      override permission_classes = [
+      override authenticationClasses = [HeaderRoleAuth];
+      override permissionClasses = [
         Or.of(IsAdminUser, IsStaffOrSpecialHeader),
       ];
 
@@ -585,11 +585,11 @@ Deno.test({
 });
 
 Deno.test({
-  name: "Not.of: works in ViewSet.permission_classes",
+  name: "Not.of: works in ViewSet.permissionClasses",
   async fn() {
     class NonAdminViewSet extends ViewSet {
-      override authentication_classes = [HeaderRoleAuth];
-      override permission_classes = [IsAuthenticated, Not.of(IsAdminUser)];
+      override authenticationClasses = [HeaderRoleAuth];
+      override permissionClasses = [IsAuthenticated, Not.of(IsAdminUser)];
 
       override async list(_context: ViewSetContext): Promise<Response> {
         return Response.json({ ok: true });
@@ -626,11 +626,11 @@ Deno.test({
 
 Deno.test({
   name:
-    "Permission combinators: nested And.of/Or.of/Not.of work in permission_classes",
+    "Permission combinators: nested And.of/Or.of/Not.of work in permissionClasses",
   async fn() {
     class NestedViewSet extends ViewSet {
-      override authentication_classes = [HeaderRoleAuth];
-      override permission_classes = [
+      override authenticationClasses = [HeaderRoleAuth];
+      override permissionClasses = [
         Or.of(
           IsAdminUser,
           And.of(IsAuthenticated, Not.of(IsBlockedUser)),

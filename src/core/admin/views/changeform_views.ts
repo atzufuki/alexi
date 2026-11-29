@@ -209,40 +209,37 @@ function buildFieldRowContext(
   let existingPath: string | null = null;
   let existingUrl: string | null = null;
 
-  if (widget === "admin-checkbox") {
+  if (widget === "checkbox") {
     widgetType = "checkbox";
     checked = Boolean(value) && value !== "false" && value !== "0";
-  } else if (widget === "admin-select") {
+  } else if (widget === "select") {
     widgetType = "select";
     choices = (fieldInfo.options.choices ?? []).map(([v, display]) => ({
       value: String(v),
       label: display,
       selected: String(v) === String(value),
     }));
-  } else if (widget === "admin-textarea") {
+  } else if (widget === "textarea") {
     widgetType = "textarea";
-  } else if (widget === "admin-input[readonly]") {
+  } else if (widget === "readonly") {
     widgetType = "readonly_input";
-  } else if (widget === "admin-input[type=number]") {
+  } else if (widget === "number") {
     widgetType = "number";
-  } else if (widget === "admin-input[type=date]") {
+  } else if (widget === "date") {
     widgetType = "date";
-  } else if (widget === "admin-input[type=datetime-local]") {
+  } else if (widget === "datetime") {
     widgetType = "datetime";
-  } else if (widget === "admin-foreign-key-select") {
+  } else if (widget === "foreignKey") {
     widgetType = "fk";
     const rawId =
       value && typeof value === "object" && "id" in (value as object)
         ? (value as { id: unknown }).id
         : value;
     formattedValue = rawId === null || rawId === undefined ? "" : String(rawId);
-  } else if (
-    widget === "admin-input[type=file]" ||
-    widget === "admin-input[type=file][accept='image/*']"
-  ) {
+  } else if (widget === "file" || widget === "image") {
     widgetType = "file";
-    accept = widget.includes("accept=") ? "image/*" : null;
-    isImage = fieldInfo.type === "ImageField";
+    accept = widget === "image" ? "image/*" : null;
+    isImage = widget === "image";
     existingPath = typeof value === "string" && value ? value : null;
     existingUrl = existingPath
       ? mediaUrl

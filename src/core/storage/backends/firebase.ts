@@ -4,7 +4,7 @@
  * Storage backend for Firebase Cloud Storage.
  * Uses Firebase Storage REST API for file operations.
  *
- * @module alexi_storage/backends/firebase
+ * @module @alexi/core/storage/backends/firebase
  */
 
 import {

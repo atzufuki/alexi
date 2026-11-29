@@ -218,8 +218,8 @@ export class SimpleRouter {
     if (hasAction("update")) {
       detailActions.PUT = "update";
     }
-    if (hasAction("partial_update")) {
-      detailActions.PATCH = "partial_update";
+    if (hasAction("partialUpdate")) {
+      detailActions.PATCH = "partialUpdate";
     }
     if (hasAction("destroy")) {
       detailActions.DELETE = "destroy";

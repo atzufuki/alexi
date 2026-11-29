@@ -70,12 +70,12 @@ export interface RetrieveMixin {
   retrieve(context: ViewSetContext): Promise<Response>;
 }
 
-/** Structural type for views/viewsets implementing `update()` and `partial_update()`. */
+/** Structural type for views/viewsets implementing `update()` and `partialUpdate()`. */
 export interface UpdateMixin {
   /** Replace an existing resource with the request body. */
   update(context: ViewSetContext): Promise<Response>;
   /** Partially update an existing resource with the request body. */
-  partial_update(context: ViewSetContext): Promise<Response>;
+  partialUpdate(context: ViewSetContext): Promise<Response>;
   /** Persist the validated serializer during update. */
   performUpdate(
     serializer: Serializer | ModelSerializer,
@@ -336,7 +336,7 @@ export const RetrieveModelMixin: typeof retrieveModelMixinFactory & {
 });
 
 /**
- * Mixin that provides `update()`, `partial_update()`, and `performUpdate()`
+ * Mixin that provides `update()`, `partialUpdate()`, and `performUpdate()`
  * for updating a model instance.
  */
 function updateModelMixinFactory<TBase extends GenericViewConstructor>(
@@ -347,7 +347,7 @@ function updateModelMixinFactory<TBase extends GenericViewConstructor>(
       return await updateAction.call(this, context);
     }
 
-    async partial_update(context: ViewSetContext): Promise<Response> {
+    async partialUpdate(context: ViewSetContext): Promise<Response> {
       return await partialUpdateAction.call(this, context);
     }
 
@@ -369,11 +369,11 @@ function updateModelMixinFactory<TBase extends GenericViewConstructor>(
 
 export const UpdateModelMixin: typeof updateModelMixinFactory & {
   update: typeof updateAction;
-  partial_update: typeof partialUpdateAction;
+  partialUpdate: typeof partialUpdateAction;
   performUpdate: typeof performUpdateAction;
 } = Object.assign(updateModelMixinFactory, {
   update: updateAction,
-  partial_update: partialUpdateAction,
+  partialUpdate: partialUpdateAction,
   performUpdate: performUpdateAction,
 });
 
@@ -439,7 +439,7 @@ export class UpdateAPIView extends UpdateModelMixin(GenericAPIView) {
   }
 
   override async patch(context: ViewSetContext): Promise<Response> {
-    return await this.partial_update(context);
+    return await this.partialUpdate(context);
   }
 }
 
@@ -474,7 +474,7 @@ export class RetrieveUpdateAPIView
   }
 
   override async patch(context: ViewSetContext): Promise<Response> {
-    return await this.partial_update(context);
+    return await this.partialUpdate(context);
   }
 }
 
@@ -503,7 +503,7 @@ export class RetrieveUpdateDestroyAPIView extends DestroyModelMixin(
   }
 
   override async patch(context: ViewSetContext): Promise<Response> {
-    return await this.partial_update(context);
+    return await this.partialUpdate(context);
   }
 
   override async delete(context: ViewSetContext): Promise<Response> {

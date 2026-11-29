@@ -33,8 +33,8 @@ import { PostSerializer } from "@${name}/serializers.ts";
  *   POST   /api/posts/:id/publish/  - Publish a post
  */
 export class PostViewSet extends ModelViewSet {
-  model = PostModel;
-  serializer_class = PostSerializer;
+  override model = PostModel;
+  override serializerClass = PostSerializer;
 
   /**
    * Optionally filter posts by published status

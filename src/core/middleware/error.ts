@@ -3,7 +3,7 @@
  *
  * Catches errors thrown by views and returns appropriate error responses.
  *
- * @module @alexi/middleware/error
+ * @module @alexi/core/middleware/error
  */
 
 import { BaseMiddleware } from "./types.ts";

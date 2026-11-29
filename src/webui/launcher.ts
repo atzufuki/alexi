@@ -4,7 +4,7 @@
  * Generic WebUI launcher for desktop applications.
  * Provides a reusable way to open WebUI windows.
  *
- * @module alexi_webui/launcher
+ * @module @alexi/webui/launcher
  */
 
 // =============================================================================

@@ -4,12 +4,12 @@
  * Provides the base `View` class and core mixins that mirror Django's
  * `django.views.generic.base` module.
  *
- * - `View` — base class with `dispatch()` routing and `as_view()` factory
+ * - `View` — base class with `dispatch()` routing and `asView()` factory
  * - `ContextMixin` — adds `getContextData()` for building template context
  * - `TemplateResponseMixin` — adds `templateName`, `getTemplateName()`,
  *   and `renderToResponse()`
  *
- * @module @alexi/views/views/base
+ * @module @alexi/core/views/base
  */
 
 import { globalChainLoader, render } from "../engine/mod.ts";
@@ -53,7 +53,7 @@ export type ViewFunction = (
  * }
  *
  * // In urls.ts:
- * path("my/", MyView.as_view());
+ * path("my/", MyView.asView());
  * ```
  */
 export class View {
@@ -72,7 +72,7 @@ export class View {
   /**
    * The current request (set per-call by `setup()`).
    * Do not store state between requests on the class instance —
-   * `as_view()` creates a fresh instance for every request.
+   * `asView()` creates a fresh instance for every request.
    */
   protected request!: Request;
 
@@ -82,14 +82,14 @@ export class View {
   protected params!: Record<string, string>;
 
   /**
-   * Constructor-time overrides passed via `as_view({ key: value })`.
+   * Constructor-time overrides passed via `asView({ key: value })`.
    * Each key/value pair is applied to the instance before `setup()` is called.
    */
   [key: string]: unknown;
 
   /**
    * Per-request initialisation.
-   * Called by `as_view()` before `dispatch()`.
+   * Called by `asView()` before `dispatch()`.
    */
   protected setup(
     request: Request,
@@ -160,10 +160,10 @@ export class View {
    *
    * @example
    * ```ts
-   * path("about/", MyView.as_view({ title: "About Us" }));
+   * path("about/", MyView.asView({ title: "About Us" }));
    * ```
    */
-  static as_view(
+  static asView(
     initkwargs: Record<string, unknown> = {},
   ): ViewFunction {
     // Capture `this` (the class) for use inside the closure.
@@ -185,15 +185,6 @@ export class View {
       self.setup(request, params);
       return self.dispatch(request, params);
     };
-  }
-
-  /**
-   * `camelCase` alias for {@link as_view}.
-   */
-  static asView(
-    initkwargs: Record<string, unknown> = {},
-  ): ViewFunction {
-    return this.as_view(initkwargs);
   }
 }
 
@@ -248,7 +239,7 @@ export class ContextMixin extends View {
 export class TemplateResponseMixin extends ContextMixin {
   /**
    * The name of the template to render, e.g. `"myapp/index.html"`.
-   * Must be set either on the class or passed via `as_view()`.
+   * Must be set either on the class or passed via `asView()`.
    */
   templateName: string | null = null;
 

@@ -1,7 +1,7 @@
 /**
  * Tests for BaseCommand and CommandRegistry
  *
- * @module @alexi/management/tests/commands
+ * @module @alexi/core/tests/commands_test
  */
 
 import {

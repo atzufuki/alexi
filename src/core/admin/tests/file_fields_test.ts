@@ -46,22 +46,22 @@ class DocumentModel extends Model {
 // Widget mapping tests
 // =============================================================================
 
-Deno.test("getWidgetForField: FileField -> admin-input[type=file]", () => {
+Deno.test("getWidgetForField: FileField -> file", () => {
   const instance = new DocumentModel();
   // deno-lint-ignore no-explicit-any
   const field = getFieldInfo("attachment", instance.attachment as any);
-  assertEquals(getWidgetForField(field), "admin-input[type=file]");
+  assertEquals(getWidgetForField(field), "file");
 });
 
 Deno.test(
-  "getWidgetForField: ImageField -> admin-input[type=file][accept='image/*']",
+  "getWidgetForField: ImageField -> image",
   () => {
     const instance = new DocumentModel();
     // deno-lint-ignore no-explicit-any
     const field = getFieldInfo("cover", instance.cover as any);
     assertEquals(
       getWidgetForField(field),
-      "admin-input[type=file][accept='image/*']",
+      "image",
     );
   },
 );

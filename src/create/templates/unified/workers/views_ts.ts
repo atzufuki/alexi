@@ -68,7 +68,7 @@ export class PostDetailView extends DetailView<typeof PostModel.prototype> {
 /** Handles creating a new post via a GET form and a POST submission. */
 export class PostCreateView extends View {
   async get(request: Request, params: Record<string, string>): Promise<Response> {
-    const view = TemplateView.as_view({ templateName: "${name}/post_form.html" });
+    const view = TemplateView.asView({ templateName: "${name}/post_form.html" });
     return view(request, params);
   }
 
@@ -79,26 +79,26 @@ export class PostCreateView extends View {
     const cover = (formData.get("cover") as File | null) ?? null;
     const published = formData.get("published") === "true";
     await PostModel.objects.create({ title, content, cover, published });
-    return Response.redirect("/posts/", 303);
+    return Response.redirect(new URL("/posts/", request.url), 303);
   }
 }
 
 /** Publishes a draft post. */
 export class PostPublishView extends View {
-  async post(_request: Request, params: Record<string, string>): Promise<Response> {
+  async post(request: Request, params: Record<string, string>): Promise<Response> {
     const post = await PostModel.objects.get({ id: Number(params["id"]) });
     post.published.set(true);
     await post.save({ updateFields: ["published"] });
-    return Response.redirect("/posts/", 303);
+    return Response.redirect(new URL("/posts/", request.url), 303);
   }
 }
 
 /** Deletes a post. */
 export class PostDeleteView extends View {
-  async post(_request: Request, params: Record<string, string>): Promise<Response> {
+  async post(request: Request, params: Record<string, string>): Promise<Response> {
     const post = await PostModel.objects.get({ id: Number(params["id"]) });
     await post.delete();
-    return Response.redirect("/posts/", 303);
+    return Response.redirect(new URL("/posts/", request.url), 303);
   }
 }
 `;

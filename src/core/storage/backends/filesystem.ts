@@ -5,7 +5,7 @@
  * Files are stored in a configurable directory on the local filesystem and
  * served via a configurable base URL.
  *
- * @module alexi_storage/backends/filesystem
+ * @module @alexi/core/storage/backends/filesystem
  */
 
 import { dirname, resolve, SEPARATOR } from "@std/path";

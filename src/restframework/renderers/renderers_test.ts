@@ -322,9 +322,9 @@ Deno.test("ViewSet.getRenderers: returns JSONRenderer by default", () => {
   assertEquals(renderers[0] instanceof JSONRenderer, true);
 });
 
-Deno.test("ViewSet.getRenderers: returns configured renderer_classes", () => {
+Deno.test("ViewSet.getRenderers: returns configured rendererClasses", () => {
   const vs = new ViewSet();
-  vs.renderer_classes = [JSONRenderer, XMLRenderer, CSVRenderer];
+  vs.rendererClasses = [JSONRenderer, XMLRenderer, CSVRenderer];
   const renderers = vs.getRenderers();
   assertEquals(renderers.length, 3);
   assertEquals(renderers[0] instanceof JSONRenderer, true);
@@ -334,7 +334,7 @@ Deno.test("ViewSet.getRenderers: returns configured renderer_classes", () => {
 
 Deno.test("ViewSet.asView: returns 406 for unsupported Accept type", async () => {
   class TestViewSet extends ViewSet {
-    override renderer_classes = [JSONRenderer];
+    override rendererClasses = [JSONRenderer];
     override async list(_context: ViewSetContext): Promise<Response> {
       return Response.json({ ok: true });
     }
@@ -352,7 +352,7 @@ Deno.test("ViewSet.asView: returns 406 for unsupported Accept type", async () =>
 
 Deno.test("ViewSet.asView: applies XML renderer for matching Accept", async () => {
   class TestViewSet extends ViewSet {
-    override renderer_classes = [JSONRenderer, XMLRenderer];
+    override rendererClasses = [JSONRenderer, XMLRenderer];
     override async list(_context: ViewSetContext): Promise<Response> {
       return Response.json({ name: "Alice" });
     }
@@ -376,7 +376,7 @@ Deno.test("ViewSet.asView: applies XML renderer for matching Accept", async () =
 
 Deno.test("ViewSet.asView: applies CSV renderer for ?format=csv", async () => {
   class TestViewSet extends ViewSet {
-    override renderer_classes = [JSONRenderer, CSVRenderer];
+    override rendererClasses = [JSONRenderer, CSVRenderer];
     override async list(_context: ViewSetContext): Promise<Response> {
       return Response.json([{ id: 1, name: "Alice" }]);
     }

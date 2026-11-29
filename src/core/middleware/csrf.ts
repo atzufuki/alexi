@@ -7,7 +7,7 @@
  * Pure TypeScript using Web Crypto (`crypto.getRandomValues`) — works across
  * Deno, Deno Deploy, and Service Workers.
  *
- * @module @alexi/middleware/csrf
+ * @module @alexi/core/middleware/csrf
  */
 
 import { BaseMiddleware } from "./types.ts";

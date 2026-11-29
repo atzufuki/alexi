@@ -79,7 +79,7 @@ export type ActionType =
   | "create"
   | "retrieve"
   | "update"
-  | "partial_update"
+  | "partialUpdate"
   | "destroy"
   | string;
 
@@ -125,12 +125,12 @@ export type APIViewContext = ViewSetContext;
  * Base class for all class-based API views in Alexi REST Framework.
  *
  * Provides the full DRF request lifecycle:
- * 1. Content negotiation (`rendererClasses` / `renderer_classes`)
- * 2. API versioning (`versioningClass` / `versioning_class`)
- * 3. Authentication (`authenticationClasses` / `authentication_classes`)
- * 4. Permissions (`permissionClasses` / `permission_classes`)
- * 5. Throttling (`throttleClasses` / `throttle_classes`)
- * 6. Request body parsing (`parserClasses` / `parser_classes`)
+ * 1. Content negotiation (`rendererClasses`)
+ * 2. API versioning (`versioningClass`)
+ * 3. Authentication (`authenticationClasses`)
+ * 4. Permissions (`permissionClasses`)
+ * 5. Throttling (`throttleClasses`)
+ * 6. Request body parsing (`parserClasses`)
  * 7. Method dispatch (`get`, `post`, `put`, `patch`, `delete`, `head`, `options`)
  * 8. Centralized exception handling (`handleException` / `exceptionHandler`)
  *
@@ -156,34 +156,19 @@ export type APIViewContext = ViewSetContext;
  */
 export class APIView {
   /**
-   * Authentication classes to run before each request (camelCase alias).
+   * Authentication classes to run before each request.
    */
   authenticationClasses?: AuthenticationClass[];
 
   /**
-   * Authentication classes to run before each request.
-   */
-  authentication_classes?: AuthenticationClass[];
-
-  /**
-   * Permission classes to check before each request (camelCase alias).
+   * Permission classes to check before each request.
    */
   permissionClasses?: PermissionClass[];
 
   /**
-   * Permission classes to check before each request.
-   */
-  permission_classes?: PermissionClass[];
-
-  /**
-   * Renderer classes for content negotiation (camelCase alias).
-   */
-  rendererClasses?: RendererClass[];
-
-  /**
    * Renderer classes for content negotiation.
    */
-  renderer_classes?: RendererClass[];
+  rendererClasses?: RendererClass[];
 
   /**
    * Parser classes used to parse incoming request bodies.
@@ -192,49 +177,24 @@ export class APIView {
   parserClasses?: ParserClass[];
 
   /**
-   * Parser classes (snake_case alias for {@link parserClasses}).
-   */
-  parser_classes?: ParserClass[];
-
-  /**
-   * Versioning class to use for this view (camelCase alias).
+   * Versioning class to use for this view.
    */
   versioningClass?: VersioningClass;
 
   /**
-   * Versioning class to use for this view.
-   */
-  versioning_class?: VersioningClass;
-
-  /**
-   * Configuration for the versioning class (camelCase alias).
+   * Configuration for the versioning class.
    */
   versioningConfig?: VersioningConfig;
 
   /**
-   * Configuration for the versioning class.
-   */
-  versioning_config?: VersioningConfig;
-
-  /**
-   * Throttle classes to apply to this view (camelCase alias).
+   * Throttle classes to apply to this view.
    */
   throttleClasses?: ThrottleClass[];
 
   /**
-   * Throttle classes to apply to this view.
-   */
-  throttle_classes?: ThrottleClass[];
-
-  /**
-   * Rate limits for each throttle scope (camelCase alias).
-   */
-  throttleRates?: Record<string, string>;
-
-  /**
    * Rate limits for each throttle scope.
    */
-  throttle_rates?: Record<string, string>;
+  throttleRates?: Record<string, string>;
 
   /**
    * Custom exception handler override for this view.
@@ -285,7 +245,7 @@ export class APIView {
    * Return authenticator instances for the current request.
    */
   getAuthenticators(): BaseAuthentication[] {
-    const classes = this.authenticationClasses ?? this.authentication_classes;
+    const classes = this.authenticationClasses;
     if (!classes) {
       return [];
     }
@@ -296,7 +256,7 @@ export class APIView {
    * Return permission instances for the current request.
    */
   getPermissions(): BasePermission[] {
-    const classes = this.permissionClasses ?? this.permission_classes;
+    const classes = this.permissionClasses;
     if (!classes) {
       return [];
     }
@@ -308,8 +268,7 @@ export class APIView {
    * Defaults to `[JSONRenderer]`.
    */
   getRenderers(): BaseRenderer[] {
-    const classes = this.rendererClasses ?? this.renderer_classes ??
-      [JSONRenderer];
+    const classes = this.rendererClasses ?? [JSONRenderer];
     return classes.map((cls) => new cls());
   }
 
@@ -318,8 +277,7 @@ export class APIView {
    * Defaults to `[JSONParser, FormParser, MultiPartParser]`.
    */
   getParsers(): BaseParser[] {
-    const classes = this.parserClasses ?? this.parser_classes ??
-      DEFAULT_PARSER_CLASSES;
+    const classes = this.parserClasses ?? DEFAULT_PARSER_CLASSES;
     return classes.map((cls) => new cls());
   }
 
@@ -327,12 +285,12 @@ export class APIView {
    * Return the configured versioning instance, or `null` if versioning is disabled.
    */
   getVersioning(): BaseVersioning | null {
-    const VersioningCls = this.versioningClass ?? this.versioning_class;
+    const VersioningCls = this.versioningClass;
     if (!VersioningCls) {
       return null;
     }
     const versioning = new VersioningCls();
-    const config = this.versioningConfig ?? this.versioning_config;
+    const config = this.versioningConfig;
     if (config) {
       if (config.defaultVersion !== undefined) {
         versioning.defaultVersion = config.defaultVersion ?? null;
@@ -352,14 +310,14 @@ export class APIView {
 
   /**
    * Return throttle instances for the current request, applying configured
-   * scope rates from `throttleRates` / `throttle_rates`.
+   * scope rates from `throttleRates`.
    */
   getThrottles(): BaseThrottle[] {
-    const classes = this.throttleClasses ?? this.throttle_classes;
+    const classes = this.throttleClasses;
     if (!classes) {
       return [];
     }
-    const rates = this.throttleRates ?? this.throttle_rates;
+    const rates = this.throttleRates;
     return classes.map((cls) => {
       const throttle = new cls();
       const scopedThrottle = throttle as BaseThrottle & {
@@ -397,8 +355,7 @@ export class APIView {
   async parseRequest(request: Request): Promise<Record<string, unknown>> {
     const parsers = this.getParsers();
     const contentType = request.headers.get("content-type");
-    const hasCustomParsers = this.parserClasses !== undefined ||
-      this.parser_classes !== undefined;
+    const hasCustomParsers = this.parserClasses !== undefined;
 
     let parser = selectParser(request, parsers);
 

@@ -5,7 +5,7 @@
  * primary objects used to construct outgoing emails before handing them off
  * to an {@link BaseEmailBackend} for delivery.
  *
- * @module alexi_mail/message
+ * @module @alexi/core/mail/message
  */
 
 import { getMailSetting } from "./settings.ts";

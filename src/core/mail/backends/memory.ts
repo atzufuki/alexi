@@ -23,7 +23,7 @@
  * assertEquals(outbox[0].subject, "Welcome!");
  * ```
  *
- * @module alexi_mail/backends/memory
+ * @module @alexi/core/mail/backends/memory
  */
 
 import { BaseEmailBackend } from "./base.ts";

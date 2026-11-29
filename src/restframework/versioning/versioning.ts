@@ -63,13 +63,13 @@ export interface VersioningConfig {
 export abstract class BaseVersioning {
   /**
    * The default version to use when none is specified.
-   * Override or set via ViewSet.versioning_config.
+   * Override or set via ViewSet.versioningConfig.
    */
   defaultVersion: string | null = null;
 
   /**
    * List of allowed versions. null means all versions are accepted.
-   * Override or set via ViewSet.versioning_config.
+   * Override or set via ViewSet.versioningConfig.
    */
   allowedVersions: string[] | null = null;
 
@@ -148,8 +148,8 @@ export abstract class BaseVersioning {
  * @example ViewSet setup
  * ```ts
  * class UserViewSet extends ModelViewSet {
- *   versioning_class = URLPathVersioning;
- *   versioning_config = {
+ *   versioningClass = URLPathVersioning;
+ *   versioningConfig = {
  *     defaultVersion: "v1",
  *     allowedVersions: ["v1", "v2"],
  *   };
@@ -188,8 +188,8 @@ export class URLPathVersioning extends BaseVersioning {
  * // GET /api/users/?version=v2
  *
  * class UserViewSet extends ModelViewSet {
- *   versioning_class = QueryParameterVersioning;
- *   versioning_config = {
+ *   versioningClass = QueryParameterVersioning;
+ *   versioningConfig = {
  *     defaultVersion: "v1",
  *     allowedVersions: ["v1", "v2"],
  *   };
@@ -281,8 +281,8 @@ function unquoteParamValue(raw: string): string {
  * @example
  * ```ts
  * class UserViewSet extends ModelViewSet {
- *   versioning_class = AcceptHeaderVersioning;
- *   versioning_config = {
+ *   versioningClass = AcceptHeaderVersioning;
+ *   versioningConfig = {
  *     defaultVersion: "1.0",
  *     allowedVersions: ["1.0", "2.0"],
  *   };

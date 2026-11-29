@@ -1,7 +1,7 @@
 /**
  * Tests for ArgumentParser
  *
- * @module @alexi/management/tests/argument_parser
+ * @module @alexi/core/tests/argument_parser_test
  */
 
 import {

@@ -3,7 +3,7 @@
  *
  * Provides registration and discovery of management commands.
  *
- * @module @alexi/management/registry
+ * @module @alexi/core/management/registry
  */
 
 import type {

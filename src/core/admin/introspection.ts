@@ -180,41 +180,58 @@ export function getFieldInfo(name: string, field: Field<unknown>): FieldInfo {
 // =============================================================================
 
 /**
- * Map of field types to admin widget types.
+ * Semantic widget types for rendering admin form fields.
  */
-const FIELD_WIDGET_MAP: Record<string, string> = {
-  AutoField: "admin-input[readonly]",
-  CharField: "admin-input",
-  TextField: "admin-textarea",
-  IntegerField: "admin-input[type=number]",
-  FloatField: "admin-input[type=number]",
-  DecimalField: "admin-input[type=number]",
-  BooleanField: "admin-checkbox",
-  DateField: "admin-input[type=date]",
-  DateTimeField: "admin-input[type=datetime-local]",
-  UUIDField: "admin-input",
-  JSONField: "admin-textarea",
-  BinaryField: "admin-input[type=file]",
-  FileField: "admin-input[type=file]",
-  ImageField: "admin-input[type=file][accept='image/*']",
-  ForeignKey: "admin-foreign-key-select",
-  ManyToManyField: "admin-many-to-many-select",
-  OneToOneField: "admin-foreign-key-select",
+export type AdminWidgetType =
+  | "text"
+  | "readonly"
+  | "textarea"
+  | "number"
+  | "checkbox"
+  | "date"
+  | "datetime"
+  | "file"
+  | "image"
+  | "select"
+  | "foreignKey"
+  | "manyToMany";
+
+/**
+ * Map of ORM field types to semantic admin widget types.
+ */
+const FIELD_WIDGET_MAP: Record<string, AdminWidgetType> = {
+  AutoField: "readonly",
+  CharField: "text",
+  TextField: "textarea",
+  IntegerField: "number",
+  FloatField: "number",
+  DecimalField: "number",
+  BooleanField: "checkbox",
+  DateField: "date",
+  DateTimeField: "datetime",
+  UUIDField: "text",
+  JSONField: "textarea",
+  BinaryField: "file",
+  FileField: "file",
+  ImageField: "image",
+  ForeignKey: "foreignKey",
+  ManyToManyField: "manyToMany",
+  OneToOneField: "foreignKey",
 };
 
 /**
- * Get the appropriate widget type for a field.
+ * Get the appropriate semantic widget type for a field.
  *
  * @param fieldInfo - The field information
- * @returns Widget type string
+ * @returns Semantic widget type string
  */
-export function getWidgetForField(fieldInfo: FieldInfo): string {
+export function getWidgetForField(fieldInfo: FieldInfo): AdminWidgetType {
   // Check for choices - use select widget
   if (
     fieldInfo.options.choices && fieldInfo.options.choices.length > 0 &&
     fieldInfo.type !== "BooleanField"
   ) {
-    return "admin-select";
+    return "select";
   }
 
   // Look up in the widget map
@@ -224,7 +241,7 @@ export function getWidgetForField(fieldInfo: FieldInfo): string {
   }
 
   // Default to text input
-  return "admin-input";
+  return "text";
 }
 
 // =============================================================================

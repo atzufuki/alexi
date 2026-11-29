@@ -3,7 +3,7 @@
  *
  * Mirrors Django's `django.views.generic.base.TemplateView`.
  *
- * @module @alexi/views/views/template_view
+ * @module @alexi/core/views/template_view
  */
 
 import type { TemplateContext } from "../engine/mod.ts";
@@ -37,10 +37,10 @@ import { TemplateResponseMixin } from "./base.ts";
  * }
  *
  * // In urls.ts:
- * path("", HomeView.as_view());
+ * path("", HomeView.asView());
  *
- * // Or pass options directly to as_view():
- * path("about/", TemplateView.as_view({ templateName: "myapp/about.html" }));
+ * // Or pass options directly to asView():
+ * path("about/", TemplateView.asView({ templateName: "myapp/about.html" }));
  * ```
  */
 export class TemplateView extends TemplateResponseMixin {

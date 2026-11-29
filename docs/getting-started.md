@@ -1,24 +1,24 @@
 # Getting Started with Alexi
 
-This guide will help you create your first Alexi project and understand the core
-concepts.
+This guide walks you through creating your first Alexi v2 project and
+understanding its Django-aligned core concepts.
 
 ## Prerequisites
 
 - [Deno 2.0+](https://deno.land/) installed
-- Basic knowledge of TypeScript
+- Basic familiarity with TypeScript
 
 ## Create a New Project
 
-The fastest way to get started is using `@alexi/create`:
+Use `@alexi/create` to scaffold a full-stack project:
 
 ```bash
 deno run -A jsr:@alexi/create my-project
 ```
 
-This creates a full-stack application with a REST API backend, server-side
-rendered templates, a Service Worker for offline support, and a bundled frontend
-asset.
+This generates a complete application with a REST API backend, server-rendered
+Django Template Language (DTL) views, an auto-generated admin panel, a Service
+Worker for offline support, and desktop/mobile entry points.
 
 ### Start Development
 
@@ -27,61 +27,85 @@ cd my-project
 deno task dev
 ```
 
-Open `http://localhost:8000` in your browser.
+Open `http://localhost:8000` in your browser (and `/admin/` for the admin
+panel).
 
 ## Project Structure
 
-```
+```text
 my-project/
 ├── manage.ts                    # Management CLI entry point
-├── deno.jsonc                   # Workspace configuration & import map
+├── deno.jsonc                   # Tasks, import map & compiler options
 ├── project/
-│   ├── http.ts                  # Production entry point (deno serve)
 │   ├── settings.ts              # Development settings
-│   └── production.ts            # Production settings (Deno Deploy)
+│   ├── production.ts            # Production settings (Deno Deploy)
+│   ├── urls.ts                  # Root URL configuration (/admin/ + app)
+│   ├── http.ts                  # Production HTTP entry point (`deno serve`)
+│   ├── webui.ts                 # Desktop WebUI entry point
+│   └── capacitor.ts             # Mobile Capacitor entry point
 └── src/
     └── my-project/              # Unified app
         ├── mod.ts               # Exports + MyProjectConfig
-        ├── models.ts            # Database models
+        ├── admin.ts             # AdminSite & ModelAdmin registrations
+        ├── models.ts            # Database models (UserModel, PostModel)
         ├── serializers.ts       # REST serializers
         ├── viewsets.ts          # REST viewsets
-        ├── urls.ts              # Server URL routing
-        ├── views.ts             # Server-side views
-        ├── migrations/          # Database migrations
+        ├── urls.ts              # App URL routing
+        ├── views.ts             # Class-based & function views
+        ├── templates/           # Shared DTL HTML templates
+        ├── migrations/          # Schema migrations (`Migration` subclasses)
         ├── tests/               # Tests
-        ├── templates/           # HTML templates
+        ├── static/              # Bundled static output
         ├── assets/              # Frontend TypeScript source
         └── workers/             # Service Worker source
 ```
 
 ## Core Concepts
 
-Alexi follows Django's MVT (Model-View-Template) pattern adapted for TypeScript.
+Alexi v2 follows Django's MVT (Model-View-Template) architecture with consistent
+TypeScript `camelCase` public APIs and `UPPER_SNAKE_CASE` settings constants.
 
-### App Configuration
+### App Configuration & `INSTALLED_APPS`
 
-Every Alexi app exports a named `AppConfig` from its `mod.ts`. Register it
-directly in `INSTALLED_APPS` — no factory functions needed:
+Every app exports a named `AppConfig` object from its `mod.ts` and registers it
+directly in `INSTALLED_APPS`:
 
-```typescript
+```ts
 // project/settings.ts
-import { DbConfig } from "@alexi/db";
-import { AuthConfig } from "@alexi/auth";
+import { DbConfig } from "@alexi/core/db";
+import { AuthConfig } from "@alexi/core/auth";
+import { AdminConfig } from "@alexi/core/admin";
+import { StaticfilesConfig } from "@alexi/core/staticfiles";
+import { BundlerConfig } from "@alexi/bundler";
 import { MyProjectConfig } from "@my-project/mod.ts";
 
 export const INSTALLED_APPS = [
+  StaticfilesConfig,
+  BundlerConfig,
   DbConfig,
   AuthConfig,
+  AdminConfig,
   MyProjectConfig,
 ];
 ```
 
+At startup, `@alexi/core/apps` runs two-phase loading: it registers all
+`INSTALLED_APPS` first, then executes each app's `ready()` hook once (for
+example, `AdminConfig.ready()` runs `admin.autodiscover()`).
+
 ### Models
 
-Models define your data structure and provide an ORM for database operations:
+Models live in `models.ts` and import fields and `Model`/`Manager` from
+`@alexi/core/db`:
 
-```typescript
-import { AutoField, BooleanField, CharField, Manager, Model } from "@alexi/db";
+```ts
+import {
+  AutoField,
+  BooleanField,
+  CharField,
+  Manager,
+  Model,
+} from "@alexi/core/db";
 
 export class PostModel extends Model {
   id = new AutoField({ primaryKey: true });
@@ -90,22 +114,61 @@ export class PostModel extends Model {
 
   static objects = new Manager(PostModel);
 
-  static meta = {
+  static override meta = {
     dbTable: "posts",
+    ordering: ["-id"],
   };
 }
 ```
 
+### Views & Templates
+
+Alexi includes Django-style class-based views (`View`, `TemplateView`,
+`ListView`, `DetailView`, `FormView`, `CreateView`, `UpdateView`, `DeleteView`,
+`RedirectView`) mounted via `.asView()`:
+
+```ts
+// src/my-project/views.ts
+import { ListView, TemplateView } from "@alexi/core/views";
+import { PostModel } from "./models.ts";
+
+export class HomeView extends TemplateView {
+  override templateName = "my-project/index.html";
+}
+
+export class PostListView extends ListView<PostModel> {
+  override model = PostModel;
+  override templateName = "my-project/post_list.html";
+  override paginateBy = 20;
+}
+```
+
+```ts
+// src/my-project/urls.ts
+import { path } from "@alexi/core/urls";
+import { HomeView, PostListView } from "./views.ts";
+
+export const urlpatterns = [
+  path("", HomeView.asView(), { name: "home" }),
+  path("posts/", PostListView.asView(), { name: "post-list" }),
+];
+```
+
+DTL templates auto-escape `{{ variable }}` output by default and support
+`{% extends %}`, `{% block %}`, `{% include %}`, `{% for %}`, `{% if %}`,
+`{% with %}`, `{% url %}`, `{% static %}`, `{% csrf_token %}`, and built-in
+filters.
+
 ### Serializers
 
-Serializers handle conversion between model instances and JSON:
+Serializers handle validation and conversion between model instances and JSON:
 
-```typescript
+```ts
 import { ModelSerializer } from "@alexi/restframework";
 import { PostModel } from "./models.ts";
 
 export class PostSerializer extends ModelSerializer {
-  static override Meta = {
+  static override meta = {
     model: PostModel,
     fields: ["id", "title", "published"],
     readOnlyFields: ["id"],
@@ -113,26 +176,23 @@ export class PostSerializer extends ModelSerializer {
 }
 ```
 
-### ViewSets
+### ViewSets & Routers
 
-ViewSets provide CRUD operations for your API:
+ViewSets expose full REST CRUD endpoints, and `DefaultRouter` wires their URLs
+automatically:
 
-```typescript
+```ts
 import { ModelViewSet } from "@alexi/restframework";
 import { PostModel } from "./models.ts";
 import { PostSerializer } from "./serializers.ts";
 
 export class PostViewSet extends ModelViewSet {
-  model = PostModel;
-  serializer_class = PostSerializer;
+  override model = PostModel;
+  override serializerClass = PostSerializer;
 }
 ```
 
-### Routers
-
-Routers automatically generate URL patterns for ViewSets:
-
-```typescript
+```ts
 import { DefaultRouter } from "@alexi/restframework";
 import { PostViewSet } from "./viewsets.ts";
 
@@ -142,139 +202,177 @@ router.register("posts", PostViewSet);
 export const urlpatterns = router.urls;
 ```
 
-## Database Backends
+## Database & Storage Configuration
 
-Alexi supports multiple database backends:
+### Database Backends
 
-| Backend   | Use Case                          |
-| --------- | --------------------------------- |
-| DenoKV    | Server-side persistence (default) |
-| SQLite    | Server-side relational storage    |
-| IndexedDB | Browser-side caching              |
-| REST      | Browser → REST API proxy          |
+| Backend    | Package                             | Use Case                                    |
+| ---------- | ----------------------------------- | ------------------------------------------- |
+| DenoKV     | `@alexi/core/db/backends/denokv`    | Zero-setup server & Deno Deploy persistence |
+| PostgreSQL | `@alexi/db-postgres`                | Production relational SQL database          |
+| SQLite     | `@alexi/db-sqlite`                  | Embedded local relational SQL database      |
+| IndexedDB  | `@alexi/core/db/backends/indexeddb` | Browser / Service Worker offline storage    |
+| REST       | `@alexi/core/db/backends/rest`      | Browser ORM mapped to REST API endpoints    |
 
-### Configuration
-
-```typescript
+```ts
 // project/settings.ts
-import { DenoKVBackend } from "@alexi/db/backends/denokv";
+import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
 
 export const DATABASES = {
   default: new DenoKVBackend({ name: "myapp", path: "./data/myapp.db" }),
 };
 ```
 
-## Management Commands
+### File Storage (`STORAGES`)
 
-Alexi provides Django-style management commands via `manage.ts`:
+Alexi uses Django 4.2+'s `STORAGES` dictionary for media uploads and collected
+static files:
 
-```bash
-# Run development server
-deno task dev
+```ts
+import { FileSystemStorage } from "@alexi/core/storage/backends/filesystem";
+import { StaticFilesStorage } from "@alexi/core/staticfiles";
 
-# Run with custom settings
-deno run -A --unstable-kv manage.ts runserver --settings ./project/settings.ts
+export const MEDIA_ROOT = "./uploads";
+export const MEDIA_URL = "/uploads/";
 
-# Create superuser (requires @alexi/auth)
-deno run -A --unstable-kv manage.ts createsuperuser --settings ./project/settings.ts
-
-# Run migrations
-deno run -A --unstable-kv manage.ts migrate --settings ./project/settings.ts
+export const STORAGES = {
+  default: {
+    BACKEND: new FileSystemStorage({
+      location: MEDIA_ROOT,
+      baseUrl: MEDIA_URL,
+    }),
+  },
+  staticfiles: {
+    BACKEND: new StaticFilesStorage({
+      location: "./static",
+      baseUrl: "/static/",
+    }),
+  },
+};
 ```
 
-## Next Steps
+Swap `FileSystemStorage` for `S3Storage` (`@alexi/core/storage/backends/s3`) or
+`FirebaseStorage` (`@alexi/core/storage/backends/firebase`) in production.
 
-- [Models and ORM](./db/models.md) — Learn about model fields, queries, and
-  relationships
-- [REST Framework](./restframework/viewsets.md) — Build powerful APIs
-- [Filtering](./restframework/filtering.md) — Add query parameter filtering
-- [Scaffolding](./create/scaffolding.md) — Create new projects and apps
+## Management Commands
+
+```bash
+# Development server
+deno task dev
+
+# Create a new app inside your project
+deno run -A --unstable-kv manage.ts startapp blog
+
+# Generate and apply schema migrations
+deno run -A --unstable-kv manage.ts makemigrations my-project --settings ./project/settings.ts
+deno run -A --unstable-kv manage.ts migrate --settings ./project/settings.ts
+
+# Create an admin superuser
+deno run -A --unstable-kv manage.ts createsuperuser --settings ./project/settings.ts
+
+# Bundle frontend & Service Worker assets
+deno task bundle
+
+# Collect static files for production
+deno task collectstatic
+
+# Run production HTTP server
+deno task serve
+```
 
 ## Common Tasks
 
-### Add a New Model
+### Add a New Model & API Endpoint
 
-1. Define the model in `models.ts`:
+1. Define the model in `src/my-project/models.ts`:
 
-```typescript
+```ts
 export class CategoryModel extends Model {
   id = new AutoField({ primaryKey: true });
   name = new CharField({ maxLength: 100 });
 
   static objects = new Manager(CategoryModel);
-  static meta = { dbTable: "categories" };
+  static override meta = { dbTable: "categories" };
 }
 ```
 
-2. Create a serializer in `serializers.ts`:
+2. Create a serializer in `src/my-project/serializers.ts`:
 
-```typescript
+```ts
 export class CategorySerializer extends ModelSerializer {
-  static override Meta = {
+  static override meta = {
     model: CategoryModel,
     fields: ["id", "name"],
+    readOnlyFields: ["id"],
   };
 }
 ```
 
-3. Create a ViewSet in `viewsets.ts`:
+3. Create a ViewSet in `src/my-project/viewsets.ts`:
 
-```typescript
+```ts
 export class CategoryViewSet extends ModelViewSet {
-  model = CategoryModel;
-  serializer_class = CategorySerializer;
+  override model = CategoryModel;
+  override serializerClass = CategorySerializer;
 }
 ```
 
-4. Register in `urls.ts`:
+4. Register it with the router in `src/my-project/urls.ts`:
 
-```typescript
+```ts
 router.register("categories", CategoryViewSet);
 ```
 
-### Add Filtering to an Endpoint
+### Add Filtering & Ordering
 
-```typescript
+```ts
 import {
   ModelViewSet,
   OrderingFilter,
   QueryParamFilterBackend,
+  SearchFilter,
 } from "@alexi/restframework";
 
 export class PostViewSet extends ModelViewSet {
-  model = PostModel;
-  serializer_class = PostSerializer;
+  override model = PostModel;
+  override serializerClass = PostSerializer;
 
-  filterBackends = [new QueryParamFilterBackend(), new OrderingFilter()];
-  filtersetFields = ["published"];
-  orderingFields = ["title", "createdAt"];
+  override filterBackends = [
+    new QueryParamFilterBackend(),
+    new OrderingFilter(),
+    new SearchFilter(),
+  ];
+  override filtersetFields = ["published"];
+  override orderingFields = ["title", "createdAt"];
+  override searchFields = ["title", "content"];
 }
-```
-
-Now you can filter:
-
-```
-GET /api/posts/?published=true
-GET /api/posts/?ordering=-createdAt
 ```
 
 ### Add a Custom Action
 
-```typescript
+```ts
 import { action, ModelViewSet } from "@alexi/restframework";
 import type { ViewSetContext } from "@alexi/restframework";
 
 export class PostViewSet extends ModelViewSet {
-  // ... standard config ...
+  override model = PostModel;
+  override serializerClass = PostSerializer;
 
   @action({ detail: true, methods: ["POST"] })
   async publish(context: ViewSetContext): Promise<Response> {
     const post = await this.getObject(context);
     post.published.set(true);
     await post.save({ updateFields: ["published"] });
-    return Response.json({ status: "published" });
+    return Response.json(await new PostSerializer({ instance: post }).data);
   }
 }
 ```
 
-This creates: `POST /api/posts/:id/publish/`
+This creates `POST /api/posts/:id/publish/`.
+
+## Next Steps
+
+- [Tutorial: Build a Blog App](./tutorial.md)
+- [Django vs Alexi Comparison](./django-comparison.md)
+- [v2 Architecture](./architecture-v2.md)
+- [Deployment Guide](./deployment.md)

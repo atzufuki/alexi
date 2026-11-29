@@ -351,27 +351,27 @@ into `#content` — no full page reload, no flash.
   <body>
     <div id="content"></div>
     <script>
-      if ("serviceWorker" in navigator) {
-        navigator.serviceWorker.register("/sw.js").then((reg) => {
-          function render() {
-            htmx.ajax("GET", location.href, {
-              target: "#content",
-              swap: "innerHTML",
-            });
-          }
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").then((reg) => {
+        function render() {
+          htmx.ajax("GET", location.href, {
+            target: "#content",
+            swap: "innerHTML",
+          });
+        }
 
-          if (navigator.serviceWorker.controller) {
-            // SW already in control — trigger the first HTMX render
-            render();
-          } else {
-            // First visit — wait for the SW to activate, then render
-            const worker = reg.installing || reg.waiting;
-            worker.addEventListener("statechange", function () {
-              if (this.state === "activated") render();
-            });
-          }
-        });
-      }
+        if (navigator.serviceWorker.controller) {
+          // SW already in control — trigger the first HTMX render
+          render();
+        } else {
+          // First visit — wait for the SW to activate, then render
+          const worker = reg.installing || reg.waiting;
+          worker.addEventListener("statechange", function () {
+            if (this.state === "activated") render();
+          });
+        }
+      });
+    }
     </script>
   </body>
 </html>

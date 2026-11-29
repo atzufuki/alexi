@@ -18,7 +18,7 @@
  * The package is runtime-neutral and works anywhere the standard Web `Request`
  * and `Response` APIs are available.
  *
- * @module @alexi/middleware
+ * @module @alexi/core/middleware
  *
  * @example Class-based middleware (recommended)
  * ```ts

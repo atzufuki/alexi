@@ -20,7 +20,7 @@
  * }
  *
  * class ArticleViewSet extends ModelViewSet {
- *   pagination_class = StandardPagination;
+ *   paginationClass = StandardPagination;
  * }
  * ```
  */

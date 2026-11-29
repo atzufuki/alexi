@@ -1,7 +1,7 @@
 /**
  * Type definitions for Alexi Middleware
  *
- * @module @alexi/middleware/types
+ * @module @alexi/core/middleware/types
  */
 
 import type { URLPattern } from "../urls/mod.ts";

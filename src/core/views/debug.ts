@@ -8,7 +8,7 @@
  * `configureSettings()` in `@alexi/core` and falls back to `Deno.env.get("DEBUG") === "true"`
  * when not explicitly configured.
  *
- * @module @alexi/views/debug
+ * @module @alexi/core/views/debug
  */
 
 let _templateDebug: boolean | null = null;

@@ -4,7 +4,7 @@
  * All concrete email backends must extend {@link BaseEmailBackend} and
  * implement {@link BaseEmailBackend.sendMessages}.
  *
- * @module alexi_mail/backends/base
+ * @module @alexi/core/mail/backends/base
  */
 
 import type { EmailMessage } from "../message.ts";

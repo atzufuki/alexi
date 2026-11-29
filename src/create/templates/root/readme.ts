@@ -36,17 +36,23 @@ ${name}/
 ├── manage.ts                 # Django-style management entry point
 ├── deno.jsonc                # Workspace config with tasks and import maps
 ├── project/
-│   └── settings.ts           # Project settings
+│   ├── settings.ts           # Project settings
+│   ├── production.ts         # Production settings (Deno Deploy)
+│   ├── urls.ts               # Root URL configuration (mounts /admin/ + app)
+│   ├── http.ts               # Production HTTP entrypoint (\`deno serve\`)
+│   ├── webui.ts              # Desktop WebUI entrypoint
+│   └── capacitor.ts          # Mobile Capacitor entrypoint
 │
 └── src/
     └── ${name}/              # Unified app
-        ├── app.ts            # Server-side app config
-        ├── mod.ts            # Module exports
-        ├── models.ts         # PostModel
+        ├── mod.ts            # AppConfig & module exports
+        ├── admin.ts          # Admin registrations
+        ├── models.ts         # UserModel & PostModel
         ├── serializers.ts    # PostSerializer
         ├── viewsets.ts       # PostViewSet
-        ├── urls.ts           # /api/posts/ endpoints
+        ├── urls.ts           # App routes & /api/posts/ endpoints
         ├── views.ts          # Server-side views
+        ├── templates/        # Shared DTL templates
         ├── tests/            # Tests
         ├── migrations/       # Database migrations
         ├── static/           # Built static output

@@ -12,7 +12,7 @@
  * the active user model. Authentication-related commands are exposed from the
  * `@alexi/auth/commands` subpath rather than this root entrypoint.
  *
- * @module @alexi/auth
+ * @module @alexi/core/auth
  *
  * @example Define a project user model
  * ```ts

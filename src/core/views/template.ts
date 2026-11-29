@@ -1,35 +1,20 @@
 /**
  * Alexi Views - Template View
  *
- * Django-style template view helper for serving HTML files.
+ * Django-style template view helper for rendering HTML templates via the
+ * Django Template Language (DTL) engine with inheritance, loops, conditionals,
+ * filters, auto-escaping, and context processors.
  *
- * Supports two modes:
+ * ```ts
+ * export const noteListView = templateView({
+ *   templateName: "my-app/note_list.html",
+ *   context: async (request, params) => ({
+ *     notes: await fetchNotes(),
+ *   }),
+ * });
+ * ```
  *
- * 1. **New API** — `templateName` + `context` function.
- *    Uses the full Django-style template engine with inheritance,
- *    loops, conditionals, and variable output.
- *
- *    ```ts
- *    export const noteListView = templateView({
- *      templateName: "my-app/note_list.html",
- *      context: async (request, params) => ({
- *        notes: await fetchNotes(),
- *      }),
- *    });
- *    ```
- *
- * 2. **Legacy API** — `templatePath` + static `context: Record<string, string>`.
- *    Reads a file from disk and performs simple `{{KEY}}` substitution.
- *    Kept for backwards compatibility.
- *
- *    ```ts
- *    templateView({
- *      templatePath: "./src/myapp/templates/index.html",
- *      context: { API_URL: "https://api.example.com" },
- *    })
- *    ```
- *
- * @module @alexi/views/template
+ * @module @alexi/core/views/template
  */
 
 import {
@@ -68,7 +53,7 @@ export type { TemplateContext, TemplateLoader } from "./engine/mod.ts";
 // =============================================================================
 
 /**
- * Context factory function signature for the new templateView API.
+ * Context factory function signature for `templateView`.
  */
 export type ContextFunction = (
   request: Request,
@@ -76,20 +61,13 @@ export type ContextFunction = (
 ) => TemplateContext | Promise<TemplateContext>;
 
 /**
- * Options for `templateView` — supports both the new and legacy APIs.
+ * Options for `templateView`.
  */
-export type TemplateViewOptions =
-  | NewTemplateViewOptions
-  | LegacyTemplateViewOptions;
-
-/**
- * New API: Django-style template engine with template name and context
- * function.
- */
-export interface NewTemplateViewOptions {
+export interface TemplateViewOptions {
   /**
    * Django-style template name, e.g. `"my-app/note_list.html"`.
-   * Resolved via the global `templateRegistry` or an explicit `loader`.
+   * Resolved via the global `globalChainLoader` (`templateRegistry` →
+   * `globalFilesystemLoader`) or an explicit `loader`.
    */
   templateName: string;
 
@@ -108,7 +86,7 @@ export interface NewTemplateViewOptions {
 
   /**
    * Custom template loader.
-   * Defaults to the global `templateRegistry`.
+   * Defaults to the global `globalChainLoader`.
    */
   loader?: TemplateLoader;
 
@@ -136,76 +114,20 @@ export interface NewTemplateViewOptions {
    * `TEMPLATES[0].OPTIONS.contextProcessors`.
    */
   contextProcessors?: ContextProcessor[];
-
-  /** Discriminant — must NOT be set alongside `templateName`. */
-  templatePath?: never;
 }
-
-/**
- * Legacy API: read a file from disk and substitute `{{KEY}}` placeholders.
- *
- * @deprecated Use `templateName` with the new template engine instead.
- */
-export interface LegacyTemplateViewOptions {
-  /**
-   * Path to the template file (relative to project root).
-   * @example "./src/myapp/templates/index.html"
-   */
-  templatePath: string;
-
-  /**
-   * Static context variables to substitute in the template.
-   * Uses `{{KEY}}` syntax (no spaces).
-   */
-  context?: Record<string, string>;
-
-  /**
-   * Content-Type header value.
-   * @default "text/html; charset=utf-8"
-   */
-  contentType?: string;
-
-  /**
-   * Cache-Control header value.
-   * @default "no-cache"
-   */
-  cacheControl?: string;
-
-  /** Discriminant — must NOT be set alongside `templatePath`. */
-  templateName?: never;
-}
-
-// =============================================================================
-// Template Cache (legacy)
-// =============================================================================
-
-const legacyTemplateCache = new Map<string, string>();
 
 // =============================================================================
 // templateView
 // =============================================================================
 
 /**
- * Create a view function that serves an HTML template.
+ * Create a view function that renders a Django-style HTML template.
  *
- * @param options - Template view options (new or legacy API)
+ * @param options - Template view options
  * @returns Request handler `(request, params) => Promise<Response>`
  */
 export function templateView(
   options: TemplateViewOptions,
-): (request: Request, params: Record<string, string>) => Promise<Response> {
-  if ("templateName" in options && options.templateName) {
-    return newTemplateView(options as NewTemplateViewOptions);
-  }
-  return legacyTemplateView(options as LegacyTemplateViewOptions);
-}
-
-// =============================================================================
-// New API implementation
-// =============================================================================
-
-function newTemplateView(
-  options: NewTemplateViewOptions,
 ): (request: Request, params: Record<string, string>) => Promise<Response> {
   const {
     templateName,
@@ -273,87 +195,24 @@ function newTemplateView(
 }
 
 // =============================================================================
-// Legacy API implementation
-// =============================================================================
-
-function legacyTemplateView(
-  options: LegacyTemplateViewOptions,
-): (request: Request, params: Record<string, string>) => Promise<Response> {
-  const {
-    templatePath,
-    contentType = "text/html; charset=utf-8",
-    cacheControl = "no-cache",
-    context = {},
-  } = options;
-
-  return async (): Promise<Response> => {
-    try {
-      let html = legacyTemplateCache.get(templatePath);
-
-      if (!html) {
-        const projectRoot = Deno.cwd();
-        const fullPath = templatePath.startsWith("./")
-          ? `${projectRoot}/${templatePath.slice(2)}`
-          : `${projectRoot}/${templatePath}`;
-
-        html = await Deno.readTextFile(fullPath);
-
-        if (Deno.env.get("DEBUG") !== "true") {
-          legacyTemplateCache.set(templatePath, html);
-        }
-      }
-
-      for (const [key, value] of Object.entries(context)) {
-        html = html.replaceAll(`{{${key}}}`, value);
-      }
-
-      return new Response(html, {
-        status: 200,
-        headers: {
-          "Content-Type": contentType,
-          "Cache-Control": cacheControl,
-        },
-      });
-    } catch (error) {
-      console.error(
-        `[templateView] Failed to load template: ${templatePath}`,
-        error,
-      );
-
-      const message = isTemplateDebug()
-        ? `Template not found: ${templatePath}\n${error}`
-        : "Internal Server Error";
-
-      return new Response(message, {
-        status: 500,
-        headers: { "Content-Type": "text/plain; charset=utf-8" },
-      });
-    }
-  };
-}
-
-// =============================================================================
-// Cache management (legacy)
+// Cache management
 // =============================================================================
 
 /**
- * Clear both the compiled AST template cache and the legacy template file cache.
+ * Clear the compiled AST template cache.
  * Useful for development hot-reloading and test isolation.
  */
 export function clearTemplateCache(): void {
   clearAstCache();
-  legacyTemplateCache.clear();
 }
 
 /**
- * Remove a specific template from the compiled AST caches (global loaders) and
- * legacy template file cache.
+ * Remove a specific template from the compiled AST caches (global loaders).
  *
- * @param templatePath - Template name or path to remove
+ * @param templateName - Template name to invalidate
  */
-export function invalidateTemplate(templatePath: string): void {
-  invalidateAstCache(globalChainLoader, templatePath);
-  invalidateAstCache(templateRegistry, templatePath);
-  invalidateAstCache(globalFilesystemLoader, templatePath);
-  legacyTemplateCache.delete(templatePath);
+export function invalidateTemplate(templateName: string): void {
+  invalidateAstCache(globalChainLoader, templateName);
+  invalidateAstCache(templateRegistry, templateName);
+  invalidateAstCache(globalFilesystemLoader, templateName);
 }

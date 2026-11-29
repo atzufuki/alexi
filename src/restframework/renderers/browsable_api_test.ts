@@ -333,7 +333,7 @@ Deno.test("BrowsableAPIRenderer: singular count label", () => {
 
 Deno.test("ViewSet.asView: returns HTML for Accept: text/html", async () => {
   class HtmlViewSet extends ViewSet {
-    override renderer_classes = [JSONRenderer, BrowsableAPIRenderer];
+    override rendererClasses = [JSONRenderer, BrowsableAPIRenderer];
 
     override async list(_context: ViewSetContext): Promise<Response> {
       return Response.json([{ id: 1 }]);
@@ -357,7 +357,7 @@ Deno.test("ViewSet.asView: returns HTML for Accept: text/html", async () => {
 
 Deno.test("ViewSet.asView: returns JSON when Accept is application/json", async () => {
   class MixedViewSet extends ViewSet {
-    override renderer_classes = [JSONRenderer, BrowsableAPIRenderer];
+    override rendererClasses = [JSONRenderer, BrowsableAPIRenderer];
 
     override async list(_context: ViewSetContext): Promise<Response> {
       return Response.json([{ id: 1 }]);
@@ -379,7 +379,7 @@ Deno.test("ViewSet.asView: returns JSON when Accept is application/json", async 
 
 Deno.test("ViewSet.asView: passes allowed methods to browsable renderer", async () => {
   class AllowedViewSet extends ViewSet {
-    override renderer_classes = [JSONRenderer, BrowsableAPIRenderer];
+    override rendererClasses = [JSONRenderer, BrowsableAPIRenderer];
 
     override async list(_context: ViewSetContext): Promise<Response> {
       return Response.json([]);

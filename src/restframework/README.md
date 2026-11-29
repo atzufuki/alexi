@@ -26,7 +26,7 @@ import {
 import { TodoModel } from "./models.ts";
 
 class TodoSerializer extends ModelSerializer {
-  static Meta = {
+  static meta = {
     model: TodoModel,
     fields: ["id", "title", "completed"],
   };
@@ -34,7 +34,7 @@ class TodoSerializer extends ModelSerializer {
 
 class TodoViewSet extends ModelViewSet {
   model = TodoModel;
-  serializer_class = TodoSerializer;
+  serializerClass = TodoSerializer;
 }
 
 const router = new DefaultRouter();

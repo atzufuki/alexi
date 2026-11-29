@@ -216,23 +216,23 @@ Deno.test("applyVersioning: returns 400 for invalid version", () => {
 // ViewSet integration tests
 // ============================================================================
 
-Deno.test("ViewSet.getVersioning: returns null when no versioning_class", () => {
+Deno.test("ViewSet.getVersioning: returns null when no versioningClass", () => {
   const vs = new ViewSet();
   assertEquals(vs.getVersioning(), null);
 });
 
 Deno.test("ViewSet.getVersioning: returns versioning instance", () => {
   const vs = new ViewSet();
-  vs.versioning_class = URLPathVersioning;
+  vs.versioningClass = URLPathVersioning;
   const versioning = vs.getVersioning();
   assertExists(versioning);
   assertEquals(versioning instanceof URLPathVersioning, true);
 });
 
-Deno.test("ViewSet.getVersioning: applies versioning_config", () => {
+Deno.test("ViewSet.getVersioning: applies versioningConfig", () => {
   const vs = new ViewSet();
-  vs.versioning_class = URLPathVersioning;
-  vs.versioning_config = {
+  vs.versioningClass = URLPathVersioning;
+  vs.versioningConfig = {
     defaultVersion: "v1",
     allowedVersions: ["v1", "v2"],
     versionParam: "ver",
@@ -246,8 +246,8 @@ Deno.test("ViewSet.getVersioning: applies versioning_config", () => {
 
 Deno.test("ViewSet.getVersioning: applies QueryParameterVersioning config", () => {
   const vs = new ViewSet();
-  vs.versioning_class = QueryParameterVersioning;
-  vs.versioning_config = {
+  vs.versioningClass = QueryParameterVersioning;
+  vs.versioningConfig = {
     defaultVersion: "1.0",
     allowedVersions: ["1.0", "2.0"],
     versionParam: "api_version",
@@ -303,10 +303,10 @@ Deno.test("AcceptHeaderVersioning: respects quality q weights across multiple me
   assertEquals(versioning.determineVersion(ctx.request, ctx.params), "2.0");
 });
 
-Deno.test("AcceptHeaderVersioning: supports custom versionParam via versioning_config", () => {
+Deno.test("AcceptHeaderVersioning: supports custom versionParam via versioningConfig", () => {
   const vs = new ViewSet();
-  vs.versioning_class = AcceptHeaderVersioning;
-  vs.versioning_config = {
+  vs.versioningClass = AcceptHeaderVersioning;
+  vs.versioningConfig = {
     defaultVersion: "1",
     allowedVersions: ["1", "2"],
     versionParam: "api_version",
