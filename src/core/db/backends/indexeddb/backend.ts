@@ -160,6 +160,7 @@ import {
   type SchemaEditor,
   type Transaction,
 } from "../backend.ts";
+import { evaluateExpression, isFExpression } from "../../query/f.ts";
 
 // ============================================================================
 // IndexedDB Configuration
@@ -321,8 +322,10 @@ class IndexedDBSchemaEditor implements SchemaEditor {
   }
 
   // deno-lint-ignore require-await
-  async dropTable(model: typeof Model): Promise<void> {
-    const tableName = model.getTableName();
+  async dropTable(modelOrTableName: typeof Model | string): Promise<void> {
+    const tableName = typeof modelOrTableName === "string"
+      ? modelOrTableName
+      : modelOrTableName.getTableName();
 
     if (!this._db.objectStoreNames.contains(tableName)) {
       return;
@@ -344,11 +347,13 @@ class IndexedDBSchemaEditor implements SchemaEditor {
 
   // deno-lint-ignore require-await
   async createIndex(
-    model: typeof Model,
+    modelOrTable: typeof Model | string,
     fields: string[],
-    options?: { name?: string; unique?: boolean },
+    options?: { name?: string; unique?: boolean; where?: string },
   ): Promise<void> {
-    const tableName = model.getTableName();
+    const tableName = typeof modelOrTable === "string"
+      ? modelOrTable
+      : modelOrTable.getTableName();
     const indexName = options?.name ?? `${tableName}_${fields.join("_")}_idx`;
 
     this._pendingChanges.push({
@@ -361,13 +366,21 @@ class IndexedDBSchemaEditor implements SchemaEditor {
   }
 
   // deno-lint-ignore require-await
-  async dropIndex(model: typeof Model, indexName: string): Promise<void> {
-    const tableName = model.getTableName();
+  async dropIndex(
+    modelOrIndexName: typeof Model | string,
+    indexName?: string,
+  ): Promise<void> {
+    const tableName = typeof modelOrIndexName === "string"
+      ? ""
+      : modelOrIndexName.getTableName();
+    const resolvedIndexName = typeof modelOrIndexName === "string"
+      ? modelOrIndexName
+      : (indexName ?? "");
 
     this._pendingChanges.push({
       type: "deleteIndex",
       storeName: tableName,
-      indexName,
+      indexName: resolvedIndexName,
     });
   }
 
@@ -1143,7 +1156,17 @@ export class IndexedDBBackend extends DatabaseBackend {
       let hasError = false;
 
       for (const record of records) {
-        const updated = { ...record, ...values };
+        const resolvedValues: Record<string, unknown> = {};
+        for (const [key, val] of Object.entries(values)) {
+          const col = this.resolveFieldColumnName(instance, key);
+          resolvedValues[col] = isFExpression(val)
+            ? evaluateExpression(val, (fName) => {
+              const refCol = this.resolveFieldColumnName(instance, fName);
+              return record[refCol] ?? record[fName];
+            })
+            : val;
+        }
+        const updated = { ...record, ...resolvedValues };
         const request = store.put(updated);
 
         request.onsuccess = () => {

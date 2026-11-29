@@ -4,8 +4,10 @@
  */
 
 import { Field, FieldOptions } from "./field.ts";
+import { AutoField } from "./types.ts";
 import type { Model } from "../models/model.ts";
-import { getBackend, isInitialized } from "../setup.ts";
+import type { DatabaseBackend } from "../backends/backend.ts";
+import { getBackend, getBackendByName, isInitialized } from "../setup.ts";
 
 export { Field } from "./field.ts";
 export type { FieldOptions } from "./field.ts";
@@ -84,6 +86,19 @@ export interface RelatedQuerySetLike<T> extends AsyncIterable<T> {
 let _modelResolver: ((name: string) => any | undefined) | undefined;
 
 /**
+ * Module-level Model base class injected by ModelRegistry to create
+ * auto-generated ManyToMany through model classes without circular imports.
+ */
+// deno-lint-ignore no-explicit-any
+let _modelBaseClass: any | undefined;
+
+/**
+ * Cache of auto-generated ManyToMany through model classes keyed by table name.
+ */
+// deno-lint-ignore no-explicit-any
+const _autoThroughModels: Map<string, any> = new Map();
+
+/**
  * Set the model resolver function. Called by ModelRegistry during initialization
  * so that ForeignKey and ManyToManyField can lazily resolve string-based model
  * references without a circular import dependency.
@@ -97,6 +112,36 @@ export function setModelResolver(
   _modelResolver = resolver;
 }
 
+/**
+ * Set the base `Model` class constructor for dynamic ManyToMany through models.
+ */
+// deno-lint-ignore no-explicit-any
+export function setModelBase(modelBase: any): void {
+  _modelBaseClass = modelBase;
+}
+
+/**
+ * Metadata describing a `ManyToManyField`'s junction (through) table.
+ */
+export interface ManyToManyThroughInfo {
+  /** Database table name of the junction table. */
+  tableName: string;
+  /** Field name on the through model referencing the source model. */
+  sourceFieldName: string;
+  /** Field name on the through model referencing the target model. */
+  targetFieldName: string;
+  /** Database column name referencing the source model (e.g. `article_id`). */
+  sourceColumn: string;
+  /** Database column name referencing the target model (e.g. `tag_id`). */
+  targetColumn: string;
+  /** The through model class (explicit or auto-generated). */
+  // deno-lint-ignore no-explicit-any
+  throughModel: new () => any;
+  /** The target (related) model class. */
+  // deno-lint-ignore no-explicit-any
+  relatedModel: new () => any;
+}
+
 // ============================================================================
 // ForeignKey Field
 // ============================================================================
@@ -107,13 +152,15 @@ export function setModelResolver(
  * Extends base {@link FieldOptions} with relation-specific behavior such as
  * delete cascades and reverse-relation naming.
  */
-export interface ForeignKeyOptions<T> extends FieldOptions<T> {
+export interface ForeignKeyOptions<T> extends Omit<FieldOptions<T>, "default"> {
   /** Behavior when referenced object is deleted */
   onDelete: OnDelete;
   /** Name of the reverse relation on the related model */
   relatedName?: string;
   /** Field on the related model to reference (defaults to primary key) */
   toField?: string;
+  /** Default value (related model instance, raw FK ID, or factory function) */
+  default?: T | number | string | (() => T | number | string);
 }
 
 /**
@@ -191,7 +238,7 @@ export class ForeignKey<T> extends Field<T> {
    * @param options Delete behavior and reverse-relation options.
    */
   constructor(model: LazyModelRef<T>, options: ForeignKeyOptions<T>) {
-    super(options);
+    super(options as FieldOptions<T>);
     this.relatedModel = model;
     this.onDelete = options.onDelete;
     this.relatedName = options.relatedName;
@@ -609,6 +656,116 @@ export class ManyToManyField<T> extends Field<T[]> {
 
   private _resolvedModel?: ModelClass<T>;
   private _resolvedThrough?: ModelClass<unknown>;
+  private _manager?: ManyToManyManager<T>;
+
+  /**
+   * Bind a {@link ManyToManyManager} to this field instance (called by Model
+   * during field initialization so both `instance.tags` and `instance.tags_set`
+   * share the same manager and prefetch cache).
+   */
+  setManager(manager: ManyToManyManager<T>): void {
+    this._manager = manager;
+  }
+
+  /**
+   * Return the bound {@link ManyToManyManager} if initialized on a model instance.
+   */
+  getManager(): ManyToManyManager<T> | undefined {
+    return this._manager;
+  }
+
+  /** Convenience delegation to the bound {@link ManyToManyManager.all}. */
+  all(): Promise<T[]> {
+    if (!this._manager) {
+      throw new Error(
+        `ManyToManyField '${this._name}' is not bound to a model instance.`,
+      );
+    }
+    return this._manager.all();
+  }
+
+  /** Convenience delegation to the bound {@link ManyToManyManager.add}. */
+  add(...objects: Array<T | unknown>): Promise<void> {
+    if (!this._manager) {
+      throw new Error(
+        `ManyToManyField '${this._name}' is not bound to a model instance.`,
+      );
+    }
+    return this._manager.add(...objects);
+  }
+
+  /** Convenience delegation to the bound {@link ManyToManyManager.remove}. */
+  remove(...objects: Array<T | unknown>): Promise<void> {
+    if (!this._manager) {
+      throw new Error(
+        `ManyToManyField '${this._name}' is not bound to a model instance.`,
+      );
+    }
+    return this._manager.remove(...objects);
+  }
+
+  /** Convenience delegation to the bound {@link ManyToManyManager.clear}. */
+  clear(): Promise<void> {
+    if (!this._manager) {
+      throw new Error(
+        `ManyToManyField '${this._name}' is not bound to a model instance.`,
+      );
+    }
+    return this._manager.clear();
+  }
+
+  /**
+   * Set related objects via the bound {@link ManyToManyManager.set} when
+   * passed an array on an initialized model instance, or update the underlying
+   * field value otherwise.
+   */
+  override set(objects: T[] | null): Promise<void> {
+    if (this._manager && Array.isArray(objects)) {
+      return this._manager.set(objects);
+    }
+    super.set(objects);
+    return Promise.resolve();
+  }
+
+  /** Convenience delegation to the bound {@link ManyToManyManager.set}. */
+  setRelated(objects: Array<T | unknown>): Promise<void> {
+    if (!this._manager) {
+      throw new Error(
+        `ManyToManyField '${this._name}' is not bound to a model instance.`,
+      );
+    }
+    return this._manager.set(objects);
+  }
+
+  /** Convenience delegation to the bound {@link ManyToManyManager.count}. */
+  count(): Promise<number> {
+    if (!this._manager) {
+      throw new Error(
+        `ManyToManyField '${this._name}' is not bound to a model instance.`,
+      );
+    }
+    return this._manager.count();
+  }
+
+  /** Convenience delegation to the bound {@link ManyToManyManager.exists}. */
+  exists(): Promise<boolean> {
+    if (!this._manager) {
+      throw new Error(
+        `ManyToManyField '${this._name}' is not bound to a model instance.`,
+      );
+    }
+    return this._manager.exists();
+  }
+
+  /** Convenience delegation to the bound {@link ManyToManyManager.using}. */
+  using(backend: DatabaseBackend | string): ManyToManyManager<T> {
+    if (!this._manager) {
+      throw new Error(
+        `ManyToManyField '${this._name}' is not bound to a model instance.`,
+      );
+    }
+    return this._manager.using(backend);
+  }
 
   /**
    * Create a many-to-many field.
@@ -692,6 +849,146 @@ export class ManyToManyField<T> extends Field<T[]> {
   }
 
   /**
+   * Resolve metadata for the junction (through) table of this M2M relation.
+   *
+   * Supports both explicit `through` models and auto-generated junction models
+   * matching the table/column naming emitted by SQL schema editors.
+   */
+  getThroughInfo(
+    sourceModel: typeof Model,
+    fieldName?: string,
+  ): ManyToManyThroughInfo | null {
+    const relatedModel = this.getRelatedModel();
+    if (!relatedModel) {
+      return null;
+    }
+
+    const name = fieldName || this._name;
+    const explicitThrough = this.getThroughModel();
+
+    if (explicitThrough) {
+      // Inspect explicit through model's ForeignKey fields to locate source and target FKs
+      // deno-lint-ignore no-explicit-any
+      const throughInst = new (explicitThrough as any)();
+      const throughFields = typeof throughInst.getFields === "function"
+        ? throughInst.getFields()
+        : throughInst;
+
+      let sourceFieldName: string | null = null;
+      let sourceColumn: string | null = null;
+      let targetFieldName: string | null = null;
+      let targetColumn: string | null = null;
+
+      for (
+        const [fName, fVal] of Object.entries(
+          throughFields as Record<string, unknown>,
+        )
+      ) {
+        if (!(fVal instanceof ForeignKey)) continue;
+        const target = fVal.getRelatedModel();
+        const targetName = target
+          ? target.name
+          : typeof fVal.relatedModel === "string"
+          ? fVal.relatedModel
+          : undefined;
+
+        if (!sourceFieldName && targetName === sourceModel.name) {
+          sourceFieldName = fName;
+          sourceColumn = fVal.getColumnName();
+        } else if (!targetFieldName && targetName === relatedModel.name) {
+          targetFieldName = fName;
+          targetColumn = fVal.getColumnName();
+        }
+      }
+
+      if (
+        !sourceFieldName || !sourceColumn || !targetFieldName || !targetColumn
+      ) {
+        throw new Error(
+          `Explicit through model '${explicitThrough.name}' for M2M field '${name}' ` +
+            `must define ForeignKey fields pointing to '${sourceModel.name}' and '${relatedModel.name}'.`,
+        );
+      }
+
+      const tableName =
+        typeof (explicitThrough as unknown as typeof Model).getTableName ===
+            "function"
+          ? (explicitThrough as unknown as typeof Model).getTableName()
+          : explicitThrough.name.toLowerCase() + "s";
+
+      return {
+        tableName,
+        sourceFieldName,
+        targetFieldName,
+        sourceColumn,
+        targetColumn,
+        throughModel: explicitThrough,
+        relatedModel,
+      };
+    }
+
+    // Auto-created junction table matching SQLiteSchemaEditor / PostgresSchemaEditor
+    const sourceTable = sourceModel.getTableName();
+    const tableName = `${sourceTable}_${name}`;
+    const isSelf =
+      relatedModel === (sourceModel as unknown as ModelClass<unknown>);
+    const sourceLower = sourceModel.name.toLowerCase();
+    const targetLower = relatedModel.name.toLowerCase();
+    const sourceFieldName = isSelf ? `from_${sourceLower}` : sourceLower;
+    const targetFieldName = isSelf ? `to_${targetLower}` : targetLower;
+    const sourceColumn = `${sourceFieldName}_id`;
+    const targetColumn = `${targetFieldName}_id`;
+
+    let throughModel = _autoThroughModels.get(tableName);
+    if (!throughModel) {
+      if (!_modelBaseClass) {
+        throw new Error(
+          "ModelRegistry has not been initialized; cannot build auto-through model.",
+        );
+      }
+
+      const BaseModel = _modelBaseClass;
+      const targetModelRef = relatedModel;
+      // Dynamically define a concrete Model subclass for the auto-generated through table
+      class AutoThroughModel extends BaseModel {
+        static meta = { dbTable: tableName };
+        id = new AutoField({ primaryKey: true });
+
+        constructor() {
+          super();
+          // Assign FK fields before _initializeFields() runs
+          // deno-lint-ignore no-explicit-any
+          (this as any)[sourceFieldName] = new ForeignKey(
+            sourceModel as unknown as ModelClass<unknown>,
+            { onDelete: OnDelete.CASCADE },
+          );
+          // deno-lint-ignore no-explicit-any
+          (this as any)[targetFieldName] = new ForeignKey(targetModelRef, {
+            onDelete: OnDelete.CASCADE,
+          });
+        }
+      }
+
+      Object.defineProperty(AutoThroughModel, "name", {
+        value: `${sourceModel.name}_${name}_through`,
+      });
+
+      throughModel = AutoThroughModel;
+      _autoThroughModels.set(tableName, throughModel);
+    }
+
+    return {
+      tableName,
+      sourceFieldName,
+      targetFieldName,
+      sourceColumn,
+      targetColumn,
+      throughModel,
+      relatedModel,
+    };
+  }
+
+  /**
    * ManyToMany fields don't create columns on the model's table
    */
   override contributesToColumns(): boolean {
@@ -767,23 +1064,156 @@ export class ManyToManyField<T> extends Field<T[]> {
 // ============================================================================
 
 /**
- * Manager for ManyToMany relationships
- * Provides methods like add(), remove(), clear(), set()
+ * Manager for ManyToMany relationships.
+ *
+ * Supports forward and reverse relations over both auto-created and explicit
+ * `through` junction tables across SQL and NoSQL backends.
  */
 export class ManyToManyManager<T> {
   private _sourceModel: unknown;
   private _field: ManyToManyField<T>;
   private _cachedItems: T[] | null = null;
+  private _backendOverride?: DatabaseBackend;
+  private _reverseSourceModelClass?: typeof Model;
+  private _reverseFieldName?: string;
 
   /**
    * Create a manager bound to one source instance and one many-to-many field.
    *
    * @param sourceModel Model instance owning the relation.
    * @param field Relation definition used for backend operations.
+   * @param options Optional reverse relation metadata or backend override.
    */
-  constructor(sourceModel: unknown, field: ManyToManyField<T>) {
+  constructor(
+    sourceModel: unknown,
+    field: ManyToManyField<T>,
+    options?: {
+      backend?: DatabaseBackend;
+      reverseSourceModelClass?: typeof Model;
+      reverseFieldName?: string;
+    },
+  ) {
     this._sourceModel = sourceModel;
     this._field = field;
+    this._backendOverride = options?.backend;
+    this._reverseSourceModelClass = options?.reverseSourceModelClass;
+    this._reverseFieldName = options?.reverseFieldName;
+  }
+
+  /**
+   * Return a copy of this manager bound to a specific backend instance or name.
+   */
+  using(backend: DatabaseBackend | string): ManyToManyManager<T> {
+    let resolved: DatabaseBackend;
+    if (typeof backend === "string") {
+      const named = getBackendByName(backend);
+      if (!named) {
+        throw new Error(
+          `Unknown database backend: '${backend}'. ` +
+            `Make sure it is registered in setup({ databases: { ... } }).`,
+        );
+      }
+      resolved = named;
+    } else {
+      resolved = backend;
+    }
+    const mgr = new ManyToManyManager<T>(this._sourceModel, this._field, {
+      backend: resolved,
+      reverseSourceModelClass: this._reverseSourceModelClass,
+      reverseFieldName: this._reverseFieldName,
+    });
+    return mgr;
+  }
+
+  private _resolveBackend(): DatabaseBackend {
+    if (this._backendOverride) {
+      return this._backendOverride;
+    }
+    // deno-lint-ignore no-explicit-any
+    const instBackend = (this._sourceModel as any)?._backend as
+      | DatabaseBackend
+      | undefined;
+    if (instBackend) {
+      return instBackend;
+    }
+    if (isInitialized()) {
+      return getBackend();
+    }
+    throw new Error(
+      "Database not initialized. Call setup() or use .using(backend) before ManyToMany operations.",
+    );
+  }
+
+  private _getSourcePk(): unknown {
+    // deno-lint-ignore no-explicit-any
+    const pk = (this._sourceModel as any)?.pk;
+    if (pk === null || pk === undefined) {
+      throw new Error(
+        "Cannot perform ManyToMany operations on an unsaved model instance without a primary key.",
+      );
+    }
+    return pk;
+  }
+
+  /**
+   * Resolve through-table info taking forward vs. reverse traversal into account.
+   */
+  private _resolveThrough(): {
+    tableName: string;
+    throughModel: new () => Model;
+    myFieldName: string;
+    myColumn: string;
+    otherFieldName: string;
+    otherColumn: string;
+    otherModel: new () => Model;
+  } {
+    const isReverse = Boolean(this._reverseSourceModelClass);
+    const owningModelClass = isReverse
+      ? this._reverseSourceModelClass!
+      : ((this._sourceModel as Model).constructor as typeof Model);
+    const fieldName = isReverse ? this._reverseFieldName : this._field.name;
+
+    const info = this._field.getThroughInfo(owningModelClass, fieldName);
+    if (!info) {
+      throw new Error(
+        `Could not resolve through table for ManyToManyField '${fieldName}'.`,
+      );
+    }
+
+    if (isReverse) {
+      return {
+        tableName: info.tableName,
+        throughModel: info.throughModel,
+        myFieldName: info.targetFieldName,
+        myColumn: info.targetColumn,
+        otherFieldName: info.sourceFieldName,
+        otherColumn: info.sourceColumn,
+        otherModel: owningModelClass as unknown as new () => Model,
+      };
+    }
+
+    return {
+      tableName: info.tableName,
+      throughModel: info.throughModel,
+      myFieldName: info.sourceFieldName,
+      myColumn: info.sourceColumn,
+      otherFieldName: info.targetFieldName,
+      otherColumn: info.targetColumn,
+      otherModel: info.relatedModel,
+    };
+  }
+
+  private _extractPk(obj: unknown): unknown {
+    if (obj !== null && typeof obj === "object" && "pk" in obj) {
+      const pk = (obj as { pk: unknown }).pk;
+      if (pk === null || pk === undefined) {
+        throw new Error(
+          "Cannot add/remove an unsaved model instance without a primary key.",
+        );
+      }
+      return pk;
+    }
+    return obj;
   }
 
   /**
@@ -791,40 +1221,229 @@ export class ManyToManyManager<T> {
    */
   async all(): Promise<T[]> {
     if (this._cachedItems !== null) {
-      return this._cachedItems;
+      return [...this._cachedItems];
     }
-    // This will be implemented with the backend
-    throw new Error("ManyToManyManager.all() requires a database backend");
+
+    const backend = this._resolveBackend();
+    const sourcePk = this._getSourcePk();
+    const through = this._resolveThrough();
+
+    const junctionRows = await backend.execute({
+      model: through.throughModel,
+      filters: [
+        {
+          field: through.myColumn,
+          lookup: "exact",
+          value: sourcePk,
+          negated: false,
+        },
+      ],
+      qFilters: [],
+      ordering: [],
+      selectFields: [],
+      deferFields: [],
+      selectRelated: [],
+      prefetchRelated: [],
+      annotations: {},
+      distinctFields: [],
+      limit: null,
+      offset: null,
+      reversed: false,
+    });
+
+    if (junctionRows.length === 0) {
+      return [];
+    }
+
+    const targetIds: unknown[] = [];
+    for (const row of junctionRows) {
+      const val = row[through.otherColumn] ?? row[through.otherFieldName];
+      if (val !== null && val !== undefined) {
+        targetIds.push(val);
+      }
+    }
+
+    if (targetIds.length === 0) {
+      return [];
+    }
+
+    const sampleOther = new through.otherModel();
+    const otherPkCol = sampleOther.getPrimaryKeyField()?.getColumnName() ??
+      "id";
+
+    const targetRows = await backend.execute({
+      model: through.otherModel,
+      filters: [
+        {
+          field: otherPkCol,
+          lookup: "in",
+          value: targetIds,
+          negated: false,
+        },
+      ],
+      qFilters: [],
+      ordering: [],
+      selectFields: [],
+      deferFields: [],
+      selectRelated: [],
+      prefetchRelated: [],
+      annotations: {},
+      distinctFields: [],
+      limit: null,
+      offset: null,
+      reversed: false,
+    });
+
+    return targetRows.map((row) => {
+      const inst = new through.otherModel();
+      // deno-lint-ignore no-explicit-any
+      (inst as any)._backend = backend;
+      inst.fromDB(row);
+      return inst as unknown as T;
+    });
   }
 
   /**
-   * Add objects to the relationship
+   * Add objects (or raw primary keys) to the relationship.
+   *
+   * Idempotent: existing associations are skipped without error.
    */
-  async add(..._objects: T[]): Promise<void> {
-    // This will be implemented with the backend
-    throw new Error("ManyToManyManager.add() requires a database backend");
+  async add(...objects: Array<T | unknown>): Promise<void> {
+    if (objects.length === 0) return;
+
+    const backend = this._resolveBackend();
+    const sourcePk = this._getSourcePk();
+    const through = this._resolveThrough();
+
+    // Fetch existing target IDs so duplicate adds are idempotent
+    const existingRows = await backend.execute({
+      model: through.throughModel,
+      filters: [
+        {
+          field: through.myColumn,
+          lookup: "exact",
+          value: sourcePk,
+          negated: false,
+        },
+      ],
+      qFilters: [],
+      ordering: [],
+      selectFields: [],
+      deferFields: [],
+      selectRelated: [],
+      prefetchRelated: [],
+      annotations: {},
+      distinctFields: [],
+      limit: null,
+      offset: null,
+      reversed: false,
+    });
+
+    const existingSet = new Set<string>();
+    for (const row of existingRows) {
+      const val = row[through.otherColumn] ?? row[through.otherFieldName];
+      if (val !== null && val !== undefined) {
+        existingSet.add(String(val));
+      }
+    }
+
+    for (const obj of objects) {
+      const targetPk = this._extractPk(obj);
+      const key = String(targetPk);
+      if (existingSet.has(key)) continue;
+
+      const rowInst = new through.throughModel();
+      const fields = rowInst.getFields();
+      fields[through.myFieldName]?.set(sourcePk as never);
+      fields[through.otherFieldName]?.set(targetPk as never);
+      await backend.insert(rowInst);
+      existingSet.add(key);
+    }
+
+    this._cachedItems = null;
   }
 
   /**
-   * Remove objects from the relationship
+   * Remove objects (or raw primary keys) from the relationship.
    */
-  async remove(..._objects: T[]): Promise<void> {
-    // This will be implemented with the backend
-    throw new Error("ManyToManyManager.remove() requires a database backend");
+  async remove(...objects: Array<T | unknown>): Promise<void> {
+    if (objects.length === 0) return;
+
+    const backend = this._resolveBackend();
+    const sourcePk = this._getSourcePk();
+    const through = this._resolveThrough();
+    const targetPks = objects.map((o) => this._extractPk(o));
+
+    await backend.deleteMany({
+      model: through.throughModel,
+      filters: [
+        {
+          field: through.myColumn,
+          lookup: "exact",
+          value: sourcePk,
+          negated: false,
+        },
+        {
+          field: through.otherColumn,
+          lookup: "in",
+          value: targetPks,
+          negated: false,
+        },
+      ],
+      qFilters: [],
+      ordering: [],
+      selectFields: [],
+      deferFields: [],
+      selectRelated: [],
+      prefetchRelated: [],
+      annotations: {},
+      distinctFields: [],
+      limit: null,
+      offset: null,
+      reversed: false,
+    });
+
+    this._cachedItems = null;
   }
 
   /**
-   * Clear all objects from the relationship
+   * Clear all objects from the relationship.
    */
   async clear(): Promise<void> {
-    // This will be implemented with the backend
-    throw new Error("ManyToManyManager.clear() requires a database backend");
+    const backend = this._resolveBackend();
+    const sourcePk = this._getSourcePk();
+    const through = this._resolveThrough();
+
+    await backend.deleteMany({
+      model: through.throughModel,
+      filters: [
+        {
+          field: through.myColumn,
+          lookup: "exact",
+          value: sourcePk,
+          negated: false,
+        },
+      ],
+      qFilters: [],
+      ordering: [],
+      selectFields: [],
+      deferFields: [],
+      selectRelated: [],
+      prefetchRelated: [],
+      annotations: {},
+      distinctFields: [],
+      limit: null,
+      offset: null,
+      reversed: false,
+    });
+
+    this._cachedItems = null;
   }
 
   /**
-   * Set the related objects (replaces existing)
+   * Set the related objects (replaces existing associations).
    */
-  async set(objects: T[]): Promise<void> {
+  async set(objects: Array<T | unknown>): Promise<void> {
     await this.clear();
     if (objects.length > 0) {
       await this.add(...objects);
@@ -832,10 +1451,74 @@ export class ManyToManyManager<T> {
   }
 
   /**
-   * Set cached items (used by prefetch_related)
+   * Count related objects.
+   */
+  async count(): Promise<number> {
+    if (this._cachedItems !== null) {
+      return this._cachedItems.length;
+    }
+
+    const backend = this._resolveBackend();
+    const sourcePk = this._getSourcePk();
+    const through = this._resolveThrough();
+
+    return await backend.count({
+      model: through.throughModel,
+      filters: [
+        {
+          field: through.myColumn,
+          lookup: "exact",
+          value: sourcePk,
+          negated: false,
+        },
+      ],
+      qFilters: [],
+      ordering: [],
+      selectFields: [],
+      deferFields: [],
+      selectRelated: [],
+      prefetchRelated: [],
+      annotations: {},
+      distinctFields: [],
+      limit: null,
+      offset: null,
+      reversed: false,
+    });
+  }
+
+  /**
+   * Return whether any related objects exist.
+   */
+  async exists(): Promise<boolean> {
+    return (await this.count()) > 0;
+  }
+
+  /**
+   * Return synchronously cached items from `prefetchRelated()`, or `[]` if not prefetched.
+   */
+  array(): T[] {
+    return this._cachedItems ? [...this._cachedItems] : [];
+  }
+
+  /**
+   * Check whether items have been populated by `prefetchRelated()`.
+   */
+  isPrefetched(): boolean {
+    return this._cachedItems !== null;
+  }
+
+  /**
+   * Set cached items (used by `prefetchRelated()`).
    */
   setCachedItems(items: T[]): void {
     this._cachedItems = items;
+  }
+
+  /**
+   * Clear any prefetched cache.
+   */
+  clearCache(): void {
+    this._cachedItems = null;
   }
 
   /**
@@ -900,6 +1583,7 @@ export class RelatedManager<T extends Model = Model> {
   private _sourceInstance: unknown;
   private _relatedModel: ModelClass<T>;
   private _fieldName: string;
+  private _prefetchedItems: T[] | null = null;
 
   /**
    * Create a new RelatedManager
@@ -916,6 +1600,34 @@ export class RelatedManager<T extends Model = Model> {
     this._sourceInstance = sourceInstance;
     this._relatedModel = relatedModel;
     this._fieldName = fieldName;
+  }
+
+  /**
+   * Populate prefetched items (called by `QuerySet.prefetchRelated()`).
+   */
+  setPrefetchedItems(items: T[]): void {
+    this._prefetchedItems = items;
+  }
+
+  /**
+   * Whether this reverse relation has been populated via `prefetchRelated()`.
+   */
+  isPrefetched(): boolean {
+    return this._prefetchedItems !== null;
+  }
+
+  /**
+   * Clear any prefetched cache so subsequent queries hit the database.
+   */
+  clearPrefetchCache(): void {
+    this._prefetchedItems = null;
+  }
+
+  /**
+   * Return prefetched related objects synchronously, or `[]` if not prefetched.
+   */
+  array(): T[] {
+    return this._prefetchedItems ? [...this._prefetchedItems] : [];
   }
 
   /**
@@ -939,6 +1651,11 @@ export class RelatedManager<T extends Model = Model> {
   /**
    * Get all related objects as a QuerySet
    *
+   * If this relation was populated by `prefetchRelated()`, returns an
+   * already-fetched QuerySet backed by the prefetched items so `.fetch()`,
+   * `.filter()`, `.first()`, `.last()`, and iteration perform zero additional
+   * database queries.
+   *
    * @returns QuerySet filtered to objects related to the source instance
    *
    * @example
@@ -956,6 +1673,14 @@ export class RelatedManager<T extends Model = Model> {
     const backend = this._getBackend();
     if (backend) {
       qs = qs.using(backend);
+    }
+    if (this._prefetchedItems !== null) {
+      // Pre-populate the QuerySet cache so fetch()/filter()/first()/last()
+      // reuse prefetched objects with zero extra DB queries.
+      // deno-lint-ignore no-explicit-any
+      (qs as any)._cache = [...this._prefetchedItems];
+      // deno-lint-ignore no-explicit-any
+      (qs as any)._isFetched = true;
     }
     return qs;
   }
@@ -1052,6 +1777,7 @@ export class RelatedManager<T extends Model = Model> {
    * ```
    */
   async create(data: Partial<Record<string, unknown>>): Promise<T> {
+    // deno-lint-ignore no-explicit-any
     const sourcePk = (this._sourceInstance as any).pk;
     const createData = {
       ...data,
@@ -1063,6 +1789,7 @@ export class RelatedManager<T extends Model = Model> {
     if (backend) {
       manager = manager.using(backend);
     }
+    this._prefetchedItems = null;
     return manager.create(createData);
   }
 
@@ -1153,6 +1880,9 @@ export class RelatedManager<T extends Model = Model> {
    * ```
    */
   async count(): Promise<number> {
+    if (this._prefetchedItems !== null) {
+      return this._prefetchedItems.length;
+    }
     return this.all().count();
   }
 
@@ -1162,6 +1892,9 @@ export class RelatedManager<T extends Model = Model> {
    * @returns true if at least one related object exists
    */
   async exists(): Promise<boolean> {
+    if (this._prefetchedItems !== null) {
+      return this._prefetchedItems.length > 0;
+    }
     return this.all().exists();
   }
 

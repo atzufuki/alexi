@@ -9,6 +9,13 @@
 import type { Model } from "../models/model.ts";
 import { ModelRegistry } from "../models/model.ts";
 import { ForeignKey } from "../fields/relations.ts";
+import {
+  type AtomicOptions,
+  getActiveTransaction,
+  registerOnCommit,
+  runAtomic,
+} from "../transaction.ts";
+import { evaluateExpression, isFExpression } from "../query/f.ts";
 import type {
   Aggregations,
   CompiledQuery,
@@ -62,28 +69,37 @@ export interface Transaction {
   rollback(): Promise<void>;
   /** Whether the transaction is active */
   isActive: boolean;
+  /** Create a named savepoint within this transaction (SQL backends) */
+  savepoint?(name: string): Promise<void>;
+  /** Release (commit) a named savepoint (SQL backends) */
+  releaseSavepoint?(name: string): Promise<void>;
+  /** Roll back to a named savepoint without aborting the outer transaction (SQL backends) */
+  rollbackToSavepoint?(name: string): Promise<void>;
 }
 
 /**
- * Schema editor interface for database migrations
+ * Unified schema editor interface for database DDL and migrations.
  */
 export interface SchemaEditor {
   /** Create a table for a model */
   createTable(model: typeof Model): Promise<void>;
-  /** Drop a table for a model */
-  dropTable(model: typeof Model): Promise<void>;
-  /** Add a field to an existing table */
+  /** Drop a table by model class or table name */
+  dropTable(modelOrTableName: typeof Model | string): Promise<void>;
+  /** Add a field from a model to an existing table */
   addField(model: typeof Model, fieldName: string): Promise<void>;
-  /** Remove a field from a table */
+  /** Remove a field from a model's table */
   removeField(model: typeof Model, fieldName: string): Promise<void>;
-  /** Create an index */
+  /** Create an index on a model or table */
   createIndex(
-    model: typeof Model,
+    modelOrTable: typeof Model | string,
     fields: string[],
-    options?: { name?: string; unique?: boolean },
+    options?: { name?: string; unique?: boolean; where?: string },
   ): Promise<void>;
-  /** Drop an index */
-  dropIndex(model: typeof Model, indexName: string): Promise<void>;
+  /** Drop an index by (model, indexName) or (indexName) */
+  dropIndex(
+    modelOrIndexName: typeof Model | string,
+    indexName?: string,
+  ): Promise<void>;
 }
 
 // ============================================================================
@@ -312,25 +328,54 @@ export abstract class DatabaseBackend {
   // ============================================================================
 
   /**
+   * Whether this backend supports executing DDL statements inside transactions
+   * (e.g. `CREATE TABLE` / `ALTER TABLE` rolled back on error).
+   *
+   * SQL backends (SQLite, PostgreSQL) override this to `true`.
+   */
+  get supportsTransactionalDDL(): boolean {
+    return false;
+  }
+
+  /**
    * Begin a new transaction
    */
   abstract beginTransaction(): Promise<Transaction>;
 
   /**
-   * Execute a function within a transaction
-   * Automatically commits on success, rolls back on error
+   * Return the active context-bound transaction for this backend if running
+   * inside an {@link atomic} block, or `undefined` otherwise.
    */
-  async atomic<R>(fn: () => Promise<R>): Promise<R> {
-    const transaction = await this.beginTransaction();
+  getActiveTransaction(): Transaction | undefined {
+    return getActiveTransaction(this);
+  }
 
-    try {
-      const result = await fn();
-      await transaction.commit();
-      return result;
-    } catch (error) {
-      await transaction.rollback();
-      throw error;
-    }
+  /**
+   * Execute a function within a context-bound transaction.
+   *
+   * - Automatically commits on success and rolls back on error.
+   * - Nested `atomic()` calls on the same backend automatically use SQL
+   *   `SAVEPOINT` / `RELEASE SAVEPOINT` / `ROLLBACK TO SAVEPOINT` when
+   *   supported by the backend (unless `options.savepoint === false`).
+   * - Queued {@link onCommit} callbacks run after the outermost transaction
+   *   commits and are discarded if the transaction (or enclosing savepoint)
+   *   rolls back.
+   */
+  async atomic<R>(
+    fn: () => Promise<R>,
+    options?: AtomicOptions,
+  ): Promise<R> {
+    return await runAtomic(this, fn, options);
+  }
+
+  /**
+   * Register a callback to execute after the current transaction commits.
+   *
+   * If no transaction is currently active for this backend, the callback is
+   * executed immediately.
+   */
+  onCommit(callback: () => void | Promise<void>): void {
+    registerOnCommit(this, callback);
   }
 
   // ============================================================================
@@ -436,10 +481,16 @@ export abstract class DatabaseBackend {
   ): boolean {
     for (const filter of filters) {
       const fieldValue = this.getNestedValue(record, filter.field);
+      const compareValue = isFExpression(filter.value)
+        ? evaluateExpression(
+          filter.value,
+          (fName) => this.getNestedValue(record, fName),
+        )
+        : filter.value;
       const matches = this.evaluateLookup(
         fieldValue,
         filter.lookup,
-        filter.value,
+        compareValue,
       );
 
       // If filter is negated, invert the match result

@@ -65,15 +65,26 @@ export const DbConfig: AppConfig = {
 // Models
 // ============================================================================
 
-export { Model, ModelRegistry } from "./models/mod.ts";
+export {
+  Collector,
+  isAbstractModel,
+  Model,
+  ModelRegistry,
+  ProtectedError,
+} from "./models/mod.ts";
 export type {
+  CollectorDeleteResult,
+  IncomingForeignKeyDef,
   IndexDefinition,
   ModelData,
   ModelMeta,
   ModelOperationOptions,
   PartialModelData,
+  ReverseManyToManyDef,
   ReverseRelationDef,
 } from "./models/mod.ts";
+
+export { ValidationError } from "../exceptions/mod.ts";
 
 export {
   DoesNotExist,
@@ -131,6 +142,7 @@ export type {
   ForeignKeyOptions,
   LazyModelRef,
   ManyToManyFieldOptions,
+  ManyToManyThroughInfo,
   ModelClass,
   RelatedQuerySetLike,
 } from "./fields/mod.ts";
@@ -144,6 +156,23 @@ export type { SaveResult } from "./query/mod.ts";
 
 export { andQ, orQ, Q, q } from "./query/mod.ts";
 export type { QConnector, ResolvedQ } from "./query/mod.ts";
+
+// F expressions
+export {
+  CombinedExpression,
+  compileExpressionToSQL,
+  evaluateExpression,
+  F,
+  f,
+  FExpression,
+  isFExpression,
+} from "./query/mod.ts";
+export type {
+  ArithmeticOperator,
+  ExpressionNode,
+  ExpressionOperand,
+  FFactory,
+} from "./query/mod.ts";
 
 // Aggregation functions
 export { Avg, Count, Max, Min, Sum } from "./query/mod.ts";
@@ -173,6 +202,18 @@ export type {
   SchemaEditor,
   Transaction,
 } from "./backends/backend.ts";
+
+// ============================================================================
+// Transactions
+// ============================================================================
+
+export { atomic, onCommit } from "./transaction.ts";
+export type {
+  AtomicOptions,
+  OnCommitOptions,
+  TopLevelAtomicOptions,
+  TransactionContext,
+} from "./transaction.ts";
 
 // ============================================================================
 // Setup & Configuration

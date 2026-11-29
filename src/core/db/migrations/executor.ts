@@ -130,7 +130,14 @@ export class MigrationExecutor {
   // ==========================================================================
 
   /**
-   * Plan what migrations need to be applied/unapplied
+   * Plan what migrations need to be applied/unapplied, respecting cross-app
+   * dependency graphs in both forward and backward directions.
+   *
+   * - Forward (`plan()` / `plan({ appLabel })` / `plan({ to })`): includes
+   *   all transitive unapplied dependencies across all apps in topological order.
+   * - Backward (`to: "zero"` or rolling back to an already-applied target):
+   *   includes all transitive applied dependents across all apps in reverse
+   *   topological order.
    *
    * @param options - Planning options
    */
@@ -143,56 +150,122 @@ export class MigrationExecutor {
 
     const allMigrations = this._loader.getOrderedMigrations();
 
-    // Filter by app if specified
-    let targetMigrations = allMigrations;
-    if (options?.appLabel) {
-      targetMigrations = allMigrations.filter(
-        (m) => m.appLabel === options.appLabel,
-      );
-    }
+    // Helper: collect a migration and all its transitive dependencies
+    const collectDependencies = (
+      seeds: LoadedMigration[],
+    ): Set<string> => {
+      const result = new Set<string>();
+      const queue = seeds.map((m) => m.migration.getFullName());
+      while (queue.length > 0) {
+        const current = queue.shift()!;
+        if (result.has(current)) continue;
+        result.add(current);
+        for (const dep of this._loader.getDependencies(current)) {
+          const depName = dep.migration.getFullName();
+          if (!result.has(depName)) {
+            queue.push(depName);
+          }
+        }
+      }
+      return result;
+    };
 
-    // Determine target state
+    // Helper: collect a set of migrations and all their transitive dependents
+    const collectDependents = (
+      seeds: LoadedMigration[],
+    ): Set<string> => {
+      const result = new Set<string>();
+      const queue = seeds.map((m) => m.migration.getFullName());
+      while (queue.length > 0) {
+        const current = queue.shift()!;
+        if (result.has(current)) continue;
+        result.add(current);
+        for (const dep of this._loader.getDependents(current)) {
+          const depName = dep.migration.getFullName();
+          if (!result.has(depName)) {
+            queue.push(depName);
+          }
+        }
+      }
+      return result;
+    };
+
+    // Case 1: Roll back to "zero" (all apps, or a specific app + its cross-app dependents)
     if (options?.to === "zero") {
-      // Roll back all migrations
+      let toUnapplySet: Set<string>;
+      if (options.appLabel) {
+        const appApplied = allMigrations.filter(
+          (m) =>
+            m.appLabel === options.appLabel &&
+            appliedSet.has(m.migration.getFullName()),
+        );
+        toUnapplySet = collectDependents(appApplied);
+      } else {
+        toUnapplySet = new Set(
+          allMigrations
+            .map((m) => m.migration.getFullName())
+            .filter((name) => appliedSet.has(name)),
+        );
+      }
+
+      const toUnapply = allMigrations
+        .filter((m) => {
+          const fn = m.migration.getFullName();
+          return toUnapplySet.has(fn) && appliedSet.has(fn);
+        })
+        .reverse();
+
       return {
         toApply: [],
-        toUnapply: targetMigrations
-          .filter((m) => appliedSet.has(m.migration.getFullName()))
-          .reverse(),
-        totalOperations: targetMigrations.filter((m) =>
-          appliedSet.has(m.migration.getFullName())
-        ).length,
+        toUnapply,
+        totalOperations: toUnapply.length,
       };
     }
 
+    // Case 2: Migrate to a specific target migration
     if (options?.to) {
-      // Migrate to a specific target
-      const targetIndex = targetMigrations.findIndex(
+      const candidates = options.appLabel
+        ? allMigrations.filter((m) => m.appLabel === options.appLabel)
+        : allMigrations;
+
+      const target = candidates.find(
         (m) =>
           m.migration.getFullName() === options.to ||
           m.migration.name === options.to,
       );
 
-      if (targetIndex === -1) {
+      if (!target) {
         throw new Error(`Migration '${options.to}' not found`);
       }
 
-      const toApply: LoadedMigration[] = [];
-      const toUnapply: LoadedMigration[] = [];
+      const targetApp = options.appLabel ?? target.appLabel;
 
-      for (let i = 0; i <= targetIndex; i++) {
-        const m = targetMigrations[i];
-        if (!appliedSet.has(m.migration.getFullName())) {
-          toApply.push(m);
-        }
-      }
+      // Forward closure: target + all its transitive dependencies across apps
+      const neededForward = collectDependencies([target]);
+      const toApply = allMigrations.filter((m) => {
+        const fn = m.migration.getFullName();
+        return neededForward.has(fn) && !appliedSet.has(fn);
+      });
 
-      for (let i = targetMigrations.length - 1; i > targetIndex; i--) {
-        const m = targetMigrations[i];
-        if (appliedSet.has(m.migration.getFullName())) {
-          toUnapply.push(m);
-        }
-      }
+      // Backward closure: any applied migration in targetApp that is NOT in
+      // target's forward closure (i.e. comes after target in that app), PLUS
+      // any transitive applied dependents across all apps.
+      const appPostTargetApplied = allMigrations.filter((m) => {
+        const fn = m.migration.getFullName();
+        return (
+          m.appLabel === targetApp &&
+          !neededForward.has(fn) &&
+          appliedSet.has(fn)
+        );
+      });
+
+      const unapplyClosure = collectDependents(appPostTargetApplied);
+      const toUnapply = allMigrations
+        .filter((m) => {
+          const fn = m.migration.getFullName();
+          return unapplyClosure.has(fn) && appliedSet.has(fn);
+        })
+        .reverse();
 
       return {
         toApply,
@@ -201,8 +274,26 @@ export class MigrationExecutor {
       };
     }
 
-    // Apply all pending migrations
-    const toApply = targetMigrations.filter(
+    // Case 3: Apply all pending migrations for a specific app (including cross-app dependencies)
+    if (options?.appLabel) {
+      const appMigrations = allMigrations.filter(
+        (m) => m.appLabel === options.appLabel,
+      );
+      const closure = collectDependencies(appMigrations);
+      const toApply = allMigrations.filter((m) => {
+        const fn = m.migration.getFullName();
+        return closure.has(fn) && !appliedSet.has(fn);
+      });
+
+      return {
+        toApply,
+        toUnapply: [],
+        totalOperations: toApply.length,
+      };
+    }
+
+    // Case 4: Apply all pending migrations across all apps in topological order
+    const toApply = allMigrations.filter(
       (m) => !appliedSet.has(m.migration.getFullName()),
     );
 
@@ -308,18 +399,33 @@ export class MigrationExecutor {
         options,
       );
 
-      // Run forwards
+      // Run forwards (inside a transaction when supported and migration.atomic !== false)
       if (!options?.dryRun) {
-        await migration.forwards(schemaEditor);
+        const useTx = migration.atomic !== false &&
+          this._backend.supportsTransactionalDDL;
 
-        // Record deprecations
-        const deprecations = schemaEditor.getDeprecations();
-        if (deprecations.length > 0) {
-          await this._deprecationRecorder.recordMany(deprecations);
+        const runWork = async (): Promise<void> => {
+          await migration.forwards(schemaEditor);
+
+          // Record deprecations
+          const deprecations = schemaEditor.getDeprecations();
+          if (deprecations.length > 0) {
+            await this._deprecationRecorder.recordMany(deprecations);
+          }
+
+          // Record the migration
+          await this._recorder.recordApplied(fullName, loaded.appLabel);
+        };
+
+        if (useTx) {
+          // Ensure tracking tables exist outside the migration transaction so
+          // a rollback does not drop the tracking table itself.
+          await this._recorder.ensureTable();
+          await this._deprecationRecorder.ensureTable();
+          await this._backend.atomic(runWork);
+        } else {
+          await runWork();
         }
-
-        // Record the migration
-        await this._recorder.recordApplied(fullName, loaded.appLabel);
       }
 
       const duration = Date.now() - startTime;
@@ -390,38 +496,51 @@ export class MigrationExecutor {
       );
 
       if (!options?.dryRun) {
-        if (migration.backwards) {
-          // Explicit backwards() — use it directly
-          await migration.backwards(schemaEditor);
-        } else {
-          // Auto-reversal: record the forwards() operation log without
-          // executing SQL, then replay in reverse using autoReverse()
-          const recordingEditor = this._createSchemaEditor(migration.name, {
-            ...options,
-            recordOnly: true,
-            verbosity: 0,
-          });
-          await migration.forwards(recordingEditor);
-          const log = recordingEditor.getOperationLog();
+        const useTx = migration.atomic !== false &&
+          this._backend.supportsTransactionalDDL;
 
-          if (recordingEditor.hasRawSQL()) {
-            throw new Error(
-              `Cannot auto-reverse ${fullName}: forwards() contains executeSQL() calls. ` +
-                `Override backwards() manually or use DataMigration.`,
-            );
+        const runWork = async (): Promise<void> => {
+          if (migration.backwards) {
+            // Explicit backwards() — use it directly
+            await migration.backwards(schemaEditor);
+          } else {
+            // Auto-reversal: record the forwards() operation log without
+            // executing SQL, then replay in reverse using autoReverse()
+            const recordingEditor = this._createSchemaEditor(migration.name, {
+              ...options,
+              recordOnly: true,
+              verbosity: 0,
+            });
+            await migration.forwards(recordingEditor);
+            const log = recordingEditor.getOperationLog();
+
+            if (recordingEditor.hasRawSQL()) {
+              throw new Error(
+                `Cannot auto-reverse ${fullName}: forwards() contains executeSQL() calls. ` +
+                  `Override backwards() manually or use DataMigration.`,
+              );
+            }
+
+            await schemaEditor.autoReverse(log);
           }
 
-          await schemaEditor.autoReverse(log);
-        }
+          // Record deprecations produced by backwards() / autoReverse()
+          const deprecations = schemaEditor.getDeprecations();
+          if (deprecations.length > 0) {
+            await this._deprecationRecorder.recordMany(deprecations);
+          }
 
-        // Record deprecations produced by backwards() / autoReverse()
-        const deprecations = schemaEditor.getDeprecations();
-        if (deprecations.length > 0) {
-          await this._deprecationRecorder.recordMany(deprecations);
-        }
+          // Remove the migration record
+          await this._recorder.recordUnapplied(fullName);
+        };
 
-        // Remove the migration record
-        await this._recorder.recordUnapplied(fullName);
+        if (useTx) {
+          await this._recorder.ensureTable();
+          await this._deprecationRecorder.ensureTable();
+          await this._backend.atomic(runWork);
+        } else {
+          await runWork();
+        }
       }
 
       const duration = Date.now() - startTime;
@@ -517,34 +636,40 @@ export class MigrationExecutor {
   }
 
   /**
+   * Resolve the unified backend schema editor for migrations and cleanup.
+   */
+  private _getBackendSchemaEditor(
+    migrationName: string,
+    options?: MigrationOptions & { recordOnly?: boolean },
+  ): IBackendSchemaEditor {
+    if (this._schemaEditorFactory) {
+      return this._schemaEditorFactory(
+        this._backend,
+        migrationName,
+        options,
+      );
+    }
+
+    const b = this._backend as unknown as {
+      getMigrationSchemaEditor?: (
+        opts?: { dryRun?: boolean },
+      ) => IBackendSchemaEditor;
+    };
+    if (typeof b.getMigrationSchemaEditor === "function") {
+      return b.getMigrationSchemaEditor({ dryRun: options?.dryRun });
+    }
+    return this._backend
+      .getSchemaEditor() as unknown as IBackendSchemaEditor;
+  }
+
+  /**
    * Create a schema editor for a migration
    */
   private _createSchemaEditor(
     migrationName: string,
     options?: MigrationOptions & { recordOnly?: boolean },
   ): MigrationSchemaEditor {
-    // Get backend schema editor
-    let backendEditor: IBackendSchemaEditor;
-
-    if (this._schemaEditorFactory) {
-      backendEditor = this._schemaEditorFactory(
-        this._backend,
-        migrationName,
-        options,
-      );
-    } else {
-      // Use the backend's migration-aware schema editor when available,
-      // falling back to the legacy schema editor cast for unknown backends.
-      const b = this._backend as unknown as {
-        getMigrationSchemaEditor?: () => IBackendSchemaEditor;
-      };
-      if (typeof b.getMigrationSchemaEditor === "function") {
-        backendEditor = b.getMigrationSchemaEditor();
-      } else {
-        backendEditor = this._backend
-          .getSchemaEditor() as unknown as IBackendSchemaEditor;
-      }
-    }
+    const backendEditor = this._getBackendSchemaEditor(migrationName, options);
 
     return new MigrationSchemaEditor(
       this._backend,
@@ -559,10 +684,11 @@ export class MigrationExecutor {
   // ==========================================================================
 
   /**
-   * Clean up deprecated items older than a certain age
+   * Clean up deprecated items older than a certain age.
    *
-   * This permanently deletes deprecated tables and columns.
-   * Use with caution!
+   * Permanently deletes deprecated tables and columns using the backend's
+   * unified schema editor (works identically across SQLite, PostgreSQL, and
+   * DenoKV without dialect-specific raw SQL).
    *
    * @param options - Cleanup options
    */
@@ -573,51 +699,59 @@ export class MigrationExecutor {
   }): Promise<void> {
     const minAgeDays = options?.minAgeDays ?? 30;
     const dryRun = options?.dryRun ?? false;
+    const silent = options?.verbosity === 0;
 
     const pending = await this._deprecationRecorder.getPendingCleanup(
       minAgeDays,
     );
 
     if (pending.length === 0) {
-      console.log("No deprecations ready for cleanup.");
+      if (!silent) {
+        console.log("No deprecations ready for cleanup.");
+      }
       return;
     }
 
-    console.log(`Found ${pending.length} deprecations ready for cleanup:`);
+    if (!silent) {
+      console.log(`Found ${pending.length} deprecations ready for cleanup:`);
+    }
+
+    const backendEditor = this._getBackendSchemaEditor("cleanup", { dryRun });
 
     for (const dep of pending) {
       const ageInDays = Math.floor(
         (Date.now() - dep.deprecatedAt.getTime()) / (1000 * 60 * 60 * 24),
       );
 
-      console.log(
-        `  ${dep.type}: ${dep.deprecatedName} (${ageInDays} days old)`,
-      );
+      if (!silent) {
+        console.log(
+          `  ${dep.type}: ${dep.deprecatedName} (${ageInDays} days old)`,
+        );
+      }
 
       if (!dryRun) {
-        // Actually drop the deprecated item
-        const schemaEditor = this._backend.getSchemaEditor();
-
         if (dep.type === "model") {
-          // Drop the deprecated table
-          await this._backend.executeRaw(
-            `DROP TABLE IF EXISTS "${dep.deprecatedName}" CASCADE`,
-          );
+          if (await backendEditor.tableExists(dep.deprecatedName)) {
+            await backendEditor.dropTable(dep.deprecatedName);
+          }
         } else {
-          // Drop the deprecated column
-          await this._backend.executeRaw(
-            `ALTER TABLE "${dep.tableName}" DROP COLUMN IF EXISTS "${dep.deprecatedName}"`,
-          );
+          if (
+            await backendEditor.columnExists(dep.tableName, dep.deprecatedName)
+          ) {
+            await backendEditor.dropColumn(dep.tableName, dep.deprecatedName);
+          }
         }
 
         // Mark as cleaned up
         await this._deprecationRecorder.markCleanedUp(dep.deprecatedName);
 
-        console.log(`    Cleaned up ${dep.deprecatedName}`);
+        if (!silent) {
+          console.log(`    Cleaned up ${dep.deprecatedName}`);
+        }
       }
     }
 
-    if (dryRun) {
+    if (dryRun && !silent) {
       console.log("\n(Dry run - no changes made)");
     }
   }

@@ -364,7 +364,18 @@ export class MigrationLoader {
 
     // First pass: create nodes
     for (const [fullName, loaded] of this._migrations) {
-      const dependencies = loaded.migration.getResolvedDependencies();
+      const dependencies = loaded.migration.dependencies.map((dep) => {
+        const [app, name] = loaded.migration.parseDependency(dep);
+        const qualified = `${app}.${name}`;
+        if (this._migrations.has(qualified)) {
+          return qualified;
+        }
+        // Fallback: allow cross-app dot-notation string dependencies like "auth.0001_initial"
+        if (typeof dep === "string" && this._migrations.has(dep)) {
+          return dep;
+        }
+        return qualified;
+      });
 
       this._graph.set(fullName, {
         migration: loaded,

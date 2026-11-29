@@ -11,11 +11,14 @@
  * @module
  */
 
-import type { Model } from "../models/model.ts";
+import { type Model, ModelRegistry } from "../models/model.ts";
+import { Collector } from "../models/collector.ts";
 import type { DatabaseBackend } from "../backends/backend.ts";
 import { DoesNotExist, MultipleObjectsReturned } from "../models/manager.ts";
 import { getBackend, getBackendByName, isInitialized } from "../setup.ts";
 import { Q, type ResolvedQ } from "./q.ts";
+import { evaluateExpression, isFExpression } from "./f.ts";
+import { postDelete, preDelete } from "../../signals/mod.ts";
 import {
   type Aggregation,
   type Aggregations,
@@ -30,7 +33,7 @@ import {
   type ParsedOrdering,
   type QueryState,
 } from "./types.ts";
-import { ForeignKey } from "../fields/relations.ts";
+import { ForeignKey, ManyToManyField } from "../fields/relations.ts";
 
 export type { Model } from "../models/model.ts";
 export type { DatabaseBackend } from "../backends/backend.ts";
@@ -453,7 +456,12 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
    */
   private _matchesFilter(item: T, filter: ParsedFilter): boolean {
     const fieldValue = this._getFieldValue(item, filter.field);
-    const filterValue = filter.value;
+    const filterValue = isFExpression(filter.value)
+      ? evaluateExpression(
+        filter.value,
+        (fName) => this._getFieldValue(item, fName),
+      )
+      : filter.value;
 
     switch (filter.lookup) {
       case "exact":
@@ -898,11 +906,12 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
     }
 
     if (this._isFetched && this._cache !== null) {
-      // Even in the cache fast-path, selectRelated fields must be loaded.
-      // A QuerySet can be re-fetched with new selectRelated entries added after
-      // the original fetch(), so we always ensure related objects are resolved.
+      // Even in the cache fast-path, selectRelated & prefetchRelated must be ensured.
       if (this._state.selectRelated.length > 0) {
         await this._loadRelatedObjects(this._cache);
+      }
+      if (this._state.prefetchRelated.length > 0) {
+        await this._prefetchRelatedObjects(this._cache);
       }
       return this;
     }
@@ -910,14 +919,21 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
     const backend = this._getBackend();
     const results = await backend.execute<T>(this._state);
 
-    // Hydrate results into model instances
+    // Hydrate results into model instances (including SQL JOIN selectRelated
+    // rows and annotation aliases when provided by the backend)
     const instances = results.map((data) => {
       return this._hydrate(data);
     });
 
-    // Handle selectRelated
+    // Handle selectRelated (no-op for FKs already hydrated from SQL JOINs;
+    // falls back to batched IN queries on NoSQL / REST backends)
     if (this._state.selectRelated.length > 0) {
       await this._loadRelatedObjects(instances);
+    }
+
+    // Handle prefetchRelated (batched separate queries for reverse FK, M2M, FK)
+    if (this._state.prefetchRelated.length > 0) {
+      await this._prefetchRelatedObjects(instances);
     }
 
     this._cache = instances;
@@ -944,7 +960,10 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
   }
 
   /**
-   * Recursively load related objects for nested relations
+   * Recursively load related objects for nested relations.
+   *
+   * Skips database fetches for any ForeignKey fields already hydrated via SQL
+   * JOINs in `_hydrate()`, while still traversing into nested relation parts.
    */
   private async _loadRelatedObjectsRecursive(
     instances: Model[],
@@ -957,102 +976,481 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
 
     const [currentRelation, ...remainingParts] = relationParts;
 
-    // Collect all foreign key IDs for this relation
+    // Collect already-loaded instances (from SQL JOIN) and unloaded FK IDs
     const ids = new Set<unknown>();
-    const fieldsByInstance = new Map<Model, ForeignKey<Model>>();
+    const unloadedFields = new Map<Model, ForeignKey<Model>>();
+    const allRelatedInstances: Model[] = [];
 
     for (const instance of instances) {
       // deno-lint-ignore no-explicit-any
       const field = (instance as any)[currentRelation];
       if (field instanceof ForeignKey) {
+        if (field.isLoaded()) {
+          const loaded = field.get();
+          if (loaded) allRelatedInstances.push(loaded);
+          continue;
+        }
         const fkId = field.id;
         if (fkId !== null && fkId !== undefined) {
           ids.add(fkId);
+          unloadedFields.set(instance, field);
         }
-        fieldsByInstance.set(instance, field);
       }
     }
 
-    if (ids.size === 0) return;
+    if (ids.size > 0) {
+      const firstField = unloadedFields.values().next().value;
+      const relatedModelClass = firstField?.getRelatedModel();
 
-    // Get the related model class from the first ForeignKey field
-    const firstField = fieldsByInstance.values().next().value;
-    if (!firstField) return;
+      if (firstField && relatedModelClass) {
+        const sampleRelated = new relatedModelClass();
+        const relatedPkCol = sampleRelated.getPrimaryKeyField()
+          ?.getColumnName() ?? "id";
+        const lookupCol = firstField.toField && firstField.toField !== "id"
+          ? firstField.toField
+          : relatedPkCol;
 
-    const relatedModelClass = firstField.getRelatedModel();
-    if (!relatedModelClass) return;
+        const relatedData = await backend.execute({
+          model: relatedModelClass,
+          filters: [
+            {
+              field: lookupCol,
+              lookup: "in",
+              value: Array.from(ids),
+              negated: false,
+            },
+          ],
+          qFilters: [],
+          ordering: [],
+          limit: null,
+          offset: null,
+          distinctFields: [],
+          selectRelated: [],
+          prefetchRelated: [],
+          annotations: {},
+          selectFields: [],
+          deferFields: [],
+          reversed: false,
+        });
 
-    // Determine the target column on the related model (usually its PK column)
-    const sampleRelated = new relatedModelClass();
-    const relatedPkCol = sampleRelated.getPrimaryKeyField()?.getColumnName() ??
-      "id";
-    const lookupCol = firstField.toField && firstField.toField !== "id"
-      ? firstField.toField
-      : relatedPkCol;
-
-    // Fetch all related objects in one query
-    const relatedData = await backend.execute({
-      model: relatedModelClass,
-      filters: [
-        {
-          field: lookupCol,
-          lookup: "in",
-          value: Array.from(ids),
-          negated: false,
-        },
-      ],
-      qFilters: [],
-      ordering: [],
-      limit: null,
-      offset: null,
-      distinctFields: [],
-      selectRelated: [],
-      prefetchRelated: [],
-      annotations: {},
-      selectFields: [],
-      deferFields: [],
-      reversed: false,
-    });
-
-    // Create a map of ID to related instance.
-    // Use string keys throughout so number/string mismatches (e.g. IndexedDB
-    // storing IDs as strings while AutoField.fromDB returns numbers) are
-    // handled consistently.
-    const relatedMap = new Map<string, Model>();
-    const relatedInstances: Model[] = [];
-    for (const data of relatedData) {
-      const relatedInstance = new relatedModelClass();
-      // Assign _backend BEFORE fromDB() so ForeignKey fields receive it
-      // deno-lint-ignore no-explicit-any
-      (relatedInstance as any)._backend = backend;
-      // deno-lint-ignore no-explicit-any
-      (relatedInstance as any).fromDB(data);
-      const pk = relatedInstance.pk;
-      if (pk !== null && pk !== undefined) {
-        relatedMap.set(String(pk), relatedInstance);
-        relatedInstances.push(relatedInstance);
-      }
-    }
-
-    // Set the related instances on each ForeignKey field
-    for (const [_instance, field] of fieldsByInstance) {
-      const fkId = field.id;
-      if (fkId !== null && fkId !== undefined) {
-        const relatedInstance = relatedMap.get(String(fkId));
-        if (relatedInstance) {
+        const relatedMap = new Map<string, Model>();
+        for (const data of relatedData) {
+          const relatedInstance = new relatedModelClass();
           // deno-lint-ignore no-explicit-any
-          field.setRelatedInstance(relatedInstance as any);
+          (relatedInstance as any)._backend = backend;
+          // deno-lint-ignore no-explicit-any
+          (relatedInstance as any).fromDB(data);
+          const keyVal = firstField.toField && firstField.toField !== "id"
+            ? relatedInstance.getFields()[firstField.toField]?.get()
+            : relatedInstance.pk;
+          if (keyVal !== null && keyVal !== undefined) {
+            relatedMap.set(String(keyVal), relatedInstance);
+            allRelatedInstances.push(relatedInstance);
+          }
+        }
+
+        for (const [_instance, field] of unloadedFields) {
+          const fkId = field.id;
+          if (fkId !== null && fkId !== undefined) {
+            const relatedInstance = relatedMap.get(String(fkId));
+            if (relatedInstance) {
+              // deno-lint-ignore no-explicit-any
+              field.setRelatedInstance(relatedInstance as any);
+            }
+          }
         }
       }
     }
 
-    // If there are more nested relations, recurse with the loaded instances
-    if (remainingParts.length > 0 && relatedInstances.length > 0) {
+    if (remainingParts.length > 0 && allRelatedInstances.length > 0) {
       await this._loadRelatedObjectsRecursive(
-        relatedInstances,
+        allRelatedInstances,
         remainingParts,
         backend,
       );
+    }
+  }
+
+  /**
+   * Prefetch related objects in batched separate queries for `prefetchRelated()`.
+   *
+   * Supports:
+   * - Reverse `ForeignKey` relations (`relatedName`)
+   * - Forward and reverse `ManyToManyField` relations
+   * - Forward `ForeignKey` / `OneToOneField` relations
+   * - Nested relation paths (`"posts__comments"`, `"author__books"`)
+   */
+  private async _prefetchRelatedObjects(instances: T[]): Promise<void> {
+    if (instances.length === 0) return;
+    const backend = this._getBackend();
+
+    for (const relation of this._state.prefetchRelated) {
+      const parts = relation.split("__");
+      await this._prefetchRelatedRecursive(instances, parts, backend);
+    }
+  }
+
+  private async _prefetchRelatedRecursive(
+    instances: Model[],
+    relationParts: string[],
+    backend: DatabaseBackend,
+  ): Promise<void> {
+    if (relationParts.length === 0 || instances.length === 0) return;
+
+    const [currentRelation, ...remainingParts] = relationParts;
+    const sample = instances[0];
+    const sourceModelClass = sample.constructor as typeof Model;
+    const sourceFields = sample.getFields();
+    const field = sourceFields[currentRelation];
+
+    // 1. Forward ForeignKey / OneToOneField
+    if (field instanceof ForeignKey) {
+      await this._loadRelatedObjectsRecursive(
+        instances,
+        relationParts,
+        backend,
+      );
+      return;
+    }
+
+    // 2. Forward ManyToManyField
+    if (field instanceof ManyToManyField) {
+      const throughInfo = field.getThroughInfo(
+        sourceModelClass,
+        currentRelation,
+      );
+      if (!throughInfo) return;
+
+      const sourcePks = instances
+        .map((i) => i.pk)
+        .filter((pk) => pk !== null && pk !== undefined);
+      if (sourcePks.length === 0) return;
+
+      // Batch 1: query junction table for all source PKs
+      const junctionRows = await backend.execute({
+        model: throughInfo.throughModel,
+        filters: [
+          {
+            field: throughInfo.sourceColumn,
+            lookup: "in",
+            value: sourcePks,
+            negated: false,
+          },
+        ],
+        qFilters: [],
+        ordering: [],
+        selectFields: [],
+        deferFields: [],
+        selectRelated: [],
+        prefetchRelated: [],
+        annotations: {},
+        distinctFields: [],
+        limit: null,
+        offset: null,
+        reversed: false,
+      });
+
+      const targetIdsSet = new Set<unknown>();
+      const sourceToTargetIds = new Map<string, string[]>();
+      for (const row of junctionRows) {
+        const sId = row[throughInfo.sourceColumn] ??
+          row[throughInfo.sourceFieldName];
+        const tId = row[throughInfo.targetColumn] ??
+          row[throughInfo.targetFieldName];
+        if (
+          sId !== null && sId !== undefined && tId !== null && tId !== undefined
+        ) {
+          targetIdsSet.add(tId);
+          const key = String(sId);
+          let list = sourceToTargetIds.get(key);
+          if (!list) {
+            list = [];
+            sourceToTargetIds.set(key, list);
+          }
+          list.push(String(tId));
+        }
+      }
+
+      const targetMap = new Map<string, Model>();
+      const allTargetInstances: Model[] = [];
+
+      if (targetIdsSet.size > 0) {
+        const targetSample = new throughInfo.relatedModel();
+        const targetPkCol = targetSample.getPrimaryKeyField()
+          ?.getColumnName() ?? "id";
+
+        // Batch 2: query target table for all referenced target PKs
+        const targetRows = await backend.execute({
+          model: throughInfo.relatedModel,
+          filters: [
+            {
+              field: targetPkCol,
+              lookup: "in",
+              value: Array.from(targetIdsSet),
+              negated: false,
+            },
+          ],
+          qFilters: [],
+          ordering: [],
+          selectFields: [],
+          deferFields: [],
+          selectRelated: [],
+          prefetchRelated: [],
+          annotations: {},
+          distinctFields: [],
+          limit: null,
+          offset: null,
+          reversed: false,
+        });
+
+        for (const row of targetRows) {
+          const tInst = new throughInfo.relatedModel();
+          // deno-lint-ignore no-explicit-any
+          (tInst as any)._backend = backend;
+          tInst.fromDB(row);
+          if (tInst.pk !== null && tInst.pk !== undefined) {
+            targetMap.set(String(tInst.pk), tInst);
+            allTargetInstances.push(tInst);
+          }
+        }
+      }
+
+      for (const inst of instances) {
+        const instField = inst.getFields()[currentRelation];
+        if (instField instanceof ManyToManyField) {
+          const mgr = instField.getManager();
+          if (mgr) {
+            const ids = sourceToTargetIds.get(String(inst.pk)) ?? [];
+            const items = ids
+              .map((id) => targetMap.get(id))
+              .filter((x): x is Model => x !== undefined);
+            mgr.setCachedItems(items);
+          }
+        }
+      }
+
+      if (remainingParts.length > 0 && allTargetInstances.length > 0) {
+        await this._prefetchRelatedRecursive(
+          allTargetInstances,
+          remainingParts,
+          backend,
+        );
+      }
+      return;
+    }
+
+    // 3. Reverse ForeignKey relation (relatedName)
+    const reverseFk = ModelRegistry.instance
+      .getReverseRelations(sourceModelClass.name)
+      .find((r) => r.relatedName === currentRelation);
+
+    if (reverseFk) {
+      const childModelClass = ModelRegistry.instance.get(
+        reverseFk.relatedModelName,
+      );
+      if (!childModelClass) return;
+
+      const childSample = new childModelClass();
+      const fkField = childSample.getFields()[reverseFk.fieldName];
+      const fkCol = fkField?.getColumnName() ?? `${reverseFk.fieldName}_id`;
+
+      const parentPks = instances
+        .map((i) => i.pk)
+        .filter((pk) => pk !== null && pk !== undefined);
+      if (parentPks.length === 0) return;
+
+      // Single batched query for all children belonging to all parent instances
+      const childRows = await backend.execute({
+        model: childModelClass,
+        filters: [
+          {
+            field: fkCol,
+            lookup: "in",
+            value: parentPks,
+            negated: false,
+          },
+        ],
+        qFilters: [],
+        ordering: createQueryState(childModelClass).ordering,
+        selectFields: [],
+        deferFields: [],
+        selectRelated: [],
+        prefetchRelated: [],
+        annotations: {},
+        distinctFields: [],
+        limit: null,
+        offset: null,
+        reversed: false,
+      });
+
+      const grouped = new Map<string, Model[]>();
+      const allChildren: Model[] = [];
+
+      for (const row of childRows) {
+        const childInst = new childModelClass();
+        // deno-lint-ignore no-explicit-any
+        (childInst as any)._backend = backend;
+        childInst.fromDB(row);
+        allChildren.push(childInst);
+
+        const parentKey = row[fkCol] ?? row[reverseFk.fieldName];
+        if (parentKey !== null && parentKey !== undefined) {
+          const k = String(parentKey);
+          let list = grouped.get(k);
+          if (!list) {
+            list = [];
+            grouped.set(k, list);
+          }
+          list.push(childInst);
+        }
+      }
+
+      for (const inst of instances) {
+        const manager = inst.getRelatedManager(currentRelation);
+        if (manager) {
+          manager.setPrefetchedItems(grouped.get(String(inst.pk)) ?? []);
+        }
+      }
+
+      if (remainingParts.length > 0 && allChildren.length > 0) {
+        await this._prefetchRelatedRecursive(
+          allChildren,
+          remainingParts,
+          backend,
+        );
+      }
+      return;
+    }
+
+    // 4. Reverse ManyToMany relation (relatedName)
+    const reverseM2m = ModelRegistry.instance
+      .getReverseManyToMany(sourceModelClass.name)
+      .find((r) => r.relatedName === currentRelation);
+
+    if (reverseM2m) {
+      const owningModelClass = ModelRegistry.instance.get(
+        reverseM2m.sourceModelName,
+      );
+      if (!owningModelClass) return;
+
+      const owningSample = new owningModelClass();
+      const m2mField = owningSample.getFields()[reverseM2m.fieldName];
+      if (!(m2mField instanceof ManyToManyField)) return;
+
+      const throughInfo = m2mField.getThroughInfo(
+        owningModelClass,
+        reverseM2m.fieldName,
+      );
+      if (!throughInfo) return;
+
+      const targetPks = instances
+        .map((i) => i.pk)
+        .filter((pk) => pk !== null && pk !== undefined);
+      if (targetPks.length === 0) return;
+
+      const junctionRows = await backend.execute({
+        model: throughInfo.throughModel,
+        filters: [
+          {
+            field: throughInfo.targetColumn,
+            lookup: "in",
+            value: targetPks,
+            negated: false,
+          },
+        ],
+        qFilters: [],
+        ordering: [],
+        selectFields: [],
+        deferFields: [],
+        selectRelated: [],
+        prefetchRelated: [],
+        annotations: {},
+        distinctFields: [],
+        limit: null,
+        offset: null,
+        reversed: false,
+      });
+
+      const owningIdsSet = new Set<unknown>();
+      const targetToOwningIds = new Map<string, string[]>();
+      for (const row of junctionRows) {
+        const sId = row[throughInfo.sourceColumn] ??
+          row[throughInfo.sourceFieldName];
+        const tId = row[throughInfo.targetColumn] ??
+          row[throughInfo.targetFieldName];
+        if (
+          sId !== null && sId !== undefined && tId !== null && tId !== undefined
+        ) {
+          owningIdsSet.add(sId);
+          const key = String(tId);
+          let list = targetToOwningIds.get(key);
+          if (!list) {
+            list = [];
+            targetToOwningIds.set(key, list);
+          }
+          list.push(String(sId));
+        }
+      }
+
+      const owningMap = new Map<string, Model>();
+      const allOwning: Model[] = [];
+
+      if (owningIdsSet.size > 0) {
+        const owningPkCol = owningSample.getPrimaryKeyField()
+          ?.getColumnName() ?? "id";
+        const owningRows = await backend.execute({
+          model: owningModelClass,
+          filters: [
+            {
+              field: owningPkCol,
+              lookup: "in",
+              value: Array.from(owningIdsSet),
+              negated: false,
+            },
+          ],
+          qFilters: [],
+          ordering: [],
+          selectFields: [],
+          deferFields: [],
+          selectRelated: [],
+          prefetchRelated: [],
+          annotations: {},
+          distinctFields: [],
+          limit: null,
+          offset: null,
+          reversed: false,
+        });
+
+        for (const row of owningRows) {
+          const oInst = new owningModelClass();
+          // deno-lint-ignore no-explicit-any
+          (oInst as any)._backend = backend;
+          oInst.fromDB(row);
+          if (oInst.pk !== null && oInst.pk !== undefined) {
+            owningMap.set(String(oInst.pk), oInst);
+            allOwning.push(oInst);
+          }
+        }
+      }
+
+      for (const inst of instances) {
+        const mgr = inst.getReverseManyToManyManager(currentRelation);
+        if (mgr) {
+          const ids = targetToOwningIds.get(String(inst.pk)) ?? [];
+          const items = ids
+            .map((id) => owningMap.get(id))
+            .filter((x): x is Model => x !== undefined);
+          mgr.setCachedItems(items);
+        }
+      }
+
+      if (remainingParts.length > 0 && allOwning.length > 0) {
+        await this._prefetchRelatedRecursive(
+          allOwning,
+          remainingParts,
+          backend,
+        );
+      }
     }
   }
 
@@ -1234,7 +1632,45 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
    * ```
    */
   async delete(): Promise<number> {
+    if (this._isEmpty) {
+      return 0;
+    }
+
     const backend = this._getBackend();
+    if (backend.config.engine === "rest") {
+      return backend.deleteMany(this._state);
+    }
+
+    // Route through Collector when incoming FKs, delete signals, or auto M2M
+    // tables exist so OnDelete policies and preDelete/postDelete signals run.
+    const modelName = this._state.model.name;
+    const hasIncoming =
+      ModelRegistry.instance.getIncomingForeignKeys(modelName).length > 0;
+    const hasSignals = preDelete.hasListeners(this._state.model) ||
+      postDelete.hasListeners(this._state.model);
+    let hasAutoM2m = false;
+    try {
+      const sample = new this._state.model();
+      for (const f of Object.values(sample.getFields())) {
+        if (f instanceof ManyToManyField && f.autoCreated) {
+          hasAutoM2m = true;
+          break;
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    if (hasIncoming || hasSignals || hasAutoM2m) {
+      const rows = await backend.execute<T>(this._state);
+      if (rows.length === 0) return 0;
+      const instances = rows.map((row) => this._hydrate(row));
+      const collector = new Collector(backend);
+      await collector.collect(instances);
+      const result = await collector.delete();
+      return result.totalDeleted;
+    }
+
     return backend.deleteMany(this._state);
   }
 
@@ -1391,7 +1827,8 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
   }
 
   /**
-   * Hydrate database data into a model instance
+   * Hydrate database data into a model instance, attaching any SQL JOIN
+   * `selectRelated` instances and `annotate()` values directly onto the model.
    */
   private _hydrate(data: Record<string, unknown>): T {
     const instance = new this._state.model();
@@ -1401,6 +1838,74 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
     // reference for lazy .fetch() calls.
     (instance as unknown as { _backend?: DatabaseBackend })._backend = backend;
     instance.fromDB(data);
+
+    // Attach computed annotation values directly onto the model instance
+    for (const alias of Object.keys(this._state.annotations)) {
+      if (alias in data) {
+        (instance as Record<string, unknown>)[alias] = data[alias];
+      }
+    }
+
+    // Hydrate SQL JOIN selectRelated rows directly (zero extra queries!)
+    const joinedMap = data.__selectRelated as
+      | Record<string, Record<string, unknown>>
+      | undefined;
+    if (joinedMap) {
+      // Sort paths by depth so parent relations (e.g. "post") hydrate before
+      // nested child relations (e.g. "post__author").
+      const sortedPaths = Object.keys(joinedMap).sort(
+        (a, b) => a.split("__").length - b.split("__").length,
+      );
+
+      for (const path of sortedPaths) {
+        const relData = joinedMap[path];
+        if (!relData) continue;
+
+        const parts = path.split("__");
+        const leafFieldName = parts[parts.length - 1];
+
+        // Walk to the owner instance along parent segments
+        let owner: Model | null = instance;
+        for (let i = 0; i < parts.length - 1; i++) {
+          if (!owner) break;
+          const parentFk: unknown = (owner as Record<string, unknown>)[
+            parts[i]
+          ];
+          if (parentFk instanceof ForeignKey && parentFk.isLoaded()) {
+            owner = parentFk.get() as Model;
+          } else {
+            owner = null;
+            break;
+          }
+        }
+        if (!owner) continue;
+
+        // deno-lint-ignore no-explicit-any
+        const fkField = (owner as any)[leafFieldName];
+        if (!(fkField instanceof ForeignKey)) continue;
+
+        const relatedModelClass = fkField.getRelatedModel();
+        if (!relatedModelClass) continue;
+
+        // If the joined row's PK is null (LEFT JOIN miss / NULL FK), skip hydration
+        const sampleRel = new relatedModelClass();
+        const relPkCol = sampleRel.getPrimaryKeyField()?.getColumnName() ??
+          "id";
+        const relPkVal = relData[relPkCol];
+        if (relPkVal === null || relPkVal === undefined) {
+          continue;
+        }
+
+        const relInst = new relatedModelClass();
+        // deno-lint-ignore no-explicit-any
+        (relInst as any)._backend = backend;
+        // deno-lint-ignore no-explicit-any
+        (relInst as any).fromDB(relData);
+        // deno-lint-ignore no-explicit-any
+        fkField.setRelatedInstance(relInst as any);
+      }
+    }
+
     return instance;
   }
 

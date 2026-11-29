@@ -49,6 +49,23 @@ export type {
 export { andQ, orQ, Q, q } from "./q.ts";
 export type { QConnector, ResolvedQ } from "./q.ts";
 
+// F expressions for field references and arithmetic in queries & updates
+export {
+  CombinedExpression,
+  compileExpressionToSQL,
+  evaluateExpression,
+  F,
+  f,
+  FExpression,
+  isFExpression,
+} from "./f.ts";
+export type {
+  ArithmeticOperator,
+  ExpressionNode,
+  ExpressionOperand,
+  FFactory,
+} from "./f.ts";
+
 // QuerySet classes
 export { QuerySet, ValuesListQuerySet, ValuesQuerySet } from "./queryset.ts";
 export type { SaveResult } from "./queryset.ts";

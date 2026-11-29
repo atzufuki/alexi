@@ -26,7 +26,6 @@ import {
   toPostgresValue,
 } from "./query_builder.ts";
 import { PostgresSchemaEditor } from "./schema_editor.ts";
-import { PostgresMigrationSchemaEditor } from "./migration_schema_editor.ts";
 import type { IBackendSchemaEditor } from "@alexi/core/db/migrations";
 
 // Import pg driver
@@ -82,6 +81,31 @@ class PostgresTransaction implements Transaction {
       this._active = false;
       this._client.release();
     }
+  }
+
+  async savepoint(name: string): Promise<void> {
+    if (!this._active) {
+      throw new Error("Transaction is no longer active");
+    }
+    const safeName = name.replaceAll('"', '""');
+    await this._client.query(`SAVEPOINT "${safeName}"`);
+  }
+
+  async releaseSavepoint(name: string): Promise<void> {
+    if (!this._active) {
+      throw new Error("Transaction is no longer active");
+    }
+    const safeName = name.replaceAll('"', '""');
+    await this._client.query(`RELEASE SAVEPOINT "${safeName}"`);
+  }
+
+  async rollbackToSavepoint(name: string): Promise<void> {
+    if (!this._active) {
+      throw new Error("Transaction is no longer active");
+    }
+    const safeName = name.replaceAll('"', '""');
+    await this._client.query(`ROLLBACK TO SAVEPOINT "${safeName}"`);
+    await this._client.query(`RELEASE SAVEPOINT "${safeName}"`);
   }
 }
 
@@ -168,6 +192,18 @@ export class PostgresBackend extends DatabaseBackend {
    */
   get schema(): string {
     return this._schema;
+  }
+
+  /**
+   * Return the active context-bound transaction's `PoolClient` when inside an
+   * `atomic()` block, or the connection `Pool` otherwise.
+   */
+  private _getQueryExecutor(): Pool | PoolClient {
+    const activeTx = this.getActiveTransaction();
+    if (activeTx && activeTx instanceof PostgresTransaction) {
+      return activeTx.client;
+    }
+    return this._pool!;
   }
 
   // ============================================================================
@@ -511,9 +547,14 @@ export class PostgresBackend extends DatabaseBackend {
       console.log("[PostgresBackend] Execute:", compiled.sql, compiled.params);
     }
 
-    const result = await this._pool!.query(compiled.sql!, compiled.params);
+    const result = await this._getQueryExecutor().query(
+      compiled.sql!,
+      compiled.params,
+    );
+    const selectRelatedModels = builder.getSelectRelatedModels();
+    const annotationAliases = new Set(Object.keys(state.annotations));
     return result.rows.map((row: Record<string, unknown>) =>
-      this.processRow(row, state.model)
+      this.processRow(row, state.model, selectRelatedModels, annotationAliases)
     );
   }
 
@@ -527,7 +568,7 @@ export class PostgresBackend extends DatabaseBackend {
       console.log("[PostgresBackend] ExecuteRaw:", query, params);
     }
 
-    const result = await this._pool!.query(query, params ?? []);
+    const result = await this._getQueryExecutor().query(query, params ?? []);
     return result.rows as R[];
   }
 
@@ -537,16 +578,64 @@ export class PostgresBackend extends DatabaseBackend {
   private processRow<T extends Model>(
     row: Record<string, unknown>,
     model: new () => T,
+    selectRelatedModels?: Map<string, new () => Model>,
+    annotationAliases?: Set<string>,
   ): Record<string, unknown> {
     const instance = new model();
     const fields = instance.getFields();
+    const colToFieldType = new Map<string, string>();
+    for (const [key, field] of Object.entries(fields)) {
+      const fType = field?.constructor?.name;
+      if (fType) {
+        colToFieldType.set(key, fType);
+        colToFieldType.set(field.getColumnName(), fType);
+      }
+    }
+
     const processed: Record<string, unknown> = {};
+    const relatedData: Record<string, Record<string, unknown>> = {};
+    const relatedFieldTypes = new Map<string, Map<string, string>>();
 
     for (const [key, value] of Object.entries(row)) {
-      // Get field type if known
-      const field = fields[key];
-      const fieldType = field?.constructor?.name;
-      processed[key] = fromPostgresValue(value, fieldType);
+      if (key.startsWith("___sr___")) {
+        const rest = key.slice("___sr___".length);
+        const sepIdx = rest.indexOf("___col___");
+        if (sepIdx !== -1) {
+          const path = rest.slice(0, sepIdx);
+          const col = rest.slice(sepIdx + "___col___".length);
+          let typeMap = relatedFieldTypes.get(path);
+          if (!typeMap) {
+            typeMap = new Map();
+            const relModel = selectRelatedModels?.get(path);
+            if (relModel) {
+              const relInst = new relModel();
+              for (const [rk, rf] of Object.entries(relInst.getFields())) {
+                const rt = rf?.constructor?.name;
+                if (rt) {
+                  typeMap.set(rk, rt);
+                  typeMap.set(rf.getColumnName(), rt);
+                }
+              }
+            }
+            relatedFieldTypes.set(path, typeMap);
+          }
+          if (!relatedData[path]) relatedData[path] = {};
+          relatedData[path][col] = fromPostgresValue(value, typeMap.get(col));
+          continue;
+        }
+      }
+
+      if (annotationAliases?.has(key) && typeof value === "string") {
+        const num = Number(value);
+        processed[key] = Number.isNaN(num) ? value : num;
+        continue;
+      }
+
+      processed[key] = fromPostgresValue(value, colToFieldType.get(key));
+    }
+
+    if (Object.keys(relatedData).length > 0) {
+      processed.__selectRelated = relatedData;
     }
 
     return processed;
@@ -580,7 +669,10 @@ export class PostgresBackend extends DatabaseBackend {
       console.log("[PostgresBackend] Insert:", compiled.sql, compiled.params);
     }
 
-    const result = await this._pool!.query(compiled.sql!, compiled.params);
+    const result = await this._getQueryExecutor().query(
+      compiled.sql!,
+      compiled.params,
+    );
     return result.rows[0];
   }
 
@@ -611,7 +703,7 @@ export class PostgresBackend extends DatabaseBackend {
       console.log("[PostgresBackend] Update:", compiled.sql, compiled.params);
     }
 
-    await this._pool!.query(compiled.sql!, compiled.params);
+    await this._getQueryExecutor().query(compiled.sql!, compiled.params);
   }
 
   async partialUpdate<T extends Model>(
@@ -659,7 +751,7 @@ export class PostgresBackend extends DatabaseBackend {
       );
     }
 
-    await this._pool!.query(compiled.sql!, compiled.params);
+    await this._getQueryExecutor().query(compiled.sql!, compiled.params);
   }
 
   async delete<T extends Model>(instance: T): Promise<void> {
@@ -684,7 +776,7 @@ export class PostgresBackend extends DatabaseBackend {
       console.log("[PostgresBackend] Delete:", compiled.sql, compiled.params);
     }
 
-    await this._pool!.query(compiled.sql!, compiled.params);
+    await this._getQueryExecutor().query(compiled.sql!, compiled.params);
   }
 
   async deleteById(tableName: string, id: unknown): Promise<void> {
@@ -708,7 +800,7 @@ export class PostgresBackend extends DatabaseBackend {
       );
     }
 
-    await this._pool!.query(compiled.sql!, compiled.params);
+    await this._getQueryExecutor().query(compiled.sql!, compiled.params);
   }
 
   /**
@@ -735,12 +827,9 @@ export class PostgresBackend extends DatabaseBackend {
       return [];
     }
 
-    // Use a transaction for bulk insert
-    const client = await this._pool!.connect();
-    const results: Record<string, unknown>[] = [];
-
-    try {
-      await client.query("BEGIN");
+    return await this.atomic(async () => {
+      const executor = this._getQueryExecutor();
+      const results: Record<string, unknown>[] = [];
 
       for (const instance of instances) {
         const tableName = instance.getTableName();
@@ -756,19 +845,12 @@ export class PostgresBackend extends DatabaseBackend {
           data,
           this._schema,
         );
-        const result = await client.query(compiled.sql!, compiled.params);
+        const result = await executor.query(compiled.sql!, compiled.params);
         results.push(result.rows[0]);
       }
 
-      await client.query("COMMIT");
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
-
-    return results;
+      return results;
+    });
   }
 
   async bulkUpdate<T extends Model>(
@@ -781,11 +863,9 @@ export class PostgresBackend extends DatabaseBackend {
       return 0;
     }
 
-    const client = await this._pool!.connect();
-    let count = 0;
-
-    try {
-      await client.query("BEGIN");
+    return await this.atomic(async () => {
+      const executor = this._getQueryExecutor();
+      let count = 0;
 
       for (const instance of instances) {
         const tableName = instance.getTableName();
@@ -812,20 +892,13 @@ export class PostgresBackend extends DatabaseBackend {
             this._schema,
             pkCol,
           );
-          await client.query(compiled.sql!, compiled.params);
+          await executor.query(compiled.sql!, compiled.params);
           count++;
         }
       }
 
-      await client.query("COMMIT");
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
-
-    return count;
+      return count;
+    });
   }
 
   async updateMany<T extends Model>(
@@ -846,7 +919,10 @@ export class PostgresBackend extends DatabaseBackend {
       );
     }
 
-    const result = await this._pool!.query(compiled.sql!, compiled.params);
+    const result = await this._getQueryExecutor().query(
+      compiled.sql!,
+      compiled.params,
+    );
     return result.rowCount ?? 0;
   }
 
@@ -864,7 +940,10 @@ export class PostgresBackend extends DatabaseBackend {
       );
     }
 
-    const result = await this._pool!.query(compiled.sql!, compiled.params);
+    const result = await this._getQueryExecutor().query(
+      compiled.sql!,
+      compiled.params,
+    );
     return result.rowCount ?? 0;
   }
 
@@ -882,7 +961,10 @@ export class PostgresBackend extends DatabaseBackend {
       console.log("[PostgresBackend] Count:", compiled.sql, compiled.params);
     }
 
-    const result = await this._pool!.query(compiled.sql!, compiled.params);
+    const result = await this._getQueryExecutor().query(
+      compiled.sql!,
+      compiled.params,
+    );
     return parseInt(result.rows[0].count, 10);
   }
 
@@ -903,7 +985,10 @@ export class PostgresBackend extends DatabaseBackend {
       );
     }
 
-    const result = await this._pool!.query(compiled.sql!, compiled.params);
+    const result = await this._getQueryExecutor().query(
+      compiled.sql!,
+      compiled.params,
+    );
     const row = result.rows[0] ?? {};
 
     // Convert all values to numbers
@@ -921,10 +1006,16 @@ export class PostgresBackend extends DatabaseBackend {
   // Transactions
   // ============================================================================
 
+  /** PostgreSQL supports transactional DDL inside `BEGIN` / `COMMIT` / `ROLLBACK`. */
+  override get supportsTransactionalDDL(): boolean {
+    return true;
+  }
+
   async beginTransaction(): Promise<Transaction> {
     this.ensureConnected();
 
     const client = await this._pool!.connect();
+    await client.query(`SET search_path TO "${this._schema}"`);
     await client.query("BEGIN");
 
     return new PostgresTransaction(client);
@@ -934,32 +1025,35 @@ export class PostgresBackend extends DatabaseBackend {
   // Schema Operations
   // ============================================================================
 
-  getSchemaEditor(): SchemaEditor {
+  getSchemaEditor(
+    options?: { dryRun?: boolean },
+  ): PostgresSchemaEditor {
     this.ensureConnected();
-    return new PostgresSchemaEditor(this._pool!, this._schema);
+    // Route schema editor queries through _getQueryExecutor() so DDL inside
+    // atomic() blocks executes on the active transaction's PoolClient.
+    const queryable = {
+      query: (sql: string, params?: unknown[]) =>
+        this._getQueryExecutor().query(sql, params),
+    };
+    return new PostgresSchemaEditor(queryable, {
+      schema: this._schema,
+      dryRun: options?.dryRun,
+    });
   }
 
   /**
-   * Get a migration-aware schema editor for this backend.
-   *
-   * Returns a {@link PostgresMigrationSchemaEditor} that implements the full
-   * {@link IBackendSchemaEditor} interface required by the migration executor,
-   * including `addColumn`, `dropColumn`, `renameColumn`, `alterColumn`, etc.
+   * Get the unified {@link PostgresSchemaEditor} as an {@link IBackendSchemaEditor}.
    */
   getMigrationSchemaEditor(
     options?: { dryRun?: boolean },
   ): IBackendSchemaEditor {
-    this.ensureConnected();
-    return new PostgresMigrationSchemaEditor(this._pool!, {
-      schema: this._schema !== "public" ? this._schema : undefined,
-      dryRun: options?.dryRun,
-    });
+    return this.getSchemaEditor(options);
   }
 
   async tableExists(tableName: string): Promise<boolean> {
     this.ensureConnected();
 
-    const result = await this._pool!.query(
+    const result = await this._getQueryExecutor().query(
       `SELECT EXISTS (
         SELECT FROM information_schema.tables 
         WHERE table_schema = $1 AND table_name = $2
@@ -1039,7 +1133,7 @@ export class PostgresBackend extends DatabaseBackend {
     const tableName = instance.getTableName();
     const pkCol = this.getPrimaryKeyColumn(instance);
 
-    const result = await this._pool!.query(
+    const result = await this._getQueryExecutor().query(
       `SELECT * FROM "${this._schema}"."${tableName}" WHERE "${pkCol}" = $1`,
       [id],
     );
@@ -1064,7 +1158,7 @@ export class PostgresBackend extends DatabaseBackend {
     const tableName = instance.getTableName();
     const pkCol = this.getPrimaryKeyColumn(instance);
 
-    const result = await this._pool!.query(
+    const result = await this._getQueryExecutor().query(
       `SELECT EXISTS (SELECT 1 FROM "${this._schema}"."${tableName}" WHERE "${pkCol}" = $1)`,
       [id],
     );
@@ -1107,7 +1201,7 @@ export class PostgresBackend extends DatabaseBackend {
       sql += ` WHERE ${conditions.join(" AND ")}`;
     }
 
-    const result = await this._pool!.query(sql, params);
+    const result = await this._getQueryExecutor().query(sql, params);
     return result.rows;
   }
 }

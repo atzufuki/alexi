@@ -49,6 +49,7 @@ export type {
   ForeignKeyOptions,
   LazyModelRef,
   ManyToManyFieldOptions,
+  ManyToManyThroughInfo,
   ModelClass,
   RelatedQuerySetLike,
 } from "./relations.ts";

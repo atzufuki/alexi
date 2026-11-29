@@ -7,7 +7,13 @@
  * @module
  */
 
-import { ModelRegistry } from "@alexi/core/db";
+import {
+  compileExpressionToSQL,
+  ForeignKey,
+  isFExpression,
+  ManyToManyField,
+  ModelRegistry,
+} from "@alexi/core/db";
 import type {
   Aggregation,
   CompiledQuery,
@@ -17,6 +23,13 @@ import type {
   QueryState,
   ResolvedQ,
 } from "@alexi/core/db";
+
+interface JoinClause {
+  alias: string;
+  sql: string;
+  selectPath?: string;
+  relatedModel?: new () => Model;
+}
 
 // ============================================================================
 // Query Builder
@@ -34,11 +47,39 @@ export class SQLiteQueryBuilder<T extends Model> {
   private state: QueryState<T>;
   private params: unknown[] = [];
   private tableName: string;
+  private _joins: Map<string, JoinClause> = new Map();
+  private _selectRelatedModels: Map<string, new () => Model> = new Map();
+  private _annotationExprs: Map<string, string> = new Map();
 
   /** @param state - The QueryState to compile into SQL. */
   constructor(state: QueryState<T>) {
     this.state = state;
     this.tableName = this.getTableName(state.model);
+  }
+
+  /**
+   * Return the map of `selectRelated` relation path -> related Model class
+   * discovered during `buildSelect()` so the backend can convert joined column
+   * values using the related model's field types.
+   */
+  getSelectRelatedModels(): Map<string, new () => Model> {
+    return this._selectRelatedModels;
+  }
+
+  /**
+   * Resolve a model field name to its SQLite column name (handles ForeignKey `field` -> `field_id`).
+   */
+  private resolveFieldColumn(fieldName: string): string {
+    try {
+      const inst = new this.state.model();
+      const field = inst.getFields()[fieldName];
+      if (field) {
+        return field.getColumnName();
+      }
+    } catch {
+      // ignore
+    }
+    return fieldName;
   }
 
   /**
@@ -81,6 +122,15 @@ export class SQLiteQueryBuilder<T extends Model> {
    * @returns A {@link CompiledQuery} with `sql` and `params`.
    */
   buildSelect(): CompiledQuery {
+    this._joins.clear();
+    this._selectRelatedModels.clear();
+    this._annotationExprs.clear();
+
+    // Prepare joins and annotation expressions up front so SELECT, FROM/JOIN,
+    // WHERE, GROUP BY, HAVING, and ORDER BY share the same join aliases.
+    this.prepareSelectRelatedJoins();
+    this.prepareAnnotations();
+
     const parts: string[] = [];
 
     // SELECT clause
@@ -91,22 +141,35 @@ export class SQLiteQueryBuilder<T extends Model> {
       parts.push("DISTINCT");
     }
 
-    // Columns
+    // Columns (main table + selectRelated aliased columns + annotations)
     parts.push(this.buildSelectColumns());
 
     // FROM
     parts.push("FROM", this.quote(this.tableName));
 
-    // JOINs for selectRelated
-    const joins = this.buildJoins();
+    // JOINs (selectRelated + annotation relations)
+    const joins = this.getCompiledJoins();
     if (joins) {
       parts.push(joins);
     }
 
-    // WHERE
+    // WHERE (excludes filters targeting annotation aliases)
     const where = this.buildWhere();
     if (where) {
       parts.push("WHERE", where);
+    }
+
+    // GROUP BY (required when annotations are present)
+    if (Object.keys(this.state.annotations).length > 0) {
+      const pkCol = this.getPrimaryKeyColumn();
+      const groupCols = [`${this.quote(this.tableName)}.${this.quote(pkCol)}`];
+      parts.push("GROUP BY", groupCols.join(", "));
+    }
+
+    // HAVING (filters targeting annotation aliases)
+    const having = this.buildHaving();
+    if (having) {
+      parts.push("HAVING", having);
     }
 
     // ORDER BY
@@ -129,27 +192,330 @@ export class SQLiteQueryBuilder<T extends Model> {
   }
 
   /**
+   * Register a LEFT JOIN clause once by alias.
+   */
+  private addJoin(join: JoinClause): void {
+    const existing = this._joins.get(join.alias);
+    if (!existing) {
+      this._joins.set(join.alias, join);
+    } else if (join.selectPath && !existing.selectPath) {
+      existing.selectPath = join.selectPath;
+      existing.relatedModel = join.relatedModel;
+    }
+  }
+
+  /**
+   * Prepare LEFT JOIN clauses for `selectRelated` paths.
+   */
+  private prepareSelectRelatedJoins(): void {
+    if (this.state.selectRelated.length === 0) return;
+
+    const registry = ModelRegistry.instance;
+
+    for (const relatedPath of this.state.selectRelated) {
+      const parts = relatedPath.split("__");
+      let currentModel: new () => Model = this.state.model;
+      let currentAlias = this.tableName;
+      const accumulatedPath: string[] = [];
+
+      for (const part of parts) {
+        accumulatedPath.push(part);
+        const pathKey = accumulatedPath.join("__");
+
+        const instance = new currentModel();
+        const field = instance.getFields()[part];
+
+        if (field instanceof ForeignKey) {
+          const relatedModel = field.getRelatedModel() ??
+            (typeof field.relatedModel === "string"
+              ? registry.get(field.relatedModel)
+              : undefined);
+
+          if (relatedModel) {
+            const relatedTable = this.getRelatedTableName(relatedModel);
+            const joinAlias = `${currentAlias}_${part}`;
+            const fkColumn = field.getColumnName();
+            const relatedPkCol = new relatedModel()
+              .getPrimaryKeyField()
+              ?.getColumnName() ?? "id";
+
+            this.addJoin({
+              alias: joinAlias,
+              selectPath: pathKey,
+              relatedModel,
+              sql: `LEFT JOIN ${this.quote(relatedTable)} AS ${
+                this.quote(joinAlias)
+              } ON ${this.quote(currentAlias)}.${this.quote(fkColumn)} = ${
+                this.quote(joinAlias)
+              }.${this.quote(relatedPkCol)}`,
+            });
+            this._selectRelatedModels.set(pathKey, relatedModel);
+
+            currentModel = relatedModel;
+            currentAlias = joinAlias;
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Prepare joins & SQL aggregation expressions for `state.annotations`.
+   */
+  private prepareAnnotations(): void {
+    for (const [alias, agg] of Object.entries(this.state.annotations)) {
+      const expr = this.buildAnnotationAggregation(agg);
+      this._annotationExprs.set(alias, expr);
+    }
+  }
+
+  /**
+   * Resolve a relation/field path inside an annotation (supporting reverse FK,
+   * forward FK, ManyToMany, nested paths, and direct columns) and return its
+   * SQL aggregation expression.
+   */
+  private buildAnnotationAggregation(agg: Aggregation): string {
+    const distinct = agg.distinct ? "DISTINCT " : "";
+    if (agg.field === "*") {
+      return `${agg.func}(${distinct}*)`;
+    }
+
+    const parts = agg.field.split("__");
+    const registry = ModelRegistry.instance;
+    let currentModel: new () => Model = this.state.model;
+    let currentAlias = this.tableName;
+    let targetColRef: string | null = null;
+
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      const isLast = i === parts.length - 1;
+      const instance = new currentModel();
+      const fields = instance.getFields();
+      const field = fields[part];
+
+      // 1. Forward ForeignKey / OneToOneField
+      if (field instanceof ForeignKey) {
+        const relatedModel = field.getRelatedModel() ??
+          (typeof field.relatedModel === "string"
+            ? registry.get(field.relatedModel)
+            : undefined);
+        if (relatedModel && !isLast) {
+          const relatedTable = this.getRelatedTableName(relatedModel);
+          const joinAlias = `${currentAlias}_${part}`;
+          const relatedPkCol = new relatedModel()
+            .getPrimaryKeyField()
+            ?.getColumnName() ?? "id";
+          this.addJoin({
+            alias: joinAlias,
+            sql: `LEFT JOIN ${this.quote(relatedTable)} AS ${
+              this.quote(joinAlias)
+            } ON ${this.quote(currentAlias)}.${
+              this.quote(field.getColumnName())
+            } = ${this.quote(joinAlias)}.${this.quote(relatedPkCol)}`,
+          });
+          currentModel = relatedModel;
+          currentAlias = joinAlias;
+          continue;
+        }
+        targetColRef = `${this.quote(currentAlias)}.${
+          this.quote(field.getColumnName())
+        }`;
+        break;
+      }
+
+      // 2. Forward ManyToManyField
+      if (field instanceof ManyToManyField) {
+        const throughInfo = field.getThroughInfo(
+          currentModel as unknown as typeof Model,
+          part,
+        );
+        if (throughInfo) {
+          const currentPkCol = instance.getPrimaryKeyField()?.getColumnName() ??
+            "id";
+          const throughAlias = `${currentAlias}_${part}_m2m`;
+          const targetTable = this.getRelatedTableName(
+            throughInfo.relatedModel,
+          );
+          const targetPkCol = new throughInfo.relatedModel()
+            .getPrimaryKeyField()
+            ?.getColumnName() ?? "id";
+          const targetAlias = `${currentAlias}_${part}`;
+
+          this.addJoin({
+            alias: throughAlias,
+            sql: `LEFT JOIN ${this.quote(throughInfo.tableName)} AS ${
+              this.quote(throughAlias)
+            } ON ${this.quote(throughAlias)}.${
+              this.quote(throughInfo.sourceColumn)
+            } = ${this.quote(currentAlias)}.${this.quote(currentPkCol)}`,
+          });
+          this.addJoin({
+            alias: targetAlias,
+            sql: `LEFT JOIN ${this.quote(targetTable)} AS ${
+              this.quote(targetAlias)
+            } ON ${this.quote(targetAlias)}.${this.quote(targetPkCol)} = ${
+              this.quote(throughAlias)
+            }.${this.quote(throughInfo.targetColumn)}`,
+          });
+          currentModel = throughInfo.relatedModel;
+          currentAlias = targetAlias;
+          if (isLast) {
+            targetColRef = `${this.quote(targetAlias)}.${
+              this.quote(targetPkCol)
+            }`;
+          }
+          continue;
+        }
+      }
+
+      // 3. Regular column field on current model
+      if (field) {
+        targetColRef = `${this.quote(currentAlias)}.${
+          this.quote(field.getColumnName())
+        }`;
+        break;
+      }
+
+      // 4. Reverse ForeignKey relation (relatedName)
+      const reverseFk = registry
+        .getReverseRelations(currentModel.name)
+        .find((r) => r.relatedName === part);
+      if (reverseFk) {
+        const childModel = registry.get(reverseFk.relatedModelName);
+        if (childModel) {
+          const childInst = new childModel();
+          const childTable = this.getRelatedTableName(childModel);
+          const fkField = childInst.getFields()[reverseFk.fieldName];
+          const fkCol = fkField?.getColumnName() ?? `${reverseFk.fieldName}_id`;
+          const parentPkCol = instance.getPrimaryKeyField()?.getColumnName() ??
+            "id";
+          const childPkCol = childInst.getPrimaryKeyField()?.getColumnName() ??
+            "id";
+          const joinAlias = `${currentAlias}_${part}`;
+
+          this.addJoin({
+            alias: joinAlias,
+            sql: `LEFT JOIN ${this.quote(childTable)} AS ${
+              this.quote(joinAlias)
+            } ON ${this.quote(joinAlias)}.${this.quote(fkCol)} = ${
+              this.quote(currentAlias)
+            }.${this.quote(parentPkCol)}`,
+          });
+          currentModel = childModel;
+          currentAlias = joinAlias;
+          if (isLast) {
+            targetColRef = `${this.quote(joinAlias)}.${this.quote(childPkCol)}`;
+          }
+          continue;
+        }
+      }
+
+      // 5. Reverse ManyToMany relation (relatedName)
+      const reverseM2m = registry
+        .getReverseManyToMany(currentModel.name)
+        .find((r) => r.relatedName === part);
+      if (reverseM2m) {
+        const sourceModel = registry.get(reverseM2m.sourceModelName);
+        if (sourceModel) {
+          const sourceInst = new sourceModel();
+          const m2mField = sourceInst.getFields()[reverseM2m.fieldName];
+          if (m2mField instanceof ManyToManyField) {
+            const throughInfo = m2mField.getThroughInfo(
+              sourceModel,
+              reverseM2m.fieldName,
+            );
+            if (throughInfo) {
+              const currentPkCol = instance.getPrimaryKeyField()
+                ?.getColumnName() ?? "id";
+              const sourceTable = this.getRelatedTableName(sourceModel);
+              const sourcePkCol = sourceInst.getPrimaryKeyField()
+                ?.getColumnName() ?? "id";
+              const throughAlias = `${currentAlias}_${part}_m2m`;
+              const targetAlias = `${currentAlias}_${part}`;
+
+              this.addJoin({
+                alias: throughAlias,
+                sql: `LEFT JOIN ${this.quote(throughInfo.tableName)} AS ${
+                  this.quote(throughAlias)
+                } ON ${this.quote(throughAlias)}.${
+                  this.quote(throughInfo.targetColumn)
+                } = ${this.quote(currentAlias)}.${this.quote(currentPkCol)}`,
+              });
+              this.addJoin({
+                alias: targetAlias,
+                sql: `LEFT JOIN ${this.quote(sourceTable)} AS ${
+                  this.quote(targetAlias)
+                } ON ${this.quote(targetAlias)}.${this.quote(sourcePkCol)} = ${
+                  this.quote(throughAlias)
+                }.${this.quote(throughInfo.sourceColumn)}`,
+              });
+              currentModel = sourceModel;
+              currentAlias = targetAlias;
+              if (isLast) {
+                targetColRef = `${this.quote(targetAlias)}.${
+                  this.quote(sourcePkCol)
+                }`;
+              }
+              continue;
+            }
+          }
+        }
+      }
+
+      // Fallback: raw column name on current alias
+      targetColRef = `${this.quote(currentAlias)}.${this.quote(part)}`;
+      break;
+    }
+
+    const col = targetColRef ??
+      `${this.quote(this.tableName)}.${this.quote(agg.field)}`;
+    return `${agg.func}(${distinct}${col})`;
+  }
+
+  private getCompiledJoins(): string | null {
+    if (this._joins.size === 0) return null;
+    return Array.from(this._joins.values()).map((j) => j.sql).join(" ");
+  }
+
+  /**
    * Build the column list for SELECT.
    */
   private buildSelectColumns(): string {
+    const selectRelatedCols: string[] = [];
+    for (const join of this._joins.values()) {
+      if (!join.selectPath || !join.relatedModel) continue;
+      const relatedInst = new join.relatedModel();
+      const colFields = relatedInst.getColumnFields();
+      for (const field of Object.values(colFields)) {
+        const colName = field.getColumnName();
+        const colAlias = `___sr___${join.selectPath}___col___${colName}`;
+        selectRelatedCols.push(
+          `${this.quote(join.alias)}.${this.quote(colName)} AS ${
+            this.quote(colAlias)
+          }`,
+        );
+      }
+    }
+
     const annotationCols: string[] = [];
     for (const [alias, agg] of Object.entries(this.state.annotations)) {
-      annotationCols.push(
-        `${this.buildAggregation(agg)} AS ${this.quote(alias)}`,
-      );
+      const expr = this._annotationExprs.get(alias) ??
+        this.buildAggregation(agg);
+      annotationCols.push(`${expr} AS ${this.quote(alias)}`);
     }
 
     if (this.state.selectFields.length > 0) {
       const fieldCols = this.state.selectFields
         .filter((f) => !this.state.deferFields.includes(f))
         .map((f) => `${this.quote(this.tableName)}.${this.quote(f)}`);
-      return [...fieldCols, ...annotationCols].join(", ") || "*";
+      return [...fieldCols, ...selectRelatedCols, ...annotationCols].join(
+        ", ",
+      ) || "*";
     }
 
     const base = `${this.quote(this.tableName)}.*`;
-    return annotationCols.length > 0
-      ? `${base}, ${annotationCols.join(", ")}`
-      : base;
+    const extra = [...selectRelatedCols, ...annotationCols];
+    return extra.length > 0 ? `${base}, ${extra.join(", ")}` : base;
   }
 
   /**
@@ -233,12 +599,14 @@ export class SQLiteQueryBuilder<T extends Model> {
   }
 
   /**
-   * Build the WHERE clause from all active filters and compound Q trees.
+   * Build the WHERE clause from all active filters (excluding annotation
+   * alias filters, which belong in HAVING) and compound Q trees.
    */
   private buildWhere(): string | null {
     const parts: string[] = [];
 
     for (const filter of this.state.filters) {
+      if (filter.field in this.state.annotations) continue;
       parts.push(this.buildCondition(filter));
     }
 
@@ -249,6 +617,24 @@ export class SQLiteQueryBuilder<T extends Model> {
           parts.push(sql);
         }
       }
+    }
+
+    return parts.length > 0 ? parts.join(" AND ") : null;
+  }
+
+  /**
+   * Build the HAVING clause for filters referencing annotation aliases.
+   */
+  private buildHaving(): string | null {
+    if (Object.keys(this.state.annotations).length === 0) return null;
+    const parts: string[] = [];
+
+    for (const filter of this.state.filters) {
+      if (!(filter.field in this.state.annotations)) continue;
+      const expr = this._annotationExprs.get(filter.field) ??
+        this.quote(filter.field);
+      const condition = this.buildLookup(expr, filter.lookup, filter.value);
+      parts.push(filter.negated ? `NOT (${condition})` : condition);
     }
 
     return parts.length > 0 ? parts.join(" AND ") : null;
@@ -330,15 +716,26 @@ export class SQLiteQueryBuilder<T extends Model> {
     lookup: LookupType,
     value: unknown,
   ): string {
+    const rhsValue = (val: unknown): string => {
+      if (isFExpression(val)) {
+        return compileExpressionToSQL(
+          val,
+          (f) => this.buildColumnRef(this.resolveFieldColumn(f)),
+          (v) => this.addParam(v),
+        );
+      }
+      return this.addParam(val);
+    };
+
     switch (lookup) {
       case "exact":
         if (value === null) {
           return `${column} IS NULL`;
         }
-        return `${column} = ${this.addParam(value)}`;
+        return `${column} = ${rhsValue(value)}`;
 
       case "iexact":
-        return `LOWER(${column}) = LOWER(${this.addParam(value)})`;
+        return `LOWER(${column}) = LOWER(${rhsValue(value)})`;
 
       case "contains":
         return `${column} LIKE ${this.addParam(`%${value}%`)}`;
@@ -359,16 +756,16 @@ export class SQLiteQueryBuilder<T extends Model> {
         return `${column} LIKE ${this.addParam(`%${value}`)} COLLATE NOCASE`;
 
       case "gt":
-        return `${column} > ${this.addParam(value)}`;
+        return `${column} > ${rhsValue(value)}`;
 
       case "gte":
-        return `${column} >= ${this.addParam(value)}`;
+        return `${column} >= ${rhsValue(value)}`;
 
       case "lt":
-        return `${column} < ${this.addParam(value)}`;
+        return `${column} < ${rhsValue(value)}`;
 
       case "lte":
-        return `${column} <= ${this.addParam(value)}`;
+        return `${column} <= ${rhsValue(value)}`;
 
       case "in":
         if (Array.isArray(value) && value.length === 0) {
@@ -436,10 +833,15 @@ export class SQLiteQueryBuilder<T extends Model> {
    */
   private buildOrderBy(): string | null {
     const ordering = this.state.ordering;
+    const hasJoins = this._joins.size > 0;
 
     if (ordering.length === 0) {
       if (this.state.reversed) {
-        return `${this.quote(this.getPrimaryKeyColumn())} DESC`;
+        const pk = this.getPrimaryKeyColumn();
+        const col = hasJoins
+          ? `${this.quote(this.tableName)}.${this.quote(pk)}`
+          : this.quote(pk);
+        return `${col} DESC`;
       }
       return null;
     }
@@ -449,7 +851,16 @@ export class SQLiteQueryBuilder<T extends Model> {
         // ParsedOrdering uses `direction: "ASC" | "DESC"`; reversed flips the direction once.
         const isDesc = o.direction === "DESC";
         const descending = this.state.reversed ? !isDesc : isDesc;
-        return `${this.quote(o.field)} ${descending ? "DESC" : "ASC"}`;
+        const dir = descending ? "DESC" : "ASC";
+        if (o.field in this.state.annotations) {
+          return `${this.quote(o.field)} ${dir}`;
+        }
+        const col = hasJoins
+          ? `${this.quote(this.tableName)}.${
+            this.quote(this.resolveFieldColumn(o.field))
+          }`
+          : this.quote(o.field);
+        return `${col} ${dir}`;
       })
       .join(", ");
   }
@@ -579,12 +990,17 @@ export class SQLiteQueryBuilder<T extends Model> {
    * @param data - Column → value map of fields to update.
    */
   buildUpdateMany(data: Record<string, unknown>): CompiledQuery {
-    const columns = Object.keys(data);
-    const values = Object.values(data);
-
-    const setClauses = columns.map((col, i) => {
-      this.params.push(values[i]);
-      return `"${col}" = ?`;
+    const setClauses = Object.entries(data).map(([col, val]) => {
+      const targetCol = this.resolveFieldColumn(col);
+      if (isFExpression(val)) {
+        const exprSql = compileExpressionToSQL(
+          val,
+          (f) => this.quote(this.resolveFieldColumn(f)),
+          (v) => this.addParam(v),
+        );
+        return `${this.quote(targetCol)} = ${exprSql}`;
+      }
+      return `${this.quote(targetCol)} = ${this.addParam(val)}`;
     });
 
     const parts: string[] = [
@@ -609,6 +1025,7 @@ export class SQLiteQueryBuilder<T extends Model> {
  *
  * - `Date` → ISO 8601 string
  * - `boolean` → `1` or `0`
+ * - `F` / `CombinedExpression` → passed through untouched for SQL compilation
  * - Plain objects → JSON string
  * - `undefined` → `null`
  *
@@ -617,6 +1034,7 @@ export class SQLiteQueryBuilder<T extends Model> {
  */
 export function toSQLiteValue(value: unknown): unknown {
   if (value === undefined) return null;
+  if (isFExpression(value)) return value;
   if (value instanceof Date) return value.toISOString();
   if (typeof value === "boolean") return value ? 1 : 0;
   if (typeof value === "object" && value !== null && !Array.isArray(value)) {

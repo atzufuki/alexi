@@ -11,6 +11,7 @@
 
 import type { Model } from "../../models/model.ts";
 import type { Field } from "../../fields/field.ts";
+import type { SchemaEditor } from "../../backends/backend.ts";
 import type {
   CreateIndexOptions,
   IBackendSchemaEditor,
@@ -52,7 +53,8 @@ interface DenoKv {
  * - `["_schema", "columns", tableName, columnName]` - Column metadata
  * - `["_schema", "indexes", indexName]` - Index metadata
  */
-export class DenoKVMigrationSchemaEditor implements IBackendSchemaEditor {
+export class DenoKVMigrationSchemaEditor
+  implements IBackendSchemaEditor, SchemaEditor {
   private _kv: DenoKv;
   private _dryRun: boolean;
   private _statements: SQLStatement[] = [];
@@ -67,6 +69,15 @@ export class DenoKVMigrationSchemaEditor implements IBackendSchemaEditor {
   // ==========================================================================
 
   async createTable(model: typeof Model): Promise<void> {
+    if (
+      Object.prototype.hasOwnProperty.call(model, "meta") &&
+      model.meta?.abstract
+    ) {
+      throw new Error(
+        `Cannot create table for abstract model '${model.name}'.`,
+      );
+    }
+
     const tableName = model.getTableName();
 
     this._log(`CREATE TABLE ${tableName}`);
@@ -96,7 +107,10 @@ export class DenoKVMigrationSchemaEditor implements IBackendSchemaEditor {
     }
   }
 
-  async dropTable(tableName: string): Promise<void> {
+  async dropTable(modelOrTableName: typeof Model | string): Promise<void> {
+    const tableName = typeof modelOrTableName === "string"
+      ? modelOrTableName
+      : modelOrTableName.getTableName();
     this._log(`DROP TABLE ${tableName}`);
 
     if (this._dryRun) return;
@@ -305,11 +319,25 @@ export class DenoKVMigrationSchemaEditor implements IBackendSchemaEditor {
   // Index Operations
   // ==========================================================================
 
+  async addField(model: typeof Model, fieldName: string): Promise<void> {
+    // deno-lint-ignore no-explicit-any
+    const instance = new (model as any)();
+    const field = (instance as Record<string, unknown>)[fieldName] as AnyField;
+    await this.addColumn(model.getTableName(), fieldName, field);
+  }
+
+  async removeField(model: typeof Model, fieldName: string): Promise<void> {
+    await this.dropColumn(model.getTableName(), fieldName);
+  }
+
   async createIndex(
-    tableName: string,
+    modelOrTable: typeof Model | string,
     columns: string[],
     options?: CreateIndexOptions,
   ): Promise<void> {
+    const tableName = typeof modelOrTable === "string"
+      ? modelOrTable
+      : modelOrTable.getTableName();
     const indexName = options?.name ?? `idx_${tableName}_${columns.join("_")}`;
 
     this._log(
@@ -327,18 +355,20 @@ export class DenoKVMigrationSchemaEditor implements IBackendSchemaEditor {
       unique: options?.unique ?? false,
       createdAt: new Date().toISOString(),
     });
-
-    // For unique indexes, we could create secondary keys
-    // This is a conceptual placeholder - actual implementation would
-    // depend on the specific indexing strategy
   }
 
-  async dropIndex(indexName: string): Promise<void> {
-    this._log(`DROP INDEX ${indexName}`);
+  async dropIndex(
+    modelOrIndexName: typeof Model | string,
+    indexName?: string,
+  ): Promise<void> {
+    const resolvedName = typeof modelOrIndexName === "string"
+      ? modelOrIndexName
+      : (indexName ?? "");
+    this._log(`DROP INDEX ${resolvedName}`);
 
     if (this._dryRun) return;
 
-    await this._kv.delete(["_schema", "indexes", indexName]);
+    await this._kv.delete(["_schema", "indexes", resolvedName]);
   }
 
   // ==========================================================================

@@ -87,8 +87,10 @@ declare namespace Deno {
   ): Promise<void>;
 }
 
-import type { Model } from "../../models/model.ts";
+import { type Model, ModelRegistry } from "../../models/model.ts";
+import { ManyToManyField } from "../../fields/relations.ts";
 import type {
+  Aggregation,
   Aggregations,
   CompiledQuery,
   ParsedFilter,
@@ -103,6 +105,7 @@ import {
 } from "../backend.ts";
 import { DenoKVMigrationSchemaEditor } from "../../migrations/schema/denokv.ts";
 import type { IBackendSchemaEditor } from "../../migrations/schema_editor.ts";
+import { evaluateExpression, isFExpression } from "../../query/f.ts";
 
 // ============================================================================
 // DenoKV Configuration
@@ -199,89 +202,6 @@ class DenoKVTransaction implements Transaction {
     // DenoKV doesn't have true rollback, we just discard queued operations
     this._operations = [];
     this._active = false;
-  }
-}
-
-// ============================================================================
-// DenoKV Schema Editor
-// ============================================================================
-
-/**
- * Schema editor for DenoKV
- *
- * Note: DenoKV is schema-less, so most operations are no-ops.
- * We track "tables" using a metadata key.
- */
-class DenoKVSchemaEditor implements SchemaEditor {
-  private _kv: Deno.Kv;
-
-  constructor(kv: Deno.Kv) {
-    this._kv = kv;
-  }
-
-  async createTable(model: typeof Model): Promise<void> {
-    const tableName = model.getTableName();
-    // Store table metadata
-    await this._kv.set(["_meta", "tables", tableName], {
-      name: tableName,
-      createdAt: new Date().toISOString(),
-    });
-  }
-
-  async dropTable(model: typeof Model): Promise<void> {
-    const tableName = model.getTableName();
-
-    // Delete all records in the table
-    const iter = this._kv.list({ prefix: [tableName] });
-    const atomic = this._kv.atomic();
-    let count = 0;
-
-    for await (const entry of iter) {
-      atomic.delete(entry.key);
-      count++;
-
-      // Commit in batches to avoid memory issues
-      if (count >= 100) {
-        await atomic.commit();
-        count = 0;
-      }
-    }
-
-    if (count > 0) {
-      await atomic.commit();
-    }
-
-    // Delete table metadata
-    await this._kv.delete(["_meta", "tables", tableName]);
-  }
-
-  async addField(_model: typeof Model, _fieldName: string): Promise<void> {
-    // No-op for DenoKV (schema-less)
-  }
-
-  async removeField(_model: typeof Model, _fieldName: string): Promise<void> {
-    // No-op for DenoKV (schema-less)
-  }
-
-  async createIndex(
-    model: typeof Model,
-    fields: string[],
-    options?: { name?: string; unique?: boolean },
-  ): Promise<void> {
-    const tableName = model.getTableName();
-    const indexName = options?.name ?? `${tableName}_${fields.join("_")}_idx`;
-
-    // Store index metadata
-    await this._kv.set(["_meta", "indexes", tableName, indexName], {
-      fields,
-      unique: options?.unique ?? false,
-      createdAt: new Date().toISOString(),
-    });
-  }
-
-  async dropIndex(model: typeof Model, indexName: string): Promise<void> {
-    const tableName = model.getTableName();
-    await this._kv.delete(["_meta", "indexes", tableName, indexName]);
   }
 }
 
@@ -463,10 +383,19 @@ export class DenoKVBackend extends DatabaseBackend {
     const tableName = instance.getTableName();
     const results: Record<string, unknown>[] = [];
 
+    const annotationKeys = Object.keys(state.annotations);
+    const hasAnnotations = annotationKeys.length > 0;
+    const preFilters = hasAnnotations
+      ? state.filters.filter((f) => !(f.field in state.annotations))
+      : state.filters;
+    const postFilters = hasAnnotations
+      ? state.filters.filter((f) => f.field in state.annotations)
+      : [];
+
     // Resolve nested FK lookups (e.g., projectRole__project = 123)
     const resolvedFilters = await this.resolveNestedFilters(
       state.model,
-      state.filters,
+      preFilters,
     );
     const resolvedQFilters = state.qFilters && state.qFilters.length > 0
       ? await this.resolveNestedQFilters(state.model, state.qFilters)
@@ -482,12 +411,26 @@ export class DenoKVBackend extends DatabaseBackend {
 
       // Apply resolved flat filters and compound Q expression trees
       if (this.matchesQueryFilters(record, resolvedFilters, resolvedQFilters)) {
-        results.push(record);
+        results.push(hasAnnotations ? { ...record } : record);
       }
     }
 
+    // Compute annotations if requested
+    if (hasAnnotations && results.length > 0) {
+      await this._computeAnnotations(state.model, results, state.annotations);
+    }
+
+    // Apply HAVING-style filters on annotation aliases
+    const filteredResults = postFilters.length > 0
+      ? results.filter((rec) => this.matchesFilters(rec, postFilters))
+      : results;
+
     // Apply ordering (respecting reversed flag)
-    const sorted = this.sortRecords(results, state.ordering, state.reversed);
+    const sorted = this.sortRecords(
+      filteredResults,
+      state.ordering,
+      state.reversed,
+    );
 
     // Apply field projection before distinct(*) when selectFields is specified
     const projected = state.selectFields.length > 0
@@ -495,6 +438,9 @@ export class DenoKVBackend extends DatabaseBackend {
         const selected: Record<string, unknown> = {};
         for (const field of state.selectFields) {
           selected[field] = record[field];
+        }
+        for (const alias of annotationKeys) {
+          if (alias in record) selected[alias] = record[alias];
         }
         return selected;
       })
@@ -505,6 +451,131 @@ export class DenoKVBackend extends DatabaseBackend {
 
     // Apply limit and offset
     return this.applyLimitOffset(deduped, state.limit, state.offset);
+  }
+
+  /**
+   * Compute `annotate()` aggregations in memory for DenoKV records.
+   */
+  private async _computeAnnotations<T extends Model>(
+    modelClass: new () => T,
+    records: Record<string, unknown>[],
+    annotations: Record<string, Aggregation>,
+  ): Promise<void> {
+    const sample = new modelClass();
+    const pkCol = this.getPrimaryKeyColumn(sample);
+    const registry = ModelRegistry.instance;
+
+    for (const [alias, agg] of Object.entries(annotations)) {
+      const parts = agg.field === "*" ? ["*"] : agg.field.split("__");
+      const firstPart = parts[0];
+
+      // Check reverse FK relation (e.g. Count("books"), Sum("books__pages"))
+      const reverseFk = registry
+        .getReverseRelations(modelClass.name)
+        .find((r) => r.relatedName === firstPart);
+      if (reverseFk) {
+        const childModel = registry.get(reverseFk.relatedModelName);
+        if (childModel) {
+          const childInst = new childModel();
+          const childTable = childInst.getTableName();
+          const fkField = childInst.getFields()[reverseFk.fieldName];
+          const fkCol = fkField?.getColumnName() ?? `${reverseFk.fieldName}_id`;
+          const childPkCol = this.getPrimaryKeyColumn(childInst);
+          const valueCol = parts.length > 1
+            ? parts[parts.length - 1]
+            : childPkCol;
+
+          const childRecords: Record<string, unknown>[] = [];
+          for await (
+            const entry of this._kv!.list<Record<string, unknown>>({
+              prefix: [childTable],
+            })
+          ) {
+            childRecords.push(entry.value);
+          }
+
+          for (const rec of records) {
+            const pkVal = String(rec[pkCol]);
+            const matching = childRecords.filter(
+              (c) =>
+                c[fkCol] !== null && c[fkCol] !== undefined &&
+                String(c[fkCol]) === pkVal,
+            );
+            rec[alias] = this._reduceValues(
+              agg,
+              matching.map((m) => m[valueCol]),
+            );
+          }
+          continue;
+        }
+      }
+
+      // Check forward M2M relation (e.g. Count("tags"))
+      const ownField = sample.getFields()[firstPart];
+      if (ownField instanceof ManyToManyField) {
+        const throughInfo = ownField.getThroughInfo(
+          modelClass as unknown as typeof Model,
+          firstPart,
+        );
+        if (throughInfo) {
+          const throughRows: Record<string, unknown>[] = [];
+          for await (
+            const entry of this._kv!.list<Record<string, unknown>>({
+              prefix: [throughInfo.tableName],
+            })
+          ) {
+            throughRows.push(entry.value);
+          }
+          for (const rec of records) {
+            const pkVal = String(rec[pkCol]);
+            const matching = throughRows.filter(
+              (r) =>
+                r[throughInfo.sourceColumn] !== null &&
+                r[throughInfo.sourceColumn] !== undefined &&
+                String(r[throughInfo.sourceColumn]) === pkVal,
+            );
+            rec[alias] = this._reduceValues(
+              agg,
+              matching.map((m) => m[throughInfo.targetColumn]),
+            );
+          }
+          continue;
+        }
+      }
+
+      // Direct field aggregation on the row itself
+      for (const rec of records) {
+        const vals = agg.field === "*" ? [1] : [rec[agg.field]];
+        rec[alias] = this._reduceValues(agg, vals);
+      }
+    }
+  }
+
+  private _reduceValues(agg: Aggregation, rawValues: unknown[]): number | null {
+    const nonNull = rawValues.filter((v) => v !== null && v !== undefined);
+    const values = agg.distinct
+      ? Array.from(new Set(nonNull.map((v) => JSON.stringify(v)))).map((s) =>
+        JSON.parse(s)
+      )
+      : nonNull;
+
+    switch (agg.func) {
+      case "COUNT":
+        return values.length;
+      case "SUM":
+        if (values.length === 0) return null;
+        return values.reduce((acc: number, v) => acc + Number(v), 0);
+      case "AVG":
+        if (values.length === 0) return null;
+        return values.reduce((acc: number, v) => acc + Number(v), 0) /
+          values.length;
+      case "MIN":
+        if (values.length === 0) return null;
+        return Math.min(...values.map(Number));
+      case "MAX":
+        if (values.length === 0) return null;
+        return Math.max(...values.map(Number));
+    }
   }
 
   async executeRaw<R = unknown>(
@@ -582,6 +653,46 @@ export class DenoKVBackend extends DatabaseBackend {
           if (matches) {
             throw new Error(
               `Unique constraint violation: ${fieldName} with value "${value}" already exists in ${tableName}`,
+            );
+          }
+        }
+      }
+    }
+
+    // Check ModelMeta.uniqueTogether constraints
+    const meta = (instance.constructor as typeof Model).meta ?? {};
+    if (meta.uniqueTogether && meta.uniqueTogether.length > 0) {
+      for (const tuple of meta.uniqueTogether) {
+        if (tuple.length === 0) continue;
+        const colValues: Array<{ col: string; value: unknown }> = [];
+        let hasNull = false;
+
+        for (const fName of tuple) {
+          const col = this.resolveFieldColumnName(instance, fName);
+          const val = data[col];
+          if (val === null || val === undefined) {
+            hasNull = true;
+            break;
+          }
+          colValues.push({ col, value: val });
+        }
+
+        if (hasNull || colValues.length === 0) continue;
+
+        const entries = this._kv!.list<Record<string, unknown>>({
+          prefix: [tableName],
+        });
+        for await (const entry of entries) {
+          const record = entry.value;
+          if (excludeId !== undefined && record[pkCol] === excludeId) continue;
+          const allMatch = colValues.every(({ col, value }) =>
+            record[col] === value
+          );
+          if (allMatch) {
+            throw new Error(
+              `Unique constraint violation: (${
+                tuple.join(", ")
+              }) already exists in ${tableName}`,
             );
           }
         }
@@ -784,7 +895,17 @@ export class DenoKVBackend extends DatabaseBackend {
     const atomic = this._kv!.atomic();
 
     for (const record of records) {
-      const updated = { ...record, ...values };
+      const resolvedValues: Record<string, unknown> = {};
+      for (const [key, val] of Object.entries(values)) {
+        const col = this.resolveFieldColumnName(instance, key);
+        resolvedValues[col] = isFExpression(val)
+          ? evaluateExpression(val, (fName) => {
+            const refCol = this.resolveFieldColumnName(instance, fName);
+            return record[refCol] ?? record[fName];
+          })
+          : val;
+      }
+      const updated = { ...record, ...resolvedValues };
       const key: Deno.KvKey = [tableName, record[pkCol] as Deno.KvKeyPart];
       atomic.set(key, updated);
     }
@@ -938,30 +1059,32 @@ export class DenoKVBackend extends DatabaseBackend {
   getSchemaEditor(): SchemaEditor {
     this.ensureConnected();
     // deno-lint-ignore no-explicit-any
-    return new DenoKVMigrationSchemaEditor(
-      this._kv! as any,
-    ) as unknown as SchemaEditor;
+    return new DenoKVMigrationSchemaEditor(this._kv! as any);
   }
 
   /**
    * Get a migration-aware schema editor for this backend.
    *
-   * Returns a {@link DenoKVMigrationSchemaEditor} that implements the full
-   * {@link IBackendSchemaEditor} interface required by the migration executor.
-   * Since DenoKV is schemaless, most operations store metadata rather than
-   * altering a physical schema.
+   * Returns a {@link DenoKVMigrationSchemaEditor} that implements the unified
+   * {@link SchemaEditor} and {@link IBackendSchemaEditor} interfaces.
    */
-  getMigrationSchemaEditor(): IBackendSchemaEditor {
+  getMigrationSchemaEditor(
+    options?: { dryRun?: boolean },
+  ): IBackendSchemaEditor {
     this.ensureConnected();
     // deno-lint-ignore no-explicit-any
-    return new DenoKVMigrationSchemaEditor(this._kv! as any);
+    return new DenoKVMigrationSchemaEditor(this._kv! as any, options);
   }
 
   async tableExists(tableName: string): Promise<boolean> {
     this.ensureConnected();
 
-    const meta = await this._kv!.get(["_meta", "tables", tableName]);
-    return meta.value !== null;
+    const schemaMeta = await this._kv!.get(["_schema", "tables", tableName]);
+    if (schemaMeta.value !== null) {
+      return true;
+    }
+    const legacyMeta = await this._kv!.get(["_meta", "tables", tableName]);
+    return legacyMeta.value !== null;
   }
 
   // ============================================================================

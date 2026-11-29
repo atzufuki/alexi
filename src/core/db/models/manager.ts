@@ -7,12 +7,17 @@
  * @module
  */
 
-import { Model, ModelRegistry } from "./model.ts";
+import { isAbstractModel, Model, ModelRegistry } from "./model.ts";
 import { QuerySet } from "../query/queryset.ts";
 import type { Q } from "../query/q.ts";
 import type { DatabaseBackend } from "../backends/backend.ts";
-import type { FilterConditions, OrderByField } from "../query/types.ts";
+import type {
+  Annotations,
+  FilterConditions,
+  OrderByField,
+} from "../query/types.ts";
 import { getBackend, getBackendByName, isInitialized } from "../setup.ts";
+import { postSave, preSave } from "../../signals/mod.ts";
 
 export { Model } from "./model.ts";
 export { QuerySet } from "../query/queryset.ts";
@@ -272,6 +277,13 @@ export class Manager<T extends Model> {
     return this.all().prefetchRelated(...relations);
   }
 
+  /**
+   * Return a QuerySet with computed annotations added to each result.
+   */
+  annotate(annotations: Annotations): QuerySet<T> {
+    return this.all().annotate(annotations);
+  }
+
   // ============================================================================
   // Direct Query Methods (execute immediately)
   // ============================================================================
@@ -336,6 +348,12 @@ export class Manager<T extends Model> {
    * ```
    */
   async create(data: Record<string, unknown>): Promise<T> {
+    if (isAbstractModel(this._modelClass)) {
+      throw new Error(
+        `Cannot create instance of abstract model '${this._modelClass.name}'.`,
+      );
+    }
+
     const backend = this._getBackend();
     const instance = new this._modelClass();
 
@@ -350,6 +368,12 @@ export class Manager<T extends Model> {
       }
     }
 
+    // Emit preSave signal before inserting
+    await preSave.send(this._modelClass, {
+      instance,
+      created: true,
+    });
+
     // Insert into database
     const savedData = await backend.insert(instance);
 
@@ -358,6 +382,12 @@ export class Manager<T extends Model> {
 
     // Update instance with saved data (including auto-generated ID)
     instance.fromDB(savedData);
+
+    // Emit postSave signal after inserting
+    await postSave.send(this._modelClass, {
+      instance,
+      created: true,
+    });
 
     return instance;
   }

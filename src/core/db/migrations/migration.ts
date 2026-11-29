@@ -167,6 +167,16 @@ export abstract class Migration {
    */
   description?: string;
 
+  /**
+   * Whether this migration should execute inside a database transaction on
+   * backends that support transactional DDL (SQLite, PostgreSQL).
+   *
+   * Defaults to `true` (matching Django's `Migration.atomic = True`).
+   * Set to `false` for migrations performing non-transactional operations
+   * such as `CREATE INDEX CONCURRENTLY`.
+   */
+  atomic: boolean = true;
+
   // ==========================================================================
   // Migration Operations
   // ==========================================================================

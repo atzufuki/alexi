@@ -44,7 +44,6 @@ import {
   toSQLiteValue,
 } from "./query_builder.ts";
 import { SQLiteSchemaEditor } from "./schema_editor.ts";
-import { SQLiteMigrationSchemaEditor } from "./migration_schema_editor.ts";
 import type { IBackendSchemaEditor } from "@alexi/core/db/migrations";
 
 // ============================================================================
@@ -118,6 +117,31 @@ class SQLiteTransaction implements Transaction {
     }
     await Promise.resolve();
   }
+
+  /** Create a named savepoint within the active transaction. */
+  async savepoint(name: string): Promise<void> {
+    if (!this._active) throw new Error("Transaction is no longer active");
+    const safeName = name.replaceAll('"', '""');
+    this._db.exec(`SAVEPOINT "${safeName}"`);
+    await Promise.resolve();
+  }
+
+  /** Release (commit) a named savepoint. */
+  async releaseSavepoint(name: string): Promise<void> {
+    if (!this._active) throw new Error("Transaction is no longer active");
+    const safeName = name.replaceAll('"', '""');
+    this._db.exec(`RELEASE SAVEPOINT "${safeName}"`);
+    await Promise.resolve();
+  }
+
+  /** Roll back to a named savepoint and release it. */
+  async rollbackToSavepoint(name: string): Promise<void> {
+    if (!this._active) throw new Error("Transaction is no longer active");
+    const safeName = name.replaceAll('"', '""');
+    this._db.exec(`ROLLBACK TO SAVEPOINT "${safeName}"`);
+    this._db.exec(`RELEASE SAVEPOINT "${safeName}"`);
+    await Promise.resolve();
+  }
 }
 
 // ============================================================================
@@ -181,9 +205,6 @@ export class SQLiteBackend extends DatabaseBackend {
   async connect(): Promise<void> {
     if (this._connected) return;
     this._db = await openDatabase(this._path);
-    // Allow table names that start with "sqlite_" (needed for tests and
-    // custom schemas). This must be set before any DDL is executed.
-    this._db.exec("PRAGMA writable_schema=ON");
     // Enable WAL mode for better concurrent read performance.
     this._db.exec("PRAGMA journal_mode=WAL");
     // Enforce foreign key constraints.
@@ -289,7 +310,10 @@ export class SQLiteBackend extends DatabaseBackend {
       ...compiled.params,
     );
 
-    return rows.map((row) => this.processRow(row, state.model));
+    const selectRelatedModels = builder.getSelectRelatedModels();
+    return rows.map((row) =>
+      this.processRow(row, state.model, selectRelatedModels)
+    );
   }
 
   /**
@@ -317,15 +341,57 @@ export class SQLiteBackend extends DatabaseBackend {
   private processRow<T extends Model>(
     row: Record<string, unknown>,
     model: new () => T,
+    selectRelatedModels?: Map<string, new () => Model>,
   ): Record<string, unknown> {
     const instance = new model();
     const fields = instance.getFields();
+    const colToFieldType = new Map<string, string>();
+    for (const [key, field] of Object.entries(fields)) {
+      const fType = field?.constructor?.name;
+      if (fType) {
+        colToFieldType.set(key, fType);
+        colToFieldType.set(field.getColumnName(), fType);
+      }
+    }
+
     const processed: Record<string, unknown> = {};
+    const relatedData: Record<string, Record<string, unknown>> = {};
+    const relatedFieldTypes = new Map<string, Map<string, string>>();
 
     for (const [key, value] of Object.entries(row)) {
-      const field = fields[key];
-      const fieldType = field?.constructor?.name;
-      processed[key] = fromSQLiteValue(value, fieldType);
+      if (key.startsWith("___sr___")) {
+        const rest = key.slice("___sr___".length);
+        const sepIdx = rest.indexOf("___col___");
+        if (sepIdx !== -1) {
+          const path = rest.slice(0, sepIdx);
+          const col = rest.slice(sepIdx + "___col___".length);
+          let typeMap = relatedFieldTypes.get(path);
+          if (!typeMap) {
+            typeMap = new Map();
+            const relModel = selectRelatedModels?.get(path);
+            if (relModel) {
+              const relInst = new relModel();
+              for (const [rk, rf] of Object.entries(relInst.getFields())) {
+                const rt = rf?.constructor?.name;
+                if (rt) {
+                  typeMap.set(rk, rt);
+                  typeMap.set(rf.getColumnName(), rt);
+                }
+              }
+            }
+            relatedFieldTypes.set(path, typeMap);
+          }
+          if (!relatedData[path]) relatedData[path] = {};
+          relatedData[path][col] = fromSQLiteValue(value, typeMap.get(col));
+          continue;
+        }
+      }
+
+      processed[key] = fromSQLiteValue(value, colToFieldType.get(key));
+    }
+
+    if (Object.keys(relatedData).length > 0) {
+      processed.__selectRelated = relatedData;
     }
 
     return processed;
@@ -547,10 +613,8 @@ export class SQLiteBackend extends DatabaseBackend {
 
     if (instances.length === 0) return [];
 
-    const results: Record<string, unknown>[] = [];
-
-    this.db.exec("BEGIN");
-    try {
+    return await this.atomic(async () => {
+      const results: Record<string, unknown>[] = [];
       for (const instance of instances) {
         const tableName = instance.getTableName();
         const pkCol = this.getPrimaryKeyColumn(instance);
@@ -586,13 +650,8 @@ export class SQLiteBackend extends DatabaseBackend {
           ),
         );
       }
-      this.db.exec("COMMIT");
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
-
-    return results;
+      return results;
+    });
   }
 
   /**
@@ -611,10 +670,8 @@ export class SQLiteBackend extends DatabaseBackend {
 
     if (instances.length === 0 || fields.length === 0) return 0;
 
-    let count = 0;
-
-    this.db.exec("BEGIN");
-    try {
+    return await this.atomic(async () => {
+      let count = 0;
       for (const instance of instances) {
         const tableName = instance.getTableName();
         const pkCol = this.getPrimaryKeyColumn(instance);
@@ -643,13 +700,8 @@ export class SQLiteBackend extends DatabaseBackend {
           count++;
         }
       }
-      this.db.exec("COMMIT");
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
-
-    return count;
+      return count;
+    });
   }
 
   /**
@@ -770,6 +822,11 @@ export class SQLiteBackend extends DatabaseBackend {
   // Transactions
   // ============================================================================
 
+  /** SQLite supports transactional DDL inside `BEGIN` / `COMMIT` / `ROLLBACK`. */
+  override get supportsTransactionalDDL(): boolean {
+    return true;
+  }
+
   /**
    * Begin a new database transaction.
    *
@@ -787,27 +844,20 @@ export class SQLiteBackend extends DatabaseBackend {
   // ============================================================================
 
   /**
-   * Return a {@link SQLiteSchemaEditor} for DDL operations.
+   * Return the unified {@link SQLiteSchemaEditor} for DDL and migration operations.
    */
-  getSchemaEditor(): SchemaEditor {
+  getSchemaEditor(options?: { dryRun?: boolean }): SQLiteSchemaEditor {
     this.ensureConnected();
-    return new SQLiteSchemaEditor(this.db);
+    return new SQLiteSchemaEditor(this.db, options);
   }
 
   /**
-   * Return a {@link SQLiteMigrationSchemaEditor} for migration operations.
-   *
-   * Used by {@link MigrationExecutor} to apply schema changes declared in
-   * migration files (`schema.addColumn()`, `schema.dropColumn()`, etc.).
-   *
-   * @param options - Optional configuration forwarded to the editor.
-   * @param options.dryRun - When `true`, SQL is collected but not executed.
+   * Return the unified {@link SQLiteSchemaEditor} as an {@link IBackendSchemaEditor}.
    */
   getMigrationSchemaEditor(
     options?: { dryRun?: boolean },
   ): IBackendSchemaEditor {
-    this.ensureConnected();
-    return new SQLiteMigrationSchemaEditor(this.db, options);
+    return this.getSchemaEditor(options);
   }
 
   /**
