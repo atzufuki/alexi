@@ -3,7 +3,7 @@
  *
  * Logs incoming requests and outgoing responses with timing information.
  *
- * @module @alexi/middleware/logging
+ * @module @alexi/core/middleware/logging
  */
 
 import { BaseMiddleware } from "./types.ts";

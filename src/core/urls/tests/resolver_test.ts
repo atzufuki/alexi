@@ -1,7 +1,7 @@
 /**
  * Tests for Alexi URL resolver
  *
- * @module @alexi/urls/tests/resolver_test
+ * @module @alexi/core/urls/tests/resolver_test
  */
 
 import {

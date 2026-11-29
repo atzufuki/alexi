@@ -73,7 +73,7 @@ export abstract class BaseAuthentication {
    * Authenticate the request and return a user object, or null.
    *
    * Return null to indicate this authenticator does not apply — the
-   * next authenticator in authentication_classes will be tried.
+   * next authenticator in authenticationClasses will be tried.
    *
    * Return a user object to indicate successful authentication.
    * The returned object will be set as context.user.
@@ -102,8 +102,8 @@ export abstract class BaseAuthentication {
  * @example
  * ```ts
  * class ArticleViewSet extends ModelViewSet {
- *   authentication_classes = [JWTAuthentication];
- *   permission_classes = [IsAuthenticated];
+ *   authenticationClasses = [JWTAuthentication];
+ *   permissionClasses = [IsAuthenticated];
  * }
  * ```
  *

@@ -7,7 +7,7 @@
  * In production, static files should be served by a CDN or web server,
  * not by this middleware.
  *
- * @module alexi_http/static/middleware
+ * @module @alexi/core/staticfiles/middleware
  */
 
 import { resolve, SEPARATOR } from "@std/path";

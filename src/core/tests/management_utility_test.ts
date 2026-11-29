@@ -188,19 +188,19 @@ Deno.test(
 );
 
 // =============================================================================
-// Bug #256: HelpCommand overwritten when alexi_management_commands passed
+// Bug #256: HelpCommand overwritten when alexiManagementCommands passed
 //           via config.commands
 // =============================================================================
 
 Deno.test(
-  "ManagementUtility: 'help' with alexi_management_commands in config.commands lists all commands",
+  "ManagementUtility: 'help' with alexiManagementCommands in config.commands lists all commands",
   async () => {
-    const { alexi_management_commands } = await import(
+    const { alexiManagementCommands } = await import(
       "../management/management.ts"
     );
     const { stdout, exitCode } = await runManagement(
       ["help"],
-      alexi_management_commands,
+      alexiManagementCommands,
     );
     assertEquals(exitCode, 0, `Expected exit code 0, got ${exitCode}`);
     // Must NOT fall through to the "No commands registered" fallback
@@ -209,23 +209,23 @@ Deno.test(
       false,
       `Expected stdout NOT to contain "No commands registered", got:\n${stdout}`,
     );
-    // Should list at least the help and test commands that come from alexi_management_commands
+    // Should list at least the help and test commands that come from alexiManagementCommands
     assertStringIncludes(stdout, "help");
     assertStringIncludes(stdout, "test");
   },
 );
 
 Deno.test(
-  "ManagementUtility: 'help' and no-args are consistent when alexi_management_commands used",
+  "ManagementUtility: 'help' and no-args are consistent when alexiManagementCommands used",
   async () => {
-    const { alexi_management_commands } = await import(
+    const { alexiManagementCommands } = await import(
       "../management/management.ts"
     );
 
-    const resultNoArgs = await runManagement([], alexi_management_commands);
+    const resultNoArgs = await runManagement([], alexiManagementCommands);
     const resultHelp = await runManagement(
       ["help"],
-      alexi_management_commands,
+      alexiManagementCommands,
     );
 
     assertEquals(resultNoArgs.exitCode, 0);

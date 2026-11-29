@@ -16,11 +16,12 @@ import { generateManageTs } from "./templates/root/manage_ts.ts";
 import { generateGitignore } from "./templates/root/gitignore.ts";
 import { generateReadme } from "./templates/root/readme.ts";
 
-// Template imports - Project settings
+// Template imports - Project settings & root URLs
 import {
   generateProductionSettings,
   generateSettings,
 } from "./templates/project/settings_ts.ts";
+import { generateProjectUrls } from "./templates/project/urls_ts.ts";
 
 // Template imports - Unified app (server-side)
 import { generateAdminTs } from "./templates/unified/admin_ts.ts";
@@ -142,7 +143,7 @@ async function generateFiles(name: string, version: string): Promise<void> {
     },
     {
       path: `${name}/manage.ts`,
-      content: generateManageTs(),
+      content: generateManageTs(version),
     },
     {
       path: `${name}/project/http.ts`,
@@ -166,7 +167,7 @@ async function generateFiles(name: string, version: string): Promise<void> {
     },
 
     // ==========================================================================
-    // Project settings
+    // Project settings & root URLs
     // ==========================================================================
     {
       path: `${name}/project/settings.ts`,
@@ -175,6 +176,10 @@ async function generateFiles(name: string, version: string): Promise<void> {
     {
       path: `${name}/project/production.ts`,
       content: generateProductionSettings(name),
+    },
+    {
+      path: `${name}/project/urls.ts`,
+      content: generateProjectUrls(name),
     },
 
     // ==========================================================================

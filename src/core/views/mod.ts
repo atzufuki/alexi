@@ -117,12 +117,7 @@ export {
   templateView,
 } from "./template.ts";
 
-export type {
-  ContextFunction,
-  LegacyTemplateViewOptions,
-  NewTemplateViewOptions,
-  TemplateViewOptions,
-} from "./template.ts";
+export type { ContextFunction, TemplateViewOptions } from "./template.ts";
 
 // ============================================================================
 // Class-Based Views

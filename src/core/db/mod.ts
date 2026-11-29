@@ -17,7 +17,7 @@
  * have runtime constraints: Deno KV is server-side, IndexedDB is browser-only,
  * and REST backends are intended for HTTP-connected clients.
  *
- * @module @alexi/db
+ * @module @alexi/core/db
  *
  * @example Define and query a model
  * ```ts

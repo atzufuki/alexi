@@ -12,7 +12,7 @@
  * export const EMAIL_FILE_PATH = "/tmp/alexi-messages";
  * ```
  *
- * @module alexi_mail/backends/file
+ * @module @alexi/core/mail/backends/file
  */
 
 import { BaseEmailBackend } from "./base.ts";

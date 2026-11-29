@@ -22,14 +22,11 @@
 // =============================================================================
 
 export {
-  alexi_management_commands,
+  alexiManagementCommands,
   execute,
   getCliApplication,
   ManagementUtility,
 } from "./management.ts";
-
-/** @deprecated Use import functions in INSTALLED_APPS instead. */
-export { pathToFileUrl } from "./management.ts";
 
 // =============================================================================
 // Application (HTTP server)

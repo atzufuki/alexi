@@ -1,12 +1,12 @@
 /**
  * Tests for ManagementUtility
  *
- * @module @alexi/management/tests/management
+ * @module @alexi/core/tests/management_test
  */
 
 import { assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import {
-  alexi_management_commands,
+  alexiManagementCommands,
   getCliApplication,
   ManagementUtility,
 } from "../management/management.ts";
@@ -187,7 +187,7 @@ Deno.test("ManagementUtility - has only minimal built-in commands by default", (
 });
 
 Deno.test("ManagementUtility - framework commands are opt-in", () => {
-  const cli = new ManagementUtility({ commands: alexi_management_commands });
+  const cli = new ManagementUtility({ commands: alexiManagementCommands });
 
   const registry = cli.getRegistry();
 

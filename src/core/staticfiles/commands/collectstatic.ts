@@ -4,7 +4,7 @@
  * Django-style command that collects static files from all apps
  * into a single STATIC_ROOT directory.
  *
- * @module @alexi/staticfiles/commands/collectstatic
+ * @module @alexi/core/staticfiles/commands/collectstatic
  */
 
 import {

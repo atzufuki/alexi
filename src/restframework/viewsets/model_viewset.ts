@@ -57,7 +57,7 @@ export type {
  * Combines {@link ViewSetMixin} with {@link GenericAPIView}, inheriting
  * queryset lookup, filtering, pagination, and serialization helpers while
  * exposing zero action methods (`list`, `create`, `retrieve`, `update`,
- * `partial_update`, `destroy`) until composed with mixins or overridden.
+ * `partialUpdate`, `destroy`) until composed with mixins or overridden.
  *
  * @example Composing custom viewsets with mixins
  * ```ts
@@ -83,7 +83,7 @@ export class GenericViewSet extends ViewSetMixin(GenericAPIView) {
   async update?(context: ViewSetContext): Promise<Response>;
 
   /** Partially update an object (PATCH /:id/). */
-  async partial_update?(context: ViewSetContext): Promise<Response>;
+  async partialUpdate?(context: ViewSetContext): Promise<Response>;
 
   /** Delete an object (DELETE /:id/). */
   async destroy?(context: ViewSetContext): Promise<Response>;
@@ -98,7 +98,7 @@ export class GenericViewSet extends ViewSetMixin(GenericAPIView) {
  *
  * Composes {@link RetrieveModelMixin} and {@link ListModelMixin} onto
  * {@link GenericViewSet} directly so write methods (`create`, `update`,
- * `partial_update`, `destroy`) are never inherited or exposed by routers.
+ * `partialUpdate`, `destroy`) are never inherited or exposed by routers.
  *
  * @category ViewSets
  */
@@ -123,7 +123,7 @@ export abstract class ReadOnlyModelViewSet
  *
  * class AssetViewSet extends ModelViewSet {
  *   override model = AssetModel;
- *   override serializer_class = AssetSerializer;
+ *   override serializerClass = AssetSerializer;
  * }
  * ```
  *

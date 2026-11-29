@@ -94,14 +94,9 @@ export class GenericAPIView extends APIView implements FilterableViewSet {
   queryset?: QuerySet<Model>;
 
   /**
-   * Serializer class (camelCase alias).
-   */
-  serializerClass?: SerializerClass;
-
-  /**
    * Serializer class used for request validation and response serialization.
    */
-  serializer_class?: SerializerClass;
+  serializerClass?: SerializerClass;
 
   /**
    * Explicit backend override for ORM operations in this view.
@@ -142,11 +137,8 @@ export class GenericAPIView extends APIView implements FilterableViewSet {
   // Pagination Configuration
   // ==========================================================================
 
-  /** Pagination class (camelCase alias). */
-  paginationClass?: PaginationClass | null;
-
   /** Pagination class used for list endpoints. */
-  pagination_class?: PaginationClass | null;
+  paginationClass?: PaginationClass | null;
 
   /** Cached paginator instance for the current request lifecycle. */
   protected _paginator?: BasePagination | null;
@@ -257,10 +249,10 @@ export class GenericAPIView extends APIView implements FilterableViewSet {
    * Return the serializer class for the current request/action.
    */
   getSerializerClass(): SerializerClass {
-    const cls = this.serializerClass ?? this.serializer_class;
+    const cls = this.serializerClass;
     if (!cls) {
       throw new ImproperlyConfigured(
-        `'${this.constructor.name}' should either include a 'serializerClass' / 'serializer_class' attribute, or override 'getSerializerClass()'.`,
+        `'${this.constructor.name}' should either include a 'serializerClass' attribute, or override 'getSerializerClass()'.`,
       );
     }
     return cls;
@@ -314,9 +306,7 @@ export class GenericAPIView extends APIView implements FilterableViewSet {
       return this._paginator;
     }
 
-    const PaginationCls = this.paginationClass !== undefined
-      ? this.paginationClass
-      : this.pagination_class;
+    const PaginationCls = this.paginationClass;
 
     if (!PaginationCls) {
       this._paginator = null;

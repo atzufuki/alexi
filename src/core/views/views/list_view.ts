@@ -7,7 +7,7 @@
  *   DB-level pagination (`COUNT` + `OFFSET`/`LIMIT`)
  * - `ListView` — renders a list of objects in a template with optional pagination
  *
- * @module @alexi/views/views/list_view
+ * @module @alexi/core/views/list_view
  */
 
 import type { Model, QuerySet } from "../../db/mod.ts";

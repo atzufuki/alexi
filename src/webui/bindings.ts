@@ -4,7 +4,7 @@
  * Default native bindings for desktop applications.
  * These functions are callable from JavaScript in the WebUI window.
  *
- * @module alexi_webui/bindings
+ * @module @alexi/webui/bindings
  */
 
 // =============================================================================

@@ -46,7 +46,7 @@ class NoteModel extends Model {
   };
 }
 
-// Minimal stub serializer — satisfies the abstract `serializer_class` requirement
+// Minimal stub serializer — satisfies the abstract `serializerClass` requirement
 // without needing a full ModelSerializer configuration.
 class NoteSerializer extends Serializer {}
 
@@ -91,7 +91,7 @@ Deno.test({
 
       class NoteViewSet extends ModelViewSet {
         override model = NoteModel as never;
-        override serializer_class: SerializerClass = NoteSerializer;
+        override serializerClass: SerializerClass = NoteSerializer;
       }
 
       const viewset = new NoteViewSet();
@@ -120,7 +120,7 @@ Deno.test({
 
       class UserScopedNoteViewSet extends ModelViewSet {
         override model = NoteModel as never;
-        override serializer_class: SerializerClass = NoteSerializer;
+        override serializerClass: SerializerClass = NoteSerializer;
 
         /** Filter notes to those belonging to the authenticated user. */
         override async getQueryset(context: ViewSetContext) {
@@ -170,7 +170,7 @@ Deno.test({
 
       class FilteredNoteViewSet extends ModelViewSet {
         override model = NoteModel as never;
-        override serializer_class: SerializerClass = NoteSerializer;
+        override serializerClass: SerializerClass = NoteSerializer;
 
         override async getQueryset(context: ViewSetContext) {
           const userId = context.user?.id as number | undefined;
@@ -277,7 +277,7 @@ Deno.test({
   fn() {
     class ReadOnlyNoteViewSet extends ReadOnlyModelViewSet {
       override model = NoteModel as never;
-      override serializer_class: SerializerClass = NoteSerializer;
+      override serializerClass: SerializerClass = NoteSerializer;
     }
 
     const viewset = new ReadOnlyNoteViewSet();
@@ -290,7 +290,7 @@ Deno.test({
     assertEquals(typeof viewset.retrieve, "function");
     assertEquals("create" in viewset, false);
     assertEquals("update" in viewset, false);
-    assertEquals("partial_update" in viewset, false);
+    assertEquals("partialUpdate" in viewset, false);
     assertEquals("destroy" in viewset, false);
   },
 });
@@ -308,7 +308,7 @@ Deno.test({
 
       class ReadOnlyNoteViewSet extends ReadOnlyModelViewSet {
         override model = NoteModel as never;
-        override serializer_class: SerializerClass = NoteSerializer;
+        override serializerClass: SerializerClass = NoteSerializer;
       }
 
       const router = new DefaultRouter();

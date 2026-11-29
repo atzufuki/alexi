@@ -15,7 +15,7 @@
  * export const EMAIL_USE_SSL = false;  // Direct TLS (port 465)
  * ```
  *
- * @module alexi_mail/backends/smtp
+ * @module @alexi/core/mail/backends/smtp
  */
 
 import { BaseEmailBackend } from "./base.ts";

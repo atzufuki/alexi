@@ -294,22 +294,28 @@ Replace stubs and unwired surfaces with real Django/DRF behavior:
 
 ---
 
-### Phase 5 — Naming Standardization, Scaffolding & Dead-Code Purge
+### Phase 5 — Naming Standardization, Scaffolding & Dead-Code Purge _(Complete)_
 
-1. **Consistent `camelCase` APIs across all packages:** Standardize `asView()`,
-   `static meta`, `serializerClass`, `authenticationClasses`,
-   `permissionClasses`, `rendererClasses`, `throttleClasses`, `paginationClass`,
-   `filterBackends`, etc.
-2. **Rewrite `@alexi/create` & `startapp` for v2:** Generate v2 `@alexi/core`
-   imports, `project/urls.ts`, valid `Migration` subclass `0001_init.ts`,
-   working `http.ts`, `STORAGES`, fixed SW redirects, fixed
-   `mobile:ios`/`mobile:android`, dynamic version string.
-3. **Purge all legacy remnants:** Delete `src/admin/views/admin_views.ts` (793
-   lines), dead SPA admin shell, unused `admin/{actions,filters,relations}.ts`
-   (or wire them), `bash.exe.stackdump`, `"farmhub-sw"` string, deprecated
-   `pathToFileUrl`, old `templateView` legacy path, stale `@module alexi_*`
-   tags.
-4. **Docs & Release Readiness:** Rewrite `README.md`,
-   `docs/django-comparison.md`, `docs/getting-started.md`, `docs/tutorial.md`,
-   and `RELEASE.md` for v2. Only after full test/E2E verification and explicit
-   human approval, plan the v2 merge & JSR release strategy.
+1. **Consistent `camelCase` APIs across all packages:**
+   - [x] Standardize `asView()`, `static meta`, `serializerClass`,
+         `authenticationClasses`, `permissionClasses`, `rendererClasses`,
+         `parserClasses`, `throttleClasses`, `throttleRates`, `paginationClass`,
+         `versioningClass`, `versioningConfig`, `filterBackends`,
+         `partialUpdate`, and `alexiManagementCommands`.
+2. **Rewrite `@alexi/create` & `startapp` for v2:**
+   - [x] Generate v2 `@alexi/core` imports, `project/urls.ts`, valid `Migration`
+         subclass `0001_init.ts`, working `project/http.ts`, `STORAGES`, fixed
+         Service Worker redirects, fixed `mobile:ios`/`mobile:android`
+         `--target` parsing, and dynamic version string in `manage.ts`.
+3. **Purge all legacy remnants:**
+   - [x] Delete `src/core/admin/views/admin_views.ts` (793 lines), dead SPA
+         `admin/index.html`, unused `static_index_html.ts`,
+         `bash.exe.stackdump`, `"farmhub-sw"` references, deprecated
+         `pathToFileUrl`, legacy `templateView` `templatePath` path, legacy
+         web-component widget strings, and stale `@module alexi_*` / pre-v2
+         `@module` tags.
+4. **Docs & Release Readiness:**
+   - [x] Rewrite `README.md`, `docs/django-comparison.md`,
+         `docs/getting-started.md`, `docs/tutorial.md`, and `RELEASE.md` for v2.
+   - [ ] Only after full test/E2E verification and explicit human approval, plan
+         the v2 merge & JSR release strategy.

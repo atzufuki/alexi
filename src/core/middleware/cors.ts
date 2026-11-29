@@ -3,7 +3,7 @@
  *
  * Handles CORS preflight requests and adds appropriate headers to responses.
  *
- * @module @alexi/middleware/cors
+ * @module @alexi/core/middleware/cors
  */
 
 import { BaseMiddleware } from "./types.ts";

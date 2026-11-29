@@ -74,7 +74,7 @@ Deno.test("View: GET dispatches to get()", async () => {
     }
   }
 
-  const handler = MyView.as_view();
+  const handler = MyView.asView();
   const res = await handler(makeRequest(), {});
   assertEquals(res.status, 200);
   assertEquals(await res.text(), "hello");
@@ -87,12 +87,12 @@ Deno.test("View: unknown method returns 405", async () => {
     }
   }
 
-  const handler = MyView.as_view();
+  const handler = MyView.asView();
   const res = await handler(makeRequest("/", "POST"), {});
   assertEquals(res.status, 405);
 });
 
-Deno.test("View: as_view() applies initkwargs", async () => {
+Deno.test("View: asView() applies initkwargs", async () => {
   class MyView extends View {
     message = "default";
 
@@ -101,7 +101,7 @@ Deno.test("View: as_view() applies initkwargs", async () => {
     }
   }
 
-  const handler = MyView.as_view({ message: "overridden" });
+  const handler = MyView.asView({ message: "overridden" });
   const res = await handler(makeRequest(), {});
   assertEquals(await res.text(), "overridden");
 });
@@ -113,7 +113,7 @@ Deno.test("View: OPTIONS returns Allow header", async () => {
     }
   }
 
-  const handler = MyView.as_view();
+  const handler = MyView.asView();
   const res = await handler(makeRequest("/", "OPTIONS"), {});
   assertEquals(res.status, 200);
   assertStringIncludes(res.headers.get("Allow") ?? "", "GET");
@@ -133,7 +133,7 @@ Deno.test("View: fresh instance per request (no shared state)", async () => {
     }
   }
 
-  const handler = CountingView.as_view();
+  const handler = CountingView.asView();
   const r1 = await handler(makeRequest(), {});
   const r2 = await handler(makeRequest(), {});
   // Each call gets a fresh instance, so count is always 1
@@ -204,7 +204,7 @@ Deno.test("TemplateView: renders template", async () => {
     }
   }
 
-  const handler = HelloView.as_view();
+  const handler = HelloView.asView();
   const res = await handler(makeRequest(), {});
   assertEquals(res.status, 200);
   assertStringIncludes(await res.text(), "Hello World");
@@ -214,14 +214,14 @@ Deno.test("TemplateView: renders template", async () => {
   );
 });
 
-Deno.test("TemplateView: as_view with templateName initkwarg", async () => {
+Deno.test("TemplateView: asView with templateName initkwarg", async () => {
   const loader = new MemoryTemplateLoader();
   loader.register("test/simple.html", "<h1>Simple</h1>");
 
   // Temporarily set in registry for this test
   templateRegistry.register("test/simple.html", "<h1>Simple</h1>");
 
-  const handler = TemplateView.as_view({ templateName: "test/simple.html" });
+  const handler = TemplateView.asView({ templateName: "test/simple.html" });
   const res = await handler(makeRequest(), {});
   assertEquals(res.status, 200);
   assertStringIncludes(await res.text(), "Simple");
@@ -232,7 +232,7 @@ Deno.test("TemplateView: 500 for missing template", async () => {
     override templateName = "does/not/exist.html";
   }
 
-  const handler = MissingView.as_view();
+  const handler = MissingView.asView();
   const res = await handler(makeRequest(), {});
   assertEquals(res.status, 500);
 });
@@ -242,26 +242,26 @@ Deno.test("TemplateView: 500 for missing template", async () => {
 // =============================================================================
 
 Deno.test("RedirectView: temporary redirect (302)", async () => {
-  const handler = RedirectView.as_view({ url: "/new/" });
+  const handler = RedirectView.asView({ url: "/new/" });
   const res = await handler(makeRequest(), {});
   assertEquals(res.status, 302);
   assertEquals(res.headers.get("Location"), "/new/");
 });
 
 Deno.test("RedirectView: permanent redirect (301)", async () => {
-  const handler = RedirectView.as_view({ url: "/new/", permanent: true });
+  const handler = RedirectView.asView({ url: "/new/", permanent: true });
   const res = await handler(makeRequest(), {});
   assertEquals(res.status, 301);
 });
 
 Deno.test("RedirectView: substitutes URL params", async () => {
-  const handler = RedirectView.as_view({ url: "/users/:username/profile/" });
+  const handler = RedirectView.asView({ url: "/users/:username/profile/" });
   const res = await handler(makeRequest(), { username: "alice" });
   assertEquals(res.headers.get("Location"), "/users/alice/profile/");
 });
 
 Deno.test("RedirectView: forwards query string", async () => {
-  const handler = RedirectView.as_view({
+  const handler = RedirectView.asView({
     url: "/new/",
     queryStringForward: true,
   });
@@ -270,7 +270,7 @@ Deno.test("RedirectView: forwards query string", async () => {
 });
 
 Deno.test("RedirectView: does not forward query string when disabled", async () => {
-  const handler = RedirectView.as_view({
+  const handler = RedirectView.asView({
     url: "/new/",
     queryStringForward: false,
   });
@@ -285,7 +285,7 @@ Deno.test("RedirectView: 410 when url is null and getRedirectUrl returns null", 
     }
   }
 
-  const handler = NullRedirect.as_view();
+  const handler = NullRedirect.asView();
   const res = await handler(makeRequest(), {});
   assertEquals(res.status, 410);
 });
@@ -300,7 +300,7 @@ Deno.test("RedirectView: dynamic override via getRedirectUrl", async () => {
     }
   }
 
-  const handler = DynamicRedirect.as_view();
+  const handler = DynamicRedirect.asView();
   const res = await handler(makeRequest(), { id: "42" });
   assertEquals(res.headers.get("Location"), "/profile/42/");
 });
@@ -332,7 +332,7 @@ Deno.test({
         override templateLoader = loader;
       }
 
-      const handler = NoteListView.as_view();
+      const handler = NoteListView.asView();
       const res = await handler(makeRequest(), {});
       assertEquals(res.status, 200);
       const body = await res.text();
@@ -373,7 +373,7 @@ Deno.test({
         override paginateBy = 2;
       }
 
-      const handler = PagedListView.as_view();
+      const handler = PagedListView.asView();
       // Page 1
       const res1 = await handler(makeRequest("http://localhost/?page=1"), {});
       const body1 = await res1.text();
@@ -421,7 +421,7 @@ Deno.test({
         }
       }
 
-      const handler = HighPriorityListView.as_view();
+      const handler = HighPriorityListView.asView();
       const res = await handler(makeRequest(), {});
       const body = await res.text();
       assertStringIncludes(body, "High");
@@ -463,7 +463,7 @@ Deno.test({
         override templateLoader = loader;
       }
 
-      const handler = NoteDetailView.as_view();
+      const handler = NoteDetailView.asView();
       const res = await handler(makeRequest(), { id: noteId });
       assertEquals(res.status, 200);
       assertStringIncludes(await res.text(), "My Note");
@@ -494,7 +494,7 @@ Deno.test({
         override templateLoader = loader;
       }
 
-      const handler = NoteDetailView.as_view();
+      const handler = NoteDetailView.asView();
       await assertRejects(
         () => handler(makeRequest(), { id: "9999" }),
         Http404,
@@ -533,7 +533,7 @@ Deno.test({
         override templateLoader = loader;
       }
 
-      const handler = NoteDetailView.as_view();
+      const handler = NoteDetailView.asView();
       const res = await handler(makeRequest(), { id: noteId });
       assertEquals(res.status, 200);
       assertStringIncludes(await res.text(), "Context Note");
@@ -554,7 +554,7 @@ Deno.test("TemplateView & templateView: do not leak template errors when DEBUG=f
     class MissingView extends TemplateView {
       override templateName = "secret/internal_template.html";
     }
-    const cbvRes = await MissingView.as_view()(makeRequest(), {});
+    const cbvRes = await MissingView.asView()(makeRequest(), {});
     assertEquals(cbvRes.status, 500);
     const cbvBody = await cbvRes.text();
     assertEquals(cbvBody, "Internal Server Error");
@@ -579,7 +579,7 @@ Deno.test("TemplateView & templateView: include error details when DEBUG=true", 
     class MissingView extends TemplateView {
       override templateName = "debug/missing.html";
     }
-    const res = await MissingView.as_view()(makeRequest(), {});
+    const res = await MissingView.asView()(makeRequest(), {});
     assertEquals(res.status, 500);
     assertStringIncludes(await res.text(), "debug/missing.html");
   } finally {
@@ -599,7 +599,7 @@ Deno.test("TemplateView: propagates request.csrfToken into {% csrf_token %}", as
   const req = makeRequest();
   (req as unknown as Record<string, unknown>)["csrfToken"] = "mw-csrf-token";
 
-  const res = await CsrfFormView.as_view()(req, {});
+  const res = await CsrfFormView.asView()(req, {});
   assertEquals(res.status, 200);
   assertEquals(
     await res.text(),

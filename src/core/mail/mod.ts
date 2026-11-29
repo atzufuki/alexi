@@ -71,7 +71,7 @@
  * assertEquals(outbox[0].subject, "Hi");
  * ```
  *
- * @module @alexi/mail
+ * @module @alexi/core/mail
  */
 
 // Messages

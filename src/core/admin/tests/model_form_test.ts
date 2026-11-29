@@ -115,39 +115,39 @@ Deno.test("ModelForm config: fieldsets groups fields", () => {
 // Field Widget Mapping Tests
 // =============================================================================
 
-Deno.test("ModelForm widgets: CharField maps to admin-input", () => {
+Deno.test("ModelForm widgets: CharField maps to text", () => {
   const fields = getModelFields(TestProduct);
   const nameField = fields.find((f) => f.name === "name")!;
 
-  assertEquals(getWidgetForField(nameField), "admin-input");
+  assertEquals(getWidgetForField(nameField), "text");
 });
 
-Deno.test("ModelForm widgets: TextField maps to admin-textarea", () => {
+Deno.test("ModelForm widgets: TextField maps to textarea", () => {
   const fields = getModelFields(TestProduct);
   const descField = fields.find((f) => f.name === "description")!;
 
-  assertEquals(getWidgetForField(descField), "admin-textarea");
+  assertEquals(getWidgetForField(descField), "textarea");
 });
 
-Deno.test("ModelForm widgets: IntegerField maps to admin-input[type=number]", () => {
+Deno.test("ModelForm widgets: IntegerField maps to number", () => {
   const fields = getModelFields(TestProduct);
   const priceField = fields.find((f) => f.name === "price")!;
 
-  assertEquals(getWidgetForField(priceField), "admin-input[type=number]");
+  assertEquals(getWidgetForField(priceField), "number");
 });
 
-Deno.test("ModelForm widgets: BooleanField maps to admin-checkbox", () => {
+Deno.test("ModelForm widgets: BooleanField maps to checkbox", () => {
   const fields = getModelFields(TestProduct);
   const inStockField = fields.find((f) => f.name === "inStock")!;
 
-  assertEquals(getWidgetForField(inStockField), "admin-checkbox");
+  assertEquals(getWidgetForField(inStockField), "checkbox");
 });
 
-Deno.test("ModelForm widgets: AutoField maps to admin-input[readonly]", () => {
+Deno.test("ModelForm widgets: AutoField maps to readonly", () => {
   const fields = getModelFields(TestProduct);
   const idField = fields.find((f) => f.name === "id")!;
 
-  assertEquals(getWidgetForField(idField), "admin-input[readonly]");
+  assertEquals(getWidgetForField(idField), "readonly");
 });
 
 // =============================================================================

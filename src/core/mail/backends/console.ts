@@ -10,7 +10,7 @@
  * export const EMAIL_BACKEND = "console";
  * ```
  *
- * @module alexi_mail/backends/console
+ * @module @alexi/core/mail/backends/console
  */
 
 import { BaseEmailBackend } from "./base.ts";

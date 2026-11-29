@@ -3,7 +3,7 @@
  *
  * Provides parsing and validation of command line arguments.
  *
- * @module @alexi/management/argument_parser
+ * @module @alexi/core/management/argument_parser
  */
 
 import type {

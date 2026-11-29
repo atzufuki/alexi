@@ -13,7 +13,7 @@
  * module. This populates `templateRegistry` at runtime so that `templateView`
  * works without filesystem access inside a Service Worker.
  *
- * @module @alexi/staticfiles/commands/bundle
+ * @module @alexi/bundler/commands/bundle
  */
 
 import {
@@ -916,7 +916,7 @@ export class BundleCommand extends BaseCommand {
     parser.addArgument("--settings", {
       type: "string",
       alias: "-s",
-      help: "Settings module to use (e.g. 'farmhub-sw'). " +
+      help: "Settings module to use (e.g. './project/settings.ts'). " +
         "When provided, only apps from this settings file are bundled.",
     });
 
@@ -1033,7 +1033,7 @@ export class BundleCommand extends BaseCommand {
   // ===========================================================================
 
   /**
-   * Resolve a short settings name (e.g. "farmhub-sw") to an absolute file path.
+   * Resolve a settings module path (e.g. "./project/settings.ts") to an absolute file path.
    * Delegates to the shared resolveSettingsPath utility.
    */
   private resolveSettingsPath(settingsArg: string): string {

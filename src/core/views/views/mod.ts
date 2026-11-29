@@ -3,7 +3,7 @@
  *
  * Re-exports all class-based view classes and types.
  *
- * @module @alexi/views/views
+ * @module @alexi/core/views
  */
 
 // Base infrastructure

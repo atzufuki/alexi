@@ -16,7 +16,7 @@
  * Serving middleware is request/response based, while bundling and filesystem
  * discovery require server-side access to the local file system and build tools.
  *
- * @module @alexi/staticfiles
+ * @module @alexi/core/staticfiles
  *
  * @example Serve static assets from an application
  * ```ts

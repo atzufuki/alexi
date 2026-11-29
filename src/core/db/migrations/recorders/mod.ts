@@ -3,7 +3,7 @@
  *
  * Backend-specific implementations for tracking migrations and deprecations.
  *
- * @module @alexi/db/migrations/recorders
+ * @module @alexi/core/db/migrations/recorders
  */
 
 // Interfaces

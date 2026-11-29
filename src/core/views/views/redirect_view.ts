@@ -3,7 +3,7 @@
  *
  * Mirrors Django's `django.views.generic.base.RedirectView`.
  *
- * @module @alexi/views/views/redirect_view
+ * @module @alexi/core/views/redirect_view
  */
 
 import { View } from "./base.ts";
@@ -21,7 +21,7 @@ import { View } from "./base.ts";
  * ```ts
  * import { RedirectView } from "@alexi/views";
  *
- * path("old/", RedirectView.as_view({ url: "/new/", permanent: true }));
+ * path("old/", RedirectView.asView({ url: "/new/", permanent: true }));
  * ```
  *
  * @example Dynamic redirect
@@ -34,7 +34,7 @@ import { View } from "./base.ts";
  *     return `/users/${params.username}/profile/`;
  *   }
  * }
- * path("profile/:username/", ProfileRedirectView.as_view());
+ * path("profile/:username/", ProfileRedirectView.asView());
  * ```
  */
 export class RedirectView extends View {

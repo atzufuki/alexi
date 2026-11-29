@@ -768,7 +768,7 @@ class BlankFieldModel extends Model {
 }
 
 class BlankFieldSerializer extends ModelSerializer {
-  static override Meta = {
+  static override meta = {
     model: BlankFieldModel,
     fields: ["name", "code", "uuid"],
   };

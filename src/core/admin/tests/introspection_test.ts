@@ -208,49 +208,49 @@ Deno.test("getFieldInfo: identifies required fields", () => {
 // getWidgetForField Tests
 // =============================================================================
 
-Deno.test("getWidgetForField: CharField -> admin-input", () => {
+Deno.test("getWidgetForField: CharField -> text", () => {
   const fields = getModelFields(TestUser);
   const emailField = fields.find((f) => f.name === "email")!;
-  assertEquals(getWidgetForField(emailField), "admin-input");
+  assertEquals(getWidgetForField(emailField), "text");
 });
 
-Deno.test("getWidgetForField: TextField -> admin-textarea", () => {
+Deno.test("getWidgetForField: TextField -> textarea", () => {
   const fields = getModelFields(TestUser);
   const bioField = fields.find((f) => f.name === "bio")!;
-  assertEquals(getWidgetForField(bioField), "admin-textarea");
+  assertEquals(getWidgetForField(bioField), "textarea");
 });
 
-Deno.test("getWidgetForField: IntegerField -> admin-input[type=number]", () => {
+Deno.test("getWidgetForField: IntegerField -> number", () => {
   const fields = getModelFields(TestUser);
   const ageField = fields.find((f) => f.name === "age")!;
-  assertEquals(getWidgetForField(ageField), "admin-input[type=number]");
+  assertEquals(getWidgetForField(ageField), "number");
 });
 
-Deno.test("getWidgetForField: BooleanField -> admin-checkbox", () => {
+Deno.test("getWidgetForField: BooleanField -> checkbox", () => {
   const fields = getModelFields(TestUser);
   const isActiveField = fields.find((f) => f.name === "isActive")!;
-  assertEquals(getWidgetForField(isActiveField), "admin-checkbox");
+  assertEquals(getWidgetForField(isActiveField), "checkbox");
 });
 
-Deno.test("getWidgetForField: DateTimeField -> admin-input[type=datetime-local]", () => {
+Deno.test("getWidgetForField: DateTimeField -> datetime", () => {
   const fields = getModelFields(TestUser);
   const createdAtField = fields.find((f) => f.name === "createdAt")!;
   assertEquals(
     getWidgetForField(createdAtField),
-    "admin-input[type=datetime-local]",
+    "datetime",
   );
 });
 
-Deno.test("getWidgetForField: DateField -> admin-input[type=date]", () => {
+Deno.test("getWidgetForField: DateField -> date", () => {
   const fields = getModelFields(TestUser);
   const birthDateField = fields.find((f) => f.name === "birthDate")!;
-  assertEquals(getWidgetForField(birthDateField), "admin-input[type=date]");
+  assertEquals(getWidgetForField(birthDateField), "date");
 });
 
-Deno.test("getWidgetForField: AutoField -> admin-input[readonly]", () => {
+Deno.test("getWidgetForField: AutoField -> readonly", () => {
   const fields = getModelFields(TestUser);
   const idField = fields.find((f) => f.name === "id")!;
-  assertEquals(getWidgetForField(idField), "admin-input[readonly]");
+  assertEquals(getWidgetForField(idField), "readonly");
 });
 
 // =============================================================================

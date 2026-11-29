@@ -4,7 +4,7 @@
  * Django-style storage API for file uploads and management.
  * Provides a unified interface for different storage backends.
  *
- * @module alexi_storage/storage
+ * @module @alexi/core/storage
  */
 
 // =============================================================================

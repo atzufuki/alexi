@@ -186,7 +186,7 @@ export abstract class BasePagination {
  * }
  *
  * class ArticleViewSet extends ModelViewSet {
- *   pagination_class = StandardPagination;
+ *   paginationClass = StandardPagination;
  * }
  * ```
  */
@@ -296,7 +296,7 @@ export class PageNumberPagination extends BasePagination {
  * }
  *
  * class ArticleViewSet extends ModelViewSet {
- *   pagination_class = FlexiblePagination;
+ *   paginationClass = FlexiblePagination;
  * }
  * ```
  */
@@ -437,7 +437,7 @@ export class LimitOffsetPagination extends BasePagination {
  * }
  *
  * class FeedViewSet extends ModelViewSet {
- *   pagination_class = InfiniteScrollPagination;
+ *   paginationClass = InfiniteScrollPagination;
  * }
  * ```
  */

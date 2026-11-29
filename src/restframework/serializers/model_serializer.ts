@@ -131,7 +131,7 @@ export interface SerializerFieldOptions {
  * import { AssetModel } from "@myapp/models";
  *
  * class AssetSerializer extends ModelSerializer {
- *   static override Meta = {
+ *   static override meta = {
  *     model: AssetModel,
  *     fields: ["id", "name", "description", "createdAt"],
  *     readOnlyFields: ["id", "createdAt"],
@@ -143,19 +143,19 @@ export abstract class ModelSerializer extends Serializer {
   /**
    * Meta configuration - must be defined in subclass.
    */
-  static Meta: ModelSerializerMeta;
+  static meta: ModelSerializerMeta;
 
   /**
-   * Get the Meta configuration from the class.
+   * Get the meta configuration from the class.
    */
   protected getMeta(): ModelSerializerMeta {
     const constructor = this.constructor as typeof ModelSerializer;
-    if (!constructor.Meta) {
+    if (!constructor.meta) {
       throw new Error(
-        `${constructor.name} must define a static Meta property with model and fields.`,
+        `${constructor.name} must define a static meta property with model and fields.`,
       );
     }
-    return constructor.Meta;
+    return constructor.meta;
   }
 
   /**
@@ -446,7 +446,7 @@ export function createModelSerializer(
   meta: ModelSerializerMeta,
 ): typeof ModelSerializer {
   class DynamicModelSerializer extends ModelSerializer {
-    static override Meta = meta;
+    static override meta = meta;
   }
   return DynamicModelSerializer;
 }

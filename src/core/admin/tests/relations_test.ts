@@ -242,24 +242,24 @@ Deno.test("getRelatedModelInfo: returns model meta for ManyToMany", () => {
 
 import { getWidgetForField } from "../introspection.ts";
 
-Deno.test("getWidgetForField: ForeignKey maps to admin-foreign-key-select", () => {
+Deno.test("getWidgetForField: ForeignKey maps to foreignKey", () => {
   const fields = getModelFields(ArticleModel);
   const categoryField = fields.find((f) => f.name === "category");
   assertExists(categoryField);
 
   const widget = getWidgetForField(categoryField);
 
-  assertEquals(widget, "admin-foreign-key-select");
+  assertEquals(widget, "foreignKey");
 });
 
-Deno.test("getWidgetForField: ManyToManyField maps to admin-many-to-many-select", () => {
+Deno.test("getWidgetForField: ManyToManyField maps to manyToMany", () => {
   const fields = getModelFields(ArticleModel);
   const tagsField = fields.find((f) => f.name === "tags");
   assertExists(tagsField);
 
   const widget = getWidgetForField(tagsField);
 
-  assertEquals(widget, "admin-many-to-many-select");
+  assertEquals(widget, "manyToMany");
 });
 
 // =============================================================================
@@ -339,14 +339,14 @@ Deno.test("getRelationFieldInfo: extracts OneToOne info", () => {
   assertEquals(info.isMultiple, false);
 });
 
-Deno.test("getWidgetForField: OneToOneField maps to admin-foreign-key-select", () => {
+Deno.test("getWidgetForField: OneToOneField maps to foreignKey", () => {
   const fields = getModelFields(UserModel);
   const profileField = fields.find((f) => f.name === "profile");
   assertExists(profileField);
 
   const widget = getWidgetForField(profileField);
 
-  assertEquals(widget, "admin-foreign-key-select");
+  assertEquals(widget, "foreignKey");
 });
 
 // =============================================================================

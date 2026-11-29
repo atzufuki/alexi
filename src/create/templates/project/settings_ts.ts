@@ -171,7 +171,7 @@ export const AUTH_USER_MODEL = UserModel;
 /**
  * ROOT_URLCONF is an import function that returns the URL patterns module.
  */
-export const ROOT_URLCONF = () => import("@${name}/urls.ts");
+export const ROOT_URLCONF = () => import("./urls.ts");
 
 // =============================================================================
 // Templates
@@ -286,7 +286,10 @@ function _generateProductionSettingsContent(name: string): string {
 
 import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
 import { DbConfig } from "@alexi/core/db";
-import { StaticfilesConfig } from "@alexi/core/staticfiles";
+import {
+  StaticfilesConfig,
+  StaticFilesStorage,
+} from "@alexi/core/staticfiles";
 import { BundlerConfig } from "@alexi/bundler";
 import {
   AuthenticationMiddleware,
@@ -298,6 +301,7 @@ import {
   errorHandlerMiddleware,
   loggingMiddleware,
 } from "@alexi/core/middleware";
+import { FileSystemStorage } from "@alexi/core/storage/backends/filesystem";
 import { UserModel } from "@${name}/models.ts";
 import { ${toPascalCase(name)}Config } from "@${name}/mod.ts";
 
@@ -340,6 +344,28 @@ export const DATABASES = {
 };
 
 // =============================================================================
+// File Storage & Media
+// =============================================================================
+
+export const MEDIA_ROOT = "./uploads";
+export const MEDIA_URL = "/uploads/";
+
+export const STORAGES = {
+  default: {
+    BACKEND: new FileSystemStorage({
+      location: MEDIA_ROOT,
+      baseUrl: MEDIA_URL,
+    }),
+  },
+  staticfiles: {
+    BACKEND: new StaticFilesStorage({
+      location: "./static",
+      baseUrl: "/static/",
+    }),
+  },
+};
+
+// =============================================================================
 // Installed Apps
 // =============================================================================
 
@@ -374,7 +400,7 @@ export const AUTH_USER_MODEL = UserModel;
 /**
  * ROOT_URLCONF is an import function that returns the URL patterns module.
  */
-export const ROOT_URLCONF = () => import("@${name}/urls.ts");
+export const ROOT_URLCONF = () => import("./urls.ts");
 
 // =============================================================================
 // Templates

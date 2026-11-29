@@ -13,7 +13,7 @@
  * server-side use and depends on Alexi's request handling, templates, and JWT-
  * backed admin authentication flow.
  *
- * @module @alexi/admin
+ * @module @alexi/core/admin
  *
  * @example Register a model with an admin site
  * ```ts
@@ -132,6 +132,7 @@ export {
 } from "./introspection.ts";
 
 export type {
+  AdminWidgetType,
   FieldInfo,
   FieldInfoOptions,
   ModelMeta,

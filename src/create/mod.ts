@@ -48,8 +48,12 @@ export { generateGitignore } from "./templates/root/gitignore.ts";
 export { generateManageTs } from "./templates/root/manage_ts.ts";
 export { generateReadme } from "./templates/root/readme.ts";
 
-// Project settings template generators
-export { generateSettings } from "./templates/project/settings_ts.ts";
+// Project settings & root URLs template generators
+export {
+  generateProductionSettings,
+  generateSettings,
+} from "./templates/project/settings_ts.ts";
+export { generateProjectUrls } from "./templates/project/urls_ts.ts";
 
 // Unified app template generators
 export { generateModTs } from "./templates/unified/mod_ts.ts";

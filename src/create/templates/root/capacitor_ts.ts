@@ -44,11 +44,24 @@ const app = await getCapacitorApplication({
   webDir: "dist",
 });
 
+function parseTarget(args: string[]): "ios" | "android" {
+  const flagIdx = args.indexOf("--target");
+  if (flagIdx !== -1 && args[flagIdx + 1]) {
+    return args[flagIdx + 1] as "ios" | "android";
+  }
+  const eqFlag = args.find((a) => a.startsWith("--target="));
+  if (eqFlag) {
+    return eqFlag.slice("--target=".length) as "ios" | "android";
+  }
+  const positional = args.find((a) => !a.startsWith("-"));
+  return (positional ?? "ios") as "ios" | "android";
+}
+
 const command = Deno.args[0];
 if (command === "sync") {
   await app.sync();
 } else if (command === "run") {
-  const target = (Deno.args[1] ?? "ios") as "ios" | "android";
+  const target = parseTarget(Deno.args.slice(1));
   await app.run(target);
 }
 `;

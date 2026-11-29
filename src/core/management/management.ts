@@ -32,18 +32,6 @@ import type { AppConfig } from "../apps/mod.ts";
 
 import { resolveSettingsPath, toImportUrl } from "./settings_utils.ts";
 
-/**
- * @deprecated This export will be removed in v0.9.0.
- * Use import functions in INSTALLED_APPS instead.
- */
-export function pathToFileUrl(path: string): string {
-  console.warn(
-    "⚠️  pathToFileUrl is deprecated and will be removed in v0.9.0. " +
-      "Use import functions in INSTALLED_APPS instead.",
-  );
-  return toImportUrl(path);
-}
-
 // =============================================================================
 // Types
 // =============================================================================
@@ -545,7 +533,7 @@ export class ManagementUtility {
    * If a command with the same name is already registered (e.g. a built-in
    * such as `HelpCommand` that was wired up during construction), the new
    * class is silently skipped. This prevents callers who pass
-   * `alexi_management_commands` (which includes `HelpCommand`) via
+   * `alexiManagementCommands` (which includes `HelpCommand`) via
    * `config.commands` from accidentally replacing the already-configured
    * built-in instance and losing its registry/display-options state.
    *
@@ -855,7 +843,7 @@ export async function getCliApplication(
 /**
  * Alexi framework management commands.
  */
-export const alexi_management_commands: CommandConstructor[] = [
+export const alexiManagementCommands: CommandConstructor[] = [
   HelpCommand,
   RunServerCommand,
   TestCommand,

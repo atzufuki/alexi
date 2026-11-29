@@ -7,7 +7,7 @@
  *   throwing {@link Http404} when missing
  * - `DetailView` — renders a single object in a template
  *
- * @module @alexi/views/views/detail_view
+ * @module @alexi/core/views/detail_view
  */
 
 import type { Model, QuerySet } from "../../db/mod.ts";

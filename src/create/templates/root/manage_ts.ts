@@ -4,10 +4,14 @@
  * @module @alexi/create/templates/root/manage_ts
  */
 
+import { VERSION } from "../../version.ts";
+
 /**
  * Generate manage.ts content for a new project
+ *
+ * @param version - Alexi framework version string (defaults to package VERSION)
  */
-export function generateManageTs(): string {
+export function generateManageTs(version: string = VERSION): string {
   return `#!/usr/bin/env -S deno run -A --unstable-kv
 /**
  * Django-style management entry point
@@ -18,7 +22,7 @@ export function generateManageTs(): string {
  */
 
 import {
-  alexi_management_commands,
+  alexiManagementCommands,
   getCliApplication,
 } from "@alexi/core/management";
 
@@ -30,8 +34,8 @@ const management = await getCliApplication({
     "  deno task <command> [options]",
     "  deno run -A manage.ts <command> [options]",
   ],
-  version: "Alexi Framework v0.8.0",
-  commands: alexi_management_commands,
+  version: "Alexi Framework v${version}",
+  commands: alexiManagementCommands,
 });
 await management.execute(Deno.args);
 `;

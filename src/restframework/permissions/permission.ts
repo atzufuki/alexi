@@ -93,7 +93,7 @@ export abstract class BasePermission {
  * @example
  * ```ts
  * class PublicViewSet extends ModelViewSet {
- *   permission_classes = [AllowAny];
+ *   permissionClasses = [AllowAny];
  * }
  * ```
  */
@@ -124,7 +124,7 @@ export class AllowAny extends BasePermission {
  * @example
  * ```ts
  * class MaintenanceViewSet extends ModelViewSet {
- *   permission_classes = [DenyAll];
+ *   permissionClasses = [DenyAll];
  * }
  * ```
  */
@@ -154,7 +154,7 @@ export class DenyAll extends BasePermission {
  * @example
  * ```ts
  * class ProtectedViewSet extends ModelViewSet {
- *   permission_classes = [IsAuthenticated];
+ *   permissionClasses = [IsAuthenticated];
  * }
  * ```
  */
@@ -176,7 +176,7 @@ export class IsAuthenticated extends BasePermission {
  * @example
  * ```ts
  * class AdminOnlyViewSet extends ModelViewSet {
- *   permission_classes = [IsAdminUser];
+ *   permissionClasses = [IsAdminUser];
  * }
  * ```
  */
@@ -199,7 +199,7 @@ export class IsAdminUser extends BasePermission {
  * @example
  * ```ts
  * class ArticleViewSet extends ModelViewSet {
- *   permission_classes = [IsAuthenticatedOrReadOnly];
+ *   permissionClasses = [IsAuthenticatedOrReadOnly];
  * }
  * // GET /articles/ - anyone can read
  * // POST /articles/ - only authenticated users
@@ -241,7 +241,7 @@ export class IsAuthenticatedOrReadOnly extends BasePermission {
  * ```ts
  * // User must be authenticated AND admin
  * class AdminViewSet extends ModelViewSet {
- *   permission_classes = [And.of(IsAuthenticated, IsAdminUser)];
+ *   permissionClasses = [And.of(IsAuthenticated, IsAdminUser)];
  * }
  * ```
  */
@@ -261,7 +261,7 @@ export class And extends BasePermission {
   /**
    * Create a permission class combining multiple permission classes with AND logic.
    *
-   * Returns a {@link PermissionClass} constructor suitable for `permission_classes`
+   * Returns a {@link PermissionClass} constructor suitable for `permissionClasses`
    * and nested composition with `And.of`, `Or.of`, and `Not.of`.
    */
   static of(...classes: PermissionClass[]): PermissionClass {
@@ -309,7 +309,7 @@ export class And extends BasePermission {
  * ```ts
  * // User must be admin OR owner
  * class ItemViewSet extends ModelViewSet {
- *   permission_classes = [Or.of(IsAdminUser, IsOwner)];
+ *   permissionClasses = [Or.of(IsAdminUser, IsOwner)];
  * }
  * ```
  */
@@ -330,7 +330,7 @@ export class Or extends BasePermission {
   /**
    * Create a permission class combining multiple permission classes with OR logic.
    *
-   * Returns a {@link PermissionClass} constructor suitable for `permission_classes`
+   * Returns a {@link PermissionClass} constructor suitable for `permissionClasses`
    * and nested composition with `And.of`, `Or.of`, and `Not.of`.
    */
   static of(...classes: PermissionClass[]): PermissionClass {
@@ -376,7 +376,7 @@ export class Or extends BasePermission {
  * ```ts
  * // Only allow non-admin users (e.g., for self-service endpoints)
  * class UserViewSet extends ModelViewSet {
- *   permission_classes = [Not.of(IsAdminUser)];
+ *   permissionClasses = [Not.of(IsAdminUser)];
  * }
  * ```
  */
@@ -397,7 +397,7 @@ export class Not extends BasePermission {
   /**
    * Create a permission class negating another permission class.
    *
-   * Returns a {@link PermissionClass} constructor suitable for `permission_classes`
+   * Returns a {@link PermissionClass} constructor suitable for `permissionClasses`
    * and nested composition with `And.of`, `Or.of`, and `Not.of`.
    */
   static of(cls: PermissionClass): PermissionClass {

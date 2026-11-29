@@ -63,7 +63,7 @@ class WidgetModel extends Model {
 }
 
 class WidgetSerializer extends ModelSerializer {
-  static override Meta = {
+  static override meta = {
     model: WidgetModel,
     fields: ["id", "name", "quantity"],
     readOnlyFields: ["id"],
@@ -341,7 +341,7 @@ Deno.test("Composable mixins: custom GenericViewSet exposes only composed action
     assertEquals(typeof inst.destroy, "function");
     assertEquals("retrieve" in inst, false);
     assertEquals("update" in inst, false);
-    assertEquals("partial_update" in inst, false);
+    assertEquals("partialUpdate" in inst, false);
 
     // Standalone UpdateModelMixin + RetrieveModelMixin without ModelViewSet
     class PatchOnlyViewSet
@@ -354,7 +354,7 @@ Deno.test("Composable mixins: custom GenericViewSet exposes only composed action
     assertEquals(patchInst instanceof ModelViewSet, false);
     assertEquals(typeof patchInst.retrieve, "function");
     assertEquals(typeof patchInst.update, "function");
-    assertEquals(typeof patchInst.partial_update, "function");
+    assertEquals(typeof patchInst.partialUpdate, "function");
     assertEquals("create" in patchInst, false);
     assertEquals("destroy" in patchInst, false);
 
