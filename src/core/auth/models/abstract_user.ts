@@ -197,34 +197,34 @@ export abstract class AbstractUser extends Model {
   static REQUIRED_FIELDS: string[] = [];
 
   /** Auto-incrementing primary key. */
-  id = new AutoField({ primaryKey: true });
+  id: AutoField = new AutoField({ primaryKey: true });
 
   /** Login identifier — used as the username equivalent. */
-  email = new CharField({ maxLength: 254 });
+  email: CharField = new CharField({ maxLength: 254 });
 
   /**
    * Stored password hash in `pbkdf2_sha256$<iterations>$<salt>$<hash>` format.
    * Never store or compare plaintext passwords directly.
    */
-  password = new CharField({ maxLength: 256, blank: true });
+  password: CharField = new CharField({ maxLength: 256, blank: true });
 
   /** The user's first (given) name. */
-  firstName = new CharField({ maxLength: 150, blank: true });
+  firstName: CharField = new CharField({ maxLength: 150, blank: true });
 
   /** The user's last (family) name. */
-  lastName = new CharField({ maxLength: 150, blank: true });
+  lastName: CharField = new CharField({ maxLength: 150, blank: true });
 
   /** Grants access to the admin panel when `true`. */
-  isAdmin = new BooleanField({ default: false });
+  isAdmin: BooleanField = new BooleanField({ default: false });
 
   /** Inactive users cannot log in. */
-  isActive = new BooleanField({ default: true });
+  isActive: BooleanField = new BooleanField({ default: true });
 
   /** Timestamp of when the account was created. Set automatically on insert. */
-  dateJoined = new DateTimeField({ autoNowAdd: true });
+  dateJoined: DateTimeField = new DateTimeField({ autoNowAdd: true });
 
   /** Timestamp of the user's most recent login. `null` if never logged in. */
-  lastLogin = new DateTimeField({ null: true, blank: true });
+  lastLogin: DateTimeField = new DateTimeField({ null: true, blank: true });
 
   // ---------------------------------------------------------------------------
   // Password API

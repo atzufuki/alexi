@@ -43,6 +43,20 @@ import { GenericAPIView } from "./generic_api_view.ts";
 export type GenericViewConstructor<T extends GenericAPIView = GenericAPIView> =
   abstract new (...args: any[]) => T;
 
+/**
+ * Constructor type returned by a composable model mixin factory.
+ *
+ * Preserves all static properties of `TBase` while intersecting `TMixin` onto
+ * the constructed instance type.
+ */
+export type MixinConstructor<
+  TBase extends GenericViewConstructor,
+  TMixin,
+> =
+  // deno-lint-ignore no-explicit-any
+  & (abstract new (...args: any[]) => InstanceType<TBase> & TMixin)
+  & { [K in keyof TBase]: TBase[K] };
+
 // ============================================================================
 // Structural Mixin Interfaces
 // ============================================================================
@@ -270,13 +284,13 @@ async function destroyAction(
  */
 function listModelMixinFactory<TBase extends GenericViewConstructor>(
   Base: TBase,
-) {
+): MixinConstructor<TBase, ListMixin> {
   abstract class ListModelMixinClass extends Base implements ListMixin {
     async list(context: ViewSetContext): Promise<Response> {
       return await listAction.call(this, context);
     }
   }
-  return ListModelMixinClass;
+  return ListModelMixinClass as unknown as MixinConstructor<TBase, ListMixin>;
 }
 
 export const ListModelMixin: typeof listModelMixinFactory & {
@@ -291,7 +305,7 @@ export const ListModelMixin: typeof listModelMixinFactory & {
  */
 function createModelMixinFactory<TBase extends GenericViewConstructor>(
   Base: TBase,
-) {
+): MixinConstructor<TBase, CreateMixin> {
   abstract class CreateModelMixinClass extends Base implements CreateMixin {
     async create(context: ViewSetContext): Promise<Response> {
       return await createAction.call(this, context);
@@ -304,7 +318,10 @@ function createModelMixinFactory<TBase extends GenericViewConstructor>(
       return await performCreateAction.call(this, serializer, context);
     }
   }
-  return CreateModelMixinClass;
+  return CreateModelMixinClass as unknown as MixinConstructor<
+    TBase,
+    CreateMixin
+  >;
 }
 
 export const CreateModelMixin: typeof createModelMixinFactory & {
@@ -320,13 +337,16 @@ export const CreateModelMixin: typeof createModelMixinFactory & {
  */
 function retrieveModelMixinFactory<TBase extends GenericViewConstructor>(
   Base: TBase,
-) {
+): MixinConstructor<TBase, RetrieveMixin> {
   abstract class RetrieveModelMixinClass extends Base implements RetrieveMixin {
     async retrieve(context: ViewSetContext): Promise<Response> {
       return await retrieveAction.call(this, context);
     }
   }
-  return RetrieveModelMixinClass;
+  return RetrieveModelMixinClass as unknown as MixinConstructor<
+    TBase,
+    RetrieveMixin
+  >;
 }
 
 export const RetrieveModelMixin: typeof retrieveModelMixinFactory & {
@@ -341,7 +361,7 @@ export const RetrieveModelMixin: typeof retrieveModelMixinFactory & {
  */
 function updateModelMixinFactory<TBase extends GenericViewConstructor>(
   Base: TBase,
-) {
+): MixinConstructor<TBase, UpdateMixin> {
   abstract class UpdateModelMixinClass extends Base implements UpdateMixin {
     async update(context: ViewSetContext): Promise<Response> {
       return await updateAction.call(this, context);
@@ -364,7 +384,10 @@ function updateModelMixinFactory<TBase extends GenericViewConstructor>(
       );
     }
   }
-  return UpdateModelMixinClass;
+  return UpdateModelMixinClass as unknown as MixinConstructor<
+    TBase,
+    UpdateMixin
+  >;
 }
 
 export const UpdateModelMixin: typeof updateModelMixinFactory & {
@@ -383,7 +406,7 @@ export const UpdateModelMixin: typeof updateModelMixinFactory & {
  */
 function destroyModelMixinFactory<TBase extends GenericViewConstructor>(
   Base: TBase,
-) {
+): MixinConstructor<TBase, DestroyMixin> {
   abstract class DestroyModelMixinClass extends Base implements DestroyMixin {
     async destroy(context: ViewSetContext): Promise<Response> {
       return await destroyAction.call(this, context);
@@ -396,7 +419,10 @@ function destroyModelMixinFactory<TBase extends GenericViewConstructor>(
       return await performDestroyAction.call(this, instance, context);
     }
   }
-  return DestroyModelMixinClass;
+  return DestroyModelMixinClass as unknown as MixinConstructor<
+    TBase,
+    DestroyMixin
+  >;
 }
 
 export const DestroyModelMixin: typeof destroyModelMixinFactory & {
@@ -411,29 +437,43 @@ export const DestroyModelMixin: typeof destroyModelMixinFactory & {
 // Concrete Generic API Views (DRF rest_framework.generics equivalents)
 // ============================================================================
 
+const ListAPIViewBase: MixinConstructor<typeof GenericAPIView, ListMixin> =
+  ListModelMixin(GenericAPIView);
+
 /** Concrete view for listing a queryset (`GET`). */
-export class ListAPIView extends ListModelMixin(GenericAPIView) {
+export class ListAPIView extends ListAPIViewBase {
   override async get(context: ViewSetContext): Promise<Response> {
     return await this.list(context);
   }
 }
+
+const CreateAPIViewBase: MixinConstructor<typeof GenericAPIView, CreateMixin> =
+  CreateModelMixin(GenericAPIView);
 
 /** Concrete view for creating a model instance (`POST`). */
-export class CreateAPIView extends CreateModelMixin(GenericAPIView) {
+export class CreateAPIView extends CreateAPIViewBase {
   override async post(context: ViewSetContext): Promise<Response> {
     return await this.create(context);
   }
 }
 
+const RetrieveAPIViewBase: MixinConstructor<
+  typeof GenericAPIView,
+  RetrieveMixin
+> = RetrieveModelMixin(GenericAPIView);
+
 /** Concrete view for retrieving a single model instance (`GET`). */
-export class RetrieveAPIView extends RetrieveModelMixin(GenericAPIView) {
+export class RetrieveAPIView extends RetrieveAPIViewBase {
   override async get(context: ViewSetContext): Promise<Response> {
     return await this.retrieve(context);
   }
 }
 
+const UpdateAPIViewBase: MixinConstructor<typeof GenericAPIView, UpdateMixin> =
+  UpdateModelMixin(GenericAPIView);
+
 /** Concrete view for updating a model instance (`PUT`, `PATCH`). */
-export class UpdateAPIView extends UpdateModelMixin(GenericAPIView) {
+export class UpdateAPIView extends UpdateAPIViewBase {
   override async put(context: ViewSetContext): Promise<Response> {
     return await this.update(context);
   }
@@ -443,16 +483,25 @@ export class UpdateAPIView extends UpdateModelMixin(GenericAPIView) {
   }
 }
 
+const DestroyAPIViewBase: MixinConstructor<
+  typeof GenericAPIView,
+  DestroyMixin
+> = DestroyModelMixin(GenericAPIView);
+
 /** Concrete view for deleting a model instance (`DELETE`). */
-export class DestroyAPIView extends DestroyModelMixin(GenericAPIView) {
+export class DestroyAPIView extends DestroyAPIViewBase {
   override async delete(context: ViewSetContext): Promise<Response> {
     return await this.destroy(context);
   }
 }
 
+const ListCreateAPIViewBase: MixinConstructor<
+  typeof GenericAPIView,
+  ListMixin & CreateMixin
+> = CreateModelMixin(ListModelMixin(GenericAPIView));
+
 /** Concrete view for listing a queryset or creating a model instance (`GET`, `POST`). */
-export class ListCreateAPIView
-  extends CreateModelMixin(ListModelMixin(GenericAPIView)) {
+export class ListCreateAPIView extends ListCreateAPIViewBase {
   override async get(context: ViewSetContext): Promise<Response> {
     return await this.list(context);
   }
@@ -462,9 +511,13 @@ export class ListCreateAPIView
   }
 }
 
+const RetrieveUpdateAPIViewBase: MixinConstructor<
+  typeof GenericAPIView,
+  RetrieveMixin & UpdateMixin
+> = UpdateModelMixin(RetrieveModelMixin(GenericAPIView));
+
 /** Concrete view for retrieving or updating a model instance (`GET`, `PUT`, `PATCH`). */
-export class RetrieveUpdateAPIView
-  extends UpdateModelMixin(RetrieveModelMixin(GenericAPIView)) {
+export class RetrieveUpdateAPIView extends RetrieveUpdateAPIViewBase {
   override async get(context: ViewSetContext): Promise<Response> {
     return await this.retrieve(context);
   }
@@ -478,9 +531,13 @@ export class RetrieveUpdateAPIView
   }
 }
 
+const RetrieveDestroyAPIViewBase: MixinConstructor<
+  typeof GenericAPIView,
+  RetrieveMixin & DestroyMixin
+> = DestroyModelMixin(RetrieveModelMixin(GenericAPIView));
+
 /** Concrete view for retrieving or deleting a model instance (`GET`, `DELETE`). */
-export class RetrieveDestroyAPIView
-  extends DestroyModelMixin(RetrieveModelMixin(GenericAPIView)) {
+export class RetrieveDestroyAPIView extends RetrieveDestroyAPIViewBase {
   override async get(context: ViewSetContext): Promise<Response> {
     return await this.retrieve(context);
   }
@@ -490,10 +547,16 @@ export class RetrieveDestroyAPIView
   }
 }
 
-/** Concrete view for retrieving, updating, or deleting a model instance (`GET`, `PUT`, `PATCH`, `DELETE`). */
-export class RetrieveUpdateDestroyAPIView extends DestroyModelMixin(
+const RetrieveUpdateDestroyAPIViewBase: MixinConstructor<
+  typeof GenericAPIView,
+  RetrieveMixin & UpdateMixin & DestroyMixin
+> = DestroyModelMixin(
   UpdateModelMixin(RetrieveModelMixin(GenericAPIView)),
-) {
+);
+
+/** Concrete view for retrieving, updating, or deleting a model instance (`GET`, `PUT`, `PATCH`, `DELETE`). */
+export class RetrieveUpdateDestroyAPIView
+  extends RetrieveUpdateDestroyAPIViewBase {
   override async get(context: ViewSetContext): Promise<Response> {
     return await this.retrieve(context);
   }

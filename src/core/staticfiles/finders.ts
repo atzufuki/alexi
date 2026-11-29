@@ -491,11 +491,12 @@ export class FileSystemFinder implements StaticFileFinder {
  *
  * You can also register app paths manually via {@link registerStaticAppPath}.
  */
-export const globalAppDirectoriesFinder = new AppDirectoriesFinder({
-  installedApps: [],
-  appPaths: {},
-  projectRoot: typeof Deno !== "undefined" ? Deno.cwd() : "/",
-});
+export const globalAppDirectoriesFinder: AppDirectoriesFinder =
+  new AppDirectoriesFinder({
+    installedApps: [],
+    appPaths: {},
+    projectRoot: typeof Deno !== "undefined" ? Deno.cwd() : "/",
+  });
 
 /**
  * Register an installed app's static directory with the global finder.

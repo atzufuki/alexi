@@ -19,13 +19,19 @@ import { UnsupportedMediaType } from "../exceptions.ts";
 import type { ViewSetContext } from "../views/api_view.ts";
 import { GenericAPIView } from "../views/generic_api_view.ts";
 import {
+  type CreateMixin,
   CreateModelMixin,
+  type DestroyMixin,
   DestroyModelMixin,
+  type ListMixin,
   ListModelMixin,
+  type MixinConstructor,
+  type RetrieveMixin,
   RetrieveModelMixin,
+  type UpdateMixin,
   UpdateModelMixin,
 } from "../views/mixins.ts";
-import { ViewSetMixin } from "./viewset.ts";
+import { ViewSetMixin, type ViewSetMixinConstructor } from "./viewset.ts";
 
 export type { DatabaseBackend, Model, QuerySet } from "@alexi/core/db";
 export type {
@@ -51,6 +57,9 @@ export type {
 // GenericViewSet Class
 // ============================================================================
 
+const GenericViewSetBase: ViewSetMixinConstructor<typeof GenericAPIView> =
+  ViewSetMixin(GenericAPIView);
+
 /**
  * Base viewset for ORM-backed endpoints without any default CRUD actions.
  *
@@ -69,7 +78,7 @@ export type {
  *
  * @category ViewSets
  */
-export class GenericViewSet extends ViewSetMixin(GenericAPIView) {
+export class GenericViewSet extends GenericViewSetBase {
   /** List all objects (GET /). */
   async list?(context: ViewSetContext): Promise<Response>;
 
@@ -93,6 +102,11 @@ export class GenericViewSet extends ViewSetMixin(GenericAPIView) {
 // ReadOnlyModelViewSet Class
 // ============================================================================
 
+const ReadOnlyModelViewSetBase: MixinConstructor<
+  typeof GenericViewSet,
+  ListMixin & RetrieveMixin
+> = RetrieveModelMixin(ListModelMixin(GenericViewSet));
+
 /**
  * Read-only model viewset exposing only `list` and `retrieve`.
  *
@@ -102,12 +116,22 @@ export class GenericViewSet extends ViewSetMixin(GenericAPIView) {
  *
  * @category ViewSets
  */
-export abstract class ReadOnlyModelViewSet
-  extends RetrieveModelMixin(ListModelMixin(GenericViewSet)) {}
+export abstract class ReadOnlyModelViewSet extends ReadOnlyModelViewSetBase {}
 
 // ============================================================================
 // ModelViewSet Class
 // ============================================================================
+
+const ModelViewSetBase: MixinConstructor<
+  typeof GenericViewSet,
+  ListMixin & CreateMixin & RetrieveMixin & UpdateMixin & DestroyMixin
+> = DestroyModelMixin(
+  UpdateModelMixin(
+    RetrieveModelMixin(
+      CreateModelMixin(ListModelMixin(GenericViewSet)),
+    ),
+  ),
+);
 
 /**
  * Full CRUD viewset backed by an Alexi ORM model.
@@ -129,13 +153,7 @@ export abstract class ReadOnlyModelViewSet
  *
  * @category ViewSets
  */
-export abstract class ModelViewSet extends DestroyModelMixin(
-  UpdateModelMixin(
-    RetrieveModelMixin(
-      CreateModelMixin(ListModelMixin(GenericViewSet)),
-    ),
-  ),
-) {}
+export abstract class ModelViewSet extends ModelViewSetBase {}
 
 // ============================================================================
 // Request Parsing Utility & Backwards-Compatible Errors

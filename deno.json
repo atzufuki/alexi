@@ -99,7 +99,6 @@
     "rules": {
       "exclude": [
         "no-explicit-any",
-        "no-slow-types",
         "no-unused-vars",
         "require-await",
         "verbatim-module-syntax",

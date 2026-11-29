@@ -30,8 +30,8 @@ import type { IBackendSchemaEditor } from "@alexi/core/db/migrations";
 
 // Import pg driver
 import pg from "npm:pg@8";
-const { Pool } = pg;
-type Pool = InstanceType<typeof Pool>;
+const Pool = pg.Pool;
+type Pool = InstanceType<typeof pg.Pool>;
 type PoolClient = Awaited<ReturnType<Pool["connect"]>>;
 
 // ============================================================================

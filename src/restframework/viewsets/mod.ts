@@ -20,6 +20,8 @@ export type {
   HttpMethod,
   ViewSetClass,
   ViewSetContext,
+  ViewSetMixinConstructor,
+  ViewSetMixinStatic,
 } from "./viewset.ts";
 
 // ============================================================================
