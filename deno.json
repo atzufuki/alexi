@@ -35,6 +35,7 @@
     "./core/db/backends/rest": "./src/core/db/backends/rest/mod.ts",
     "./core/views": "./src/core/views/mod.ts",
     "./core/views/config": "./src/core/views/app.ts",
+    "./core/forms": "./src/core/forms/mod.ts",
     "./core/mail": "./src/core/mail/mod.ts",
     "./core/mail/backends/smtp": "./src/core/mail/backends/smtp.ts",
     "./core/mail/backends/console": "./src/core/mail/backends/console.ts",

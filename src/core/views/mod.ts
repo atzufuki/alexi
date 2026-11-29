@@ -1,41 +1,13 @@
 /**
  * Alexi's template engine and Django-style view layer.
  *
- * `@alexi/views` combines two related pieces of functionality: a server-side
- * HTML template engine with Django-inspired syntax, and a set of helpers and
- * class-based views for turning requests into rendered responses. Use it for
- * pages, dashboards, admin-style flows, and any route that benefits from
- * structured HTML rendering rather than raw JSON.
+ * `@alexi/core/views` combines two related pieces of functionality: a
+ * Django-aligned HTML template engine (DTL filters, tags, inheritance,
+ * auto-escaping, compiled AST caching, and `TEMPLATES.OPTIONS.contextProcessors`)
+ * and class-based views (`TemplateView`, `ListView`, `DetailView`,
+ * `RedirectView`, `FormView`, `CreateView`, `UpdateView`, `DeleteView`).
  *
- * The main entrypoints are `templateView()` for function-style template
- * rendering, `templateRegistry` and loader classes for template discovery, and
- * class-based views such as `TemplateView`, `ListView`, `DetailView`, and
- * `RedirectView`. Filesystem-based template loading is server-oriented, while
- * the in-memory registry works in Service Worker and other non-filesystem
- * runtimes.
- *
- * @module @alexi/views
- *
- * @example Render a template with `templateView()`
- * ```ts
- * import { templateView } from "@alexi/views";
- *
- * export const note_list_view = templateView({
- *   templateName: "notes/list.html",
- *   context: async () => ({
- *     notes: await getNotes(),
- *   }),
- * });
- * ```
- *
- * @example Use a class-based view
- * ```ts
- * import { TemplateView } from "@alexi/views";
- *
- * export const home_view = TemplateView.as_view({
- *   templateName: "site/home.html",
- * });
- * ```
+ * @module @alexi/core/views
  */
 
 // ============================================================================
@@ -49,36 +21,91 @@ export { ViewsConfig } from "./app.ts";
 // ============================================================================
 
 export {
+  // Filters & expressions
+  builtinFilters,
   // Loaders / Registry
   ChainTemplateLoader,
+  // AST Cache
+  clearAstCache,
+  compileTemplate,
   // HTML escaping / SafeString
   escapeHtml,
+  evaluateCondition,
   FilesystemTemplateLoader,
+  getCachedAst,
+  getFilter,
   globalChainLoader,
   globalFilesystemLoader,
+  invalidateAstCache,
   isSafeString,
+  isTruthy,
   markSafe,
   MemoryTemplateLoader,
+  parse,
+  registerFilter,
   // Registration helper
   registerTemplateDir,
   // Renderer
   render,
   SafeString,
+  setCachedAst,
+  splitFilterExpression,
   // Errors
   TemplateNotFoundError,
   TemplateParseError,
   templateRegistry,
+  tokenize,
+  unregisterFilter,
 } from "./engine/mod.ts";
 
 export { isTemplateDebug, setTemplateDebug } from "./debug.ts";
 
 export type {
   ASTNode,
+  AutoescapeNode,
+  BlockNode,
+  CommentNode,
+  CsrfTokenNode,
+  ExtendsNode,
+  FilterExecutionContext,
+  ForNode,
+  IfNode,
+  IncludeNode,
+  LoadNode,
+  ParsedFilterCall,
+  RenderOptions,
+  StaticNode,
   TemplateContext,
+  TemplateFilterFn,
   TemplateLoader,
+  TextNode,
   Token,
   TokenType,
+  UrlNode,
+  VariableNode,
+  WithNode,
 } from "./engine/mod.ts";
+
+// ============================================================================
+// Context Processors
+// ============================================================================
+
+export {
+  applyContextProcessors,
+  authContextProcessor,
+  clearContextProcessors,
+  csrfContextProcessor,
+  debugContextProcessor,
+  getContextProcessors,
+  getTemplateAutoescape,
+  mediaContextProcessor,
+  registerContextProcessor,
+  requestContextProcessor,
+  setContextProcessors,
+  staticContextProcessor,
+} from "./context_processors.ts";
+
+export type { ContextProcessor } from "./context_processors.ts";
 
 // ============================================================================
 // Template Views
@@ -103,14 +130,29 @@ export type {
 
 export {
   ContextMixin,
+  CreateView,
+  DeleteView,
   DetailView,
+  FormMixin,
+  FormView,
   ListView,
+  ModelFormMixin,
   MultipleObjectMixin,
   RedirectView,
   SingleObjectMixin,
   TemplateResponseMixin,
   TemplateView,
+  UpdateView,
   View,
 } from "./views/mod.ts";
 
-export type { Page, ViewFunction } from "./views/mod.ts";
+export type {
+  FormClass,
+  ModelFormClass,
+  Page,
+  PaginatorInfo,
+  ViewFunction,
+} from "./views/mod.ts";
+
+// Re-export Http404 convenience
+export { Http404 } from "../exceptions/mod.ts";

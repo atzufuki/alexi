@@ -121,10 +121,49 @@ export interface AssetfilesDirConfig {
 }
 
 /**
+ * Signature for a Django-style template context processor.
+ *
+ * Receives the current `Request` and returns a dictionary of context variables
+ * merged into the template context prior to rendering (view-provided keys take
+ * precedence over context processor keys).
+ *
+ * Mirrors Django's `TEMPLATES[0]["OPTIONS"]["context_processors"]`.
+ */
+export type ContextProcessor = (
+  request: Request,
+) => Record<string, unknown> | Promise<Record<string, unknown>>;
+
+/**
+ * Django-style `TEMPLATES[0].OPTIONS` configuration.
+ */
+export interface TemplatesOptionsConfig {
+  /**
+   * List of context processor functions executed for every rendered template
+   * request (in order).
+   *
+   * Mirrors Django's `context_processors`.
+   */
+  contextProcessors?: ContextProcessor[];
+
+  /**
+   * Override template debug mode for this engine.
+   * Defaults to `settings.DEBUG`.
+   */
+  debug?: boolean;
+
+  /**
+   * Whether HTML auto-escaping is enabled by default.
+   * @default true
+   */
+  autoescape?: boolean;
+}
+
+/**
  * Django-style TEMPLATES setting configuration.
  *
- * Controls how Alexi discovers and loads server-side HTML templates.
- * Mirrors Django's TEMPLATES setting with APP_DIRS and DIRS support.
+ * Controls how Alexi discovers, compiles, and renders server-side HTML
+ * templates. Mirrors Django's `TEMPLATES` setting with `APP_DIRS`, `DIRS`,
+ * and `OPTIONS` (including `contextProcessors`).
  *
  * @example
  * // project/settings.ts
@@ -134,12 +173,23 @@ export interface AssetfilesDirConfig {
  *     DIRS: [           // additional explicit template directories
  *       "./src/my-project/templates",
  *     ],
+ *     OPTIONS: {
+ *       contextProcessors: [
+ *         requestContextProcessor,
+ *         authContextProcessor,
+ *       ],
+ *     },
  *   },
  * ];
  *
  * @see https://docs.djangoproject.com/en/5.2/ref/settings/#templates
  */
 export interface TemplatesConfig {
+  /**
+   * Optional template backend identifier (for Django parity).
+   */
+  BACKEND?: string;
+
   /**
    * Whether to automatically discover `<appPath>/templates/` directories
    * for every app in INSTALLED_APPS.
@@ -160,6 +210,12 @@ export interface TemplatesConfig {
    * @example ["./src/my-project/templates", "./templates"]
    */
   DIRS?: string[];
+
+  /**
+   * Engine-specific options including `contextProcessors`, `debug`, and
+   * `autoescape`.
+   */
+  OPTIONS?: TemplatesOptionsConfig;
 }
 
 /**

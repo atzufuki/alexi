@@ -3,13 +3,15 @@
  *
  * Mirrors Django's `django.views.generic.detail` module.
  *
- * - `SingleObjectMixin` — fetches a single model instance by PK or slug
+ * - `SingleObjectMixin` — fetches a single model instance by PK or slug,
+ *   throwing {@link Http404} when missing
  * - `DetailView` — renders a single object in a template
  *
  * @module @alexi/views/views/detail_view
  */
 
 import type { Model, QuerySet } from "../../db/mod.ts";
+import { Http404 } from "../../exceptions/mod.ts";
 import { TemplateResponseMixin } from "./base.ts";
 
 // Helper type for a Model class with a static `objects` Manager
@@ -58,8 +60,19 @@ export class SingleObjectMixin<
   slugField = "slug";
 
   /**
+   * Context variable name for the fetched object.
+   * @default "object"
+   */
+  contextObjectName = "object";
+
+  /**
+   * The retrieved object instance (set by `getObject()` / views).
+   */
+  object: TModel | null = null;
+
+  /**
    * Return the base QuerySet for fetching the object.
-   * Override to customise the queryset (e.g., add `select_related`).
+   * Override to customise the queryset (e.g., add `selectRelated`).
    */
   getQueryset(): QuerySet<TModel> {
     if (!this.model) {
@@ -72,25 +85,46 @@ export class SingleObjectMixin<
   }
 
   /**
+   * Resolve the primary key field name of the model (defaults to `"id"`).
+   */
+  protected getPkFieldName(qs: QuerySet<TModel>): string {
+    const modelCtor = this.model ?? qs.model;
+    if (modelCtor) {
+      try {
+        const probe = new modelCtor();
+        const pkField = probe.getPrimaryKeyField();
+        if (pkField && pkField.name) {
+          return pkField.name;
+        }
+      } catch {
+        // Fallback to "id"
+      }
+    }
+    return "id";
+  }
+
+  /**
    * Fetch and return the single object that this view operates on.
    *
    * Looks up the object using the URL params (by `pkUrlKwarg` or
-   * `slugUrlKwarg`).
+   * `slugUrlKwarg`). Throws {@link Http404} when no matching object exists.
    *
-   * @throws {Response} 404 response if the object is not found
+   * @throws {Http404} If no matching object is found.
    */
-  async getObject(): Promise<TModel> {
-    const params = this.params;
-    const qs = this.getQueryset();
+  async getObject(queryset?: QuerySet<TModel>): Promise<TModel> {
+    const params = this.params ?? {};
+    const qs = queryset ?? this.getQueryset();
+    const modelLabel = this.model?.name ?? qs.model?.name ?? "Object";
 
     const pk = params[this.pkUrlKwarg];
     if (pk !== undefined) {
+      const pkFieldName = this.getPkFieldName(qs);
       // Coerce to number if it looks like an integer (ORM PKs are typically numbers)
       const pkValue: string | number = /^\d+$/.test(pk) ? parseInt(pk, 10) : pk;
-      const obj = await qs.filter({ id: pkValue }).first();
+      const obj = await qs.filter({ [pkFieldName]: pkValue }).first();
       if (!obj) {
-        return Promise.reject(
-          new Response(`No object found with id=${pk}`, { status: 404 }),
+        throw new Http404(
+          `No ${modelLabel} found matching ${pkFieldName}=${pk}`,
         );
       }
       return obj;
@@ -103,11 +137,8 @@ export class SingleObjectMixin<
           .filter({ [this.slugField]: slug })
           .first();
         if (!obj) {
-          return Promise.reject(
-            new Response(
-              `No object found with ${this.slugField}=${slug}`,
-              { status: 404 },
-            ),
+          throw new Http404(
+            `No ${modelLabel} found matching ${this.slugField}=${slug}`,
           );
         }
         return obj;
@@ -131,7 +162,8 @@ export class SingleObjectMixin<
     params: Record<string, string>,
     extra: Record<string, unknown> = {},
   ): Promise<Record<string, unknown>> {
-    const obj = await this.getObject();
+    const obj = this.object ?? (await this.getObject());
+    this.object = obj;
     const base = await super.getContextData(request, params, extra);
 
     // Use toJSON() so template variables like {{ object.title }} work
@@ -140,6 +172,7 @@ export class SingleObjectMixin<
 
     const context: Record<string, unknown> = {
       ...base,
+      [this.contextObjectName]: objData,
       object: objData,
       object_instance: obj,
     };
@@ -161,11 +194,14 @@ export class SingleObjectMixin<
 /**
  * A view that renders a single model instance in a template.
  *
+ * Throws {@link Http404} when the requested object does not exist (handled
+ * automatically by `Application`'s `handler404`).
+ *
  * Mirrors Django's `django.views.generic.DetailView`.
  *
  * @example
  * ```ts
- * import { DetailView } from "@alexi/views";
+ * import { DetailView } from "@alexi/core/views";
  * import { ArticleModel } from "./models.ts";
  *
  * class ArticleDetailView extends DetailView<typeof ArticleModel.prototype> {
@@ -175,26 +211,21 @@ export class SingleObjectMixin<
  * }
  *
  * // In urls.ts:
- * path("articles/:id/", ArticleDetailView.as_view());
+ * path("articles/<int:id>/", ArticleDetailView.asView());
  * ```
  */
 export class DetailView<TModel extends Model>
   extends SingleObjectMixin<TModel> {
   /**
    * Handle GET requests by fetching the object and rendering the template.
+   * Throws {@link Http404} if the object does not exist.
    */
   async get(
     request: Request,
     params: Record<string, string>,
   ): Promise<Response> {
-    let context: Record<string, unknown>;
-    try {
-      context = await this.getContextData(request, params);
-    } catch (e) {
-      // Re-raise 404/other Response objects directly
-      if (e instanceof Response) return e;
-      throw e;
-    }
+    this.object = await this.getObject();
+    const context = await this.getContextData(request, params);
     return this.renderToResponse(context);
   }
 }

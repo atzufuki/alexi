@@ -10,9 +10,20 @@
 export { ContextMixin, TemplateResponseMixin, View } from "./base.ts";
 export type { ViewFunction } from "./base.ts";
 
-// Concrete views
+// Display & redirect views
 export { TemplateView } from "./template_view.ts";
 export { RedirectView } from "./redirect_view.ts";
 export { DetailView, SingleObjectMixin } from "./detail_view.ts";
 export { ListView, MultipleObjectMixin } from "./list_view.ts";
-export type { Page } from "./list_view.ts";
+export type { Page, PaginatorInfo } from "./list_view.ts";
+
+// Editing views
+export {
+  CreateView,
+  DeleteView,
+  FormMixin,
+  FormView,
+  ModelFormMixin,
+  UpdateView,
+} from "./edit.ts";
+export type { FormClass, ModelFormClass } from "./edit.ts";

@@ -2,7 +2,8 @@
  * Alexi Template Engine - Renderer
  *
  * Renders a parsed AST against a context object, resolving template
- * inheritance, includes, loops and conditionals.
+ * inheritance, includes, loops, conditionals, DTL filters, `{% url %}`,
+ * `{% static %}`, `{% csrf_token %}`, `{% with %}`, and compiled AST caching.
  *
  * No Deno-specific APIs — compatible with Service Workers and browsers.
  */
@@ -15,81 +16,33 @@ import type {
   ExtendsNode,
   ForNode,
   IfNode,
+  StaticNode,
+  UrlNode,
   VariableNode,
+  WithNode,
 } from "./nodes.ts";
+import { escapeHtml, isSafeString, markSafe, SafeString } from "./safety.ts";
+import {
+  applyFilters,
+  evaluateCondition,
+  resolveFilteredExpression,
+  resolveValue,
+} from "./expressions.ts";
+import { getCachedAst, setCachedAst } from "./cache.ts";
+import { reverse } from "../../urls/resolver.ts";
+import type { URLPattern } from "../../urls/types.ts";
+import { conf, isSettingsConfigured } from "../../conf.ts";
+import { getStorage, isStorageInitialized } from "../../storage/setup.ts";
+import { isTemplateDebug } from "../debug.ts";
+
+export { escapeHtml, isSafeString, markSafe, SafeString };
 
 // =============================================================================
-// HTML Escaping & SafeString
-// =============================================================================
-
-/**
- * Escape HTML special characters (`&`, `<`, `>`, `"`, `'`) to prevent XSS.
- *
- * Mirrors Django's `django.utils.html.escape`.
- */
-export function escapeHtml(str: string): string {
-  return str
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#x27;");
-}
-
-const SAFE_STRING_BRAND = Symbol.for("alexi.views.SafeString");
-
-/**
- * Wrapper marking a string as already HTML-safe so the template renderer will
- * not auto-escape it.
- *
- * Mirrors Django's `django.utils.safestring.SafeString`.
- */
-export class SafeString {
-  readonly [SAFE_STRING_BRAND] = true;
-
-  constructor(private readonly value: string) {}
-
-  toString(): string {
-    return this.value;
-  }
-
-  valueOf(): string {
-    return this.value;
-  }
-}
-
-/**
- * Explicitly mark a string as safe HTML that should not be auto-escaped when
- * rendered with `{{ var }}`.
- *
- * Mirrors Django's `django.utils.safestring.mark_safe`.
- */
-export function markSafe(value: string): SafeString {
-  return new SafeString(value);
-}
-
-/**
- * Return `true` if `value` was created with {@link markSafe} / {@link SafeString}.
- */
-export function isSafeString(value: unknown): value is SafeString {
-  return (
-    value instanceof SafeString ||
-    (typeof value === "object" &&
-      value !== null &&
-      SAFE_STRING_BRAND in value)
-  );
-}
-
-// =============================================================================
-// Context
+// Context & Options
 // =============================================================================
 
 /** A plain-object context passed to template rendering */
 export type TemplateContext = Record<string, unknown>;
-
-// =============================================================================
-// Template Loader Interface
-// =============================================================================
 
 /**
  * Interface for resolving template names to source strings.
@@ -97,6 +50,53 @@ export type TemplateContext = Record<string, unknown>;
  */
 export interface TemplateLoader {
   load(templateName: string): Promise<string>;
+}
+
+/**
+ * Optional settings controlling template compilation and rendering.
+ */
+export interface RenderOptions {
+  /**
+   * Whether to use the compiled AST cache for this render.
+   * Defaults to `!isTemplateDebug()`.
+   */
+  useCache?: boolean;
+  /**
+   * Whether HTML auto-escaping is enabled by default.
+   * Defaults to `true`.
+   */
+  autoescape?: boolean;
+}
+
+// =============================================================================
+// Compiled Template Loading (with AST Cache)
+// =============================================================================
+
+/**
+ * Load and compile a template into its AST, using the compiled AST cache when
+ * enabled (default: enabled when `DEBUG` is `false`).
+ */
+export async function compileTemplate(
+  templateName: string,
+  loader: TemplateLoader,
+  useCache?: boolean,
+): Promise<ASTNode[]> {
+  const shouldCache = useCache ?? !isTemplateDebug();
+  if (shouldCache) {
+    const cached = getCachedAst(loader, templateName);
+    if (cached) {
+      return cached;
+    }
+  }
+
+  const source = await loader.load(templateName);
+  const nodes = parse(source);
+
+  if (shouldCache) {
+    setCachedAst(loader, templateName, nodes);
+  }
+
+  return nodes;
 }
 
 // =============================================================================
@@ -113,31 +113,28 @@ export async function render(
   templateName: string,
   context: TemplateContext,
   loader: TemplateLoader,
+  options: RenderOptions = {},
 ): Promise<string> {
-  const source = await loader.load(templateName);
-  const nodes = parse(source);
-  return renderNodes(nodes, context, loader, new Map(), true);
+  const useCache = options.useCache ?? !isTemplateDebug();
+  const autoescape = options.autoescape ?? true;
+  const nodes = await compileTemplate(templateName, loader, useCache);
+  // Shallow-copy top-level context so `{% url ... as x %}` / `{% static ... as x %}`
+  // never mutate the caller's object.
+  const rootCtx: TemplateContext = { ...context };
+  return renderNodes(nodes, rootCtx, loader, new Map(), autoescape, useCache);
 }
 
 // ---------------------------------------------------------------------------
 // Internal rendering
 // ---------------------------------------------------------------------------
 
-/**
- * Render a list of AST nodes.
- *
- * @param nodes      - AST nodes to render
- * @param ctx        - Template context
- * @param loader     - Template loader for extends/include
- * @param blocks     - Block overrides from child templates
- * @param autoescape - Whether `{{ var }}` output is HTML-escaped by default
- */
 async function renderNodes(
   nodes: ASTNode[],
   ctx: TemplateContext,
   loader: TemplateLoader,
   blocks: Map<string, BlockNode>,
   autoescape: boolean,
+  useCache: boolean,
 ): Promise<string> {
   // Check if the first real node is {% extends %}
   const firstSignificant = nodes.find(
@@ -153,12 +150,15 @@ async function renderNodes(
       loader,
       blocks,
       autoescape,
+      useCache,
     );
   }
 
   const parts: string[] = [];
   for (const node of nodes) {
-    parts.push(await renderNode(node, ctx, loader, blocks, autoescape));
+    parts.push(
+      await renderNode(node, ctx, loader, blocks, autoescape, useCache),
+    );
   }
   return parts.join("");
 }
@@ -169,12 +169,14 @@ async function renderNode(
   loader: TemplateLoader,
   blocks: Map<string, BlockNode>,
   autoescape: boolean,
+  useCache: boolean,
 ): Promise<string> {
   switch (node.type) {
     case "text":
       return node.content;
 
     case "comment":
+    case "load":
       return "";
 
     case "variable":
@@ -187,35 +189,76 @@ async function renderNode(
         loader,
         blocks,
         (node as AutoescapeNode).enabled,
+        useCache,
       );
 
-    case "csrf_token": {
-      const token = ctx["csrf_token"] ?? ctx["csrfToken"];
-      if (typeof token === "string" && token.length > 0) {
-        return `<input type="hidden" name="csrfmiddlewaretoken" value="${
-          escapeHtml(token)
-        }">`;
-      }
-      return "";
-    }
+    case "csrf_token":
+      return renderCsrfToken(ctx);
+
+    case "url":
+      return renderUrl(node as UrlNode, ctx, autoescape);
+
+    case "static":
+      return await renderStatic(node as StaticNode, ctx, autoescape);
+
+    case "with":
+      return renderWith(
+        node as WithNode,
+        ctx,
+        loader,
+        blocks,
+        autoescape,
+        useCache,
+      );
 
     case "block": {
       // If a child template overrode this block, use the override
       const override = blocks.get(node.name);
       const bodyToRender = override ? override.body : node.body;
-      return renderNodes(bodyToRender, ctx, loader, blocks, autoescape);
+      return renderNodes(
+        bodyToRender,
+        ctx,
+        loader,
+        blocks,
+        autoescape,
+        useCache,
+      );
     }
 
     case "for":
-      return renderFor(node as ForNode, ctx, loader, blocks, autoescape);
+      return renderFor(
+        node as ForNode,
+        ctx,
+        loader,
+        blocks,
+        autoescape,
+        useCache,
+      );
 
     case "if":
-      return renderIf(node as IfNode, ctx, loader, blocks, autoescape);
+      return renderIf(
+        node as IfNode,
+        ctx,
+        loader,
+        blocks,
+        autoescape,
+        useCache,
+      );
 
     case "include": {
-      const partial = await loader.load(node.templateName);
-      const partialNodes = parse(partial);
-      return renderNodes(partialNodes, ctx, loader, blocks, autoescape);
+      const partialNodes = await compileTemplate(
+        node.templateName,
+        loader,
+        useCache,
+      );
+      return renderNodes(
+        partialNodes,
+        ctx,
+        loader,
+        blocks,
+        autoescape,
+        useCache,
+      );
     }
 
     case "extends":
@@ -229,34 +272,171 @@ async function renderNode(
 }
 
 /**
- * Render a `{{ var }}` node with filters and default HTML auto-escaping.
+ * Render a `{{ var }}` node with full DTL filter pipeline and default HTML
+ * auto-escaping.
  */
 function renderVariable(
   node: VariableNode,
   ctx: TemplateContext,
   autoescape: boolean,
 ): string {
-  const raw = resolvePath(node.path, ctx);
-  if (raw === null || raw === undefined) return "";
+  let value: unknown = resolveValue(node.path, ctx);
 
-  let isSafe = isSafeString(raw);
-  let output = String(raw);
-
+  // Run filters even when value is null/undefined (e.g. `| default:"N/A"`, `| default_if_none:"-"`)
   if (node.filters && node.filters.length > 0) {
-    for (const filter of node.filters) {
-      if (filter === "safe") {
-        isSafe = true;
-      } else if (filter === "escape" || filter === "force_escape") {
-        output = escapeHtml(output);
-        isSafe = true;
-      }
-    }
+    value = applyFilters(value, node.filters, ctx, autoescape);
   }
+
+  if (value === null || value === undefined) return "";
+
+  const isSafe = isSafeString(value);
+  const output = String(value);
 
   if (autoescape && !isSafe) {
     return escapeHtml(output);
   }
   return output;
+}
+
+// ---------------------------------------------------------------------------
+// {% csrf_token %}
+// ---------------------------------------------------------------------------
+
+function renderCsrfToken(ctx: TemplateContext): string {
+  let token = ctx["csrf_token"] ?? ctx["csrfToken"];
+
+  if (
+    (typeof token !== "string" || token.length === 0) &&
+    ctx["request"] &&
+    typeof ctx["request"] === "object"
+  ) {
+    const reqToken = (ctx["request"] as Record<string, unknown>)["csrfToken"];
+    if (typeof reqToken === "string" && reqToken.length > 0) {
+      token = reqToken;
+    }
+  }
+
+  if (typeof token === "string" && token.length > 0) {
+    return `<input type="hidden" name="csrfmiddlewaretoken" value="${
+      escapeHtml(token)
+    }">`;
+  }
+  return "";
+}
+
+// ---------------------------------------------------------------------------
+// {% url %}
+// ---------------------------------------------------------------------------
+
+function renderUrl(
+  node: UrlNode,
+  ctx: TemplateContext,
+  autoescape: boolean,
+): string {
+  const routeName = resolveValue(node.routeName, ctx);
+  if (typeof routeName !== "string" || routeName.length === 0) {
+    throw new Error(`{% url %} route name resolved to empty value`);
+  }
+
+  const urlpatterns = Array.isArray(ctx["__urlpatterns"])
+    ? (ctx["__urlpatterns"] as URLPattern[])
+    : undefined;
+
+  let resolvedUrl: string;
+  if (node.args.length > 0 && node.kwargs.length === 0) {
+    const positional = node.args.map((argExpr) => {
+      const val = resolveFilteredExpression(argExpr, ctx, false);
+      return typeof val === "number" ? val : String(val ?? "");
+    });
+    resolvedUrl = reverse(routeName, positional, urlpatterns);
+  } else {
+    const params: Record<string, string | number> = {};
+    for (const { key, value } of node.kwargs) {
+      const val = resolveFilteredExpression(value, ctx, false);
+      params[key] = typeof val === "number" ? val : String(val ?? "");
+    }
+    resolvedUrl = reverse(routeName, params, urlpatterns);
+  }
+
+  if (node.asVar) {
+    ctx[node.asVar] = resolvedUrl;
+    return "";
+  }
+
+  return autoescape ? escapeHtml(resolvedUrl) : resolvedUrl;
+}
+
+// ---------------------------------------------------------------------------
+// {% static %}
+// ---------------------------------------------------------------------------
+
+async function resolveStaticUrl(assetPath: string): Promise<string> {
+  const cleanPath = assetPath.replace(/^\/+/, "");
+
+  // 1. Prefer Django 4.2+ STORAGES.staticfiles if configured
+  if (isStorageInitialized("staticfiles")) {
+    return await getStorage("staticfiles").url(cleanPath);
+  }
+
+  // 2. Fall back to settings.STATIC_URL (default "/static/")
+  let staticUrl = "/static/";
+  if (isSettingsConfigured()) {
+    const configured = conf.STATIC_URL;
+    if (typeof configured === "string" && configured.length > 0) {
+      staticUrl = configured;
+    }
+  }
+
+  const normalizedPrefix = staticUrl.endsWith("/")
+    ? staticUrl
+    : `${staticUrl}/`;
+  return `${normalizedPrefix}${cleanPath}`;
+}
+
+async function renderStatic(
+  node: StaticNode,
+  ctx: TemplateContext,
+  autoescape: boolean,
+): Promise<string> {
+  const resolvedPath = resolveValue(node.path, ctx);
+  const pathStr = resolvedPath === null || resolvedPath === undefined
+    ? ""
+    : String(resolvedPath);
+
+  const url = await resolveStaticUrl(pathStr);
+
+  if (node.asVar) {
+    ctx[node.asVar] = url;
+    return "";
+  }
+
+  return autoescape ? escapeHtml(url) : url;
+}
+
+// ---------------------------------------------------------------------------
+// {% with %}
+// ---------------------------------------------------------------------------
+
+async function renderWith(
+  node: WithNode,
+  ctx: TemplateContext,
+  loader: TemplateLoader,
+  blocks: Map<string, BlockNode>,
+  autoescape: boolean,
+  useCache: boolean,
+): Promise<string> {
+  const scopedCtx: TemplateContext = { ...ctx };
+  for (const { name, expression } of node.assignments) {
+    scopedCtx[name] = resolveFilteredExpression(expression, ctx, autoescape);
+  }
+  return renderNodes(
+    node.body,
+    scopedCtx,
+    loader,
+    blocks,
+    autoescape,
+    useCache,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -270,6 +450,7 @@ async function renderExtends(
   loader: TemplateLoader,
   inheritedBlocks: Map<string, BlockNode>,
   autoescape: boolean,
+  useCache: boolean,
 ): Promise<string> {
   // Collect block definitions from the child template.
   // Blocks defined in the child override blocks with the same name in parent.
@@ -284,12 +465,22 @@ async function renderExtends(
     }
   }
 
-  // Load and parse the parent template
-  const parentSource = await loader.load(extendsNode.templateName);
-  const parentNodes = parse(parentSource);
+  // Load and compile (with cache) the parent template
+  const parentNodes = await compileTemplate(
+    extendsNode.templateName,
+    loader,
+    useCache,
+  );
 
   // Render the parent with the child's block overrides
-  return renderNodes(parentNodes, ctx, loader, childBlocks, autoescape);
+  return renderNodes(
+    parentNodes,
+    ctx,
+    loader,
+    childBlocks,
+    autoescape,
+    useCache,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -302,32 +493,61 @@ async function renderFor(
   loader: TemplateLoader,
   blocks: Map<string, BlockNode>,
   autoescape: boolean,
+  useCache: boolean,
 ): Promise<string> {
-  const iterable = resolvePath(node.iterable, ctx);
-  if (!Array.isArray(iterable) || iterable.length === 0) {
+  const rawIterable = resolveFilteredExpression(node.iterable, ctx, false);
+  let items: unknown[];
+  if (Array.isArray(rawIterable)) {
+    items = rawIterable;
+  } else if (
+    rawIterable !== null &&
+    typeof rawIterable === "object" &&
+    Symbol.iterator in rawIterable
+  ) {
+    items = Array.from(rawIterable as Iterable<unknown>);
+  } else {
+    items = [];
+  }
+
+  if (items.length === 0) {
     // Render {% empty %} body if present
     if (node.emptyBody.length > 0) {
-      return renderNodes(node.emptyBody, ctx, loader, blocks, autoescape);
+      return renderNodes(
+        node.emptyBody,
+        ctx,
+        loader,
+        blocks,
+        autoescape,
+        useCache,
+      );
     }
     return "";
   }
 
   const parts: string[] = [];
-  for (let i = 0; i < iterable.length; i++) {
+  for (let i = 0; i < items.length; i++) {
     const loopCtx: TemplateContext = {
       ...ctx,
-      [node.variable]: iterable[i],
+      [node.variable]: items[i],
       forloop: {
         counter: i + 1,
         counter0: i,
-        revcounter: iterable.length - i,
-        revcounter0: iterable.length - i - 1,
+        revcounter: items.length - i,
+        revcounter0: items.length - i - 1,
         first: i === 0,
-        last: i === iterable.length - 1,
+        last: i === items.length - 1,
+        parentloop: ctx["forloop"],
       },
     };
     parts.push(
-      await renderNodes(node.body, loopCtx, loader, blocks, autoescape),
+      await renderNodes(
+        node.body,
+        loopCtx,
+        loader,
+        blocks,
+        autoescape,
+        useCache,
+      ),
     );
   }
   return parts.join("");
@@ -343,118 +563,20 @@ async function renderIf(
   loader: TemplateLoader,
   blocks: Map<string, BlockNode>,
   autoescape: boolean,
+  useCache: boolean,
 ): Promise<string> {
   for (const branch of node.branches) {
     // `else` branch has condition === null
     if (branch.condition === null || evaluateCondition(branch.condition, ctx)) {
-      return renderNodes(branch.body, ctx, loader, blocks, autoescape);
+      return renderNodes(
+        branch.body,
+        ctx,
+        loader,
+        blocks,
+        autoescape,
+        useCache,
+      );
     }
   }
   return "";
-}
-
-// ---------------------------------------------------------------------------
-// Condition evaluation
-// ---------------------------------------------------------------------------
-
-/**
- * Evaluate a simple condition expression.
- *
- * Supported forms:
- * - `variable`          — truthy check
- * - `not variable`      — negation
- * - `a == b`            — equality
- * - `a != b`            — inequality
- * - `a > b`             — greater than
- * - `a >= b`            — >=
- * - `a < b`             — less than
- * - `a <= b`            — <=
- */
-function evaluateCondition(expr: string, ctx: TemplateContext): boolean {
-  const trimmed = expr.trim();
-
-  // `not X`
-  const notMatch = trimmed.match(/^not\s+(.+)$/);
-  if (notMatch) {
-    return !isTruthy(resolveValue(notMatch[1].trim(), ctx));
-  }
-
-  // Binary operators
-  const binMatch = trimmed.match(/^(.+?)\s*(==|!=|>=|<=|>|<)\s*(.+)$/);
-  if (binMatch) {
-    const left = resolveValue(binMatch[1].trim(), ctx);
-    const right = resolveValue(binMatch[3].trim(), ctx);
-    switch (binMatch[2]) {
-      case "==":
-        return left == right; // intentional loose equality
-      case "!=":
-        return left != right;
-      case ">":
-        return (left as number) > (right as number);
-      case ">=":
-        return (left as number) >= (right as number);
-      case "<":
-        return (left as number) < (right as number);
-      case "<=":
-        return (left as number) <= (right as number);
-    }
-  }
-
-  // Simple truthy
-  return isTruthy(resolveValue(trimmed, ctx));
-}
-
-// ---------------------------------------------------------------------------
-// Value resolution
-// ---------------------------------------------------------------------------
-
-/**
- * Resolve a single value token — either a literal or a context path.
- */
-function resolveValue(token: string, ctx: TemplateContext): unknown {
-  // String literals
-  if (
-    (token.startsWith('"') && token.endsWith('"')) ||
-    (token.startsWith("'") && token.endsWith("'"))
-  ) {
-    return token.slice(1, -1);
-  }
-  // Numeric literals
-  if (/^-?\d+(\.\d+)?$/.test(token)) {
-    return Number(token);
-  }
-  // Boolean / null literals
-  if (token === "true") return true;
-  if (token === "false") return false;
-  if (token === "null" || token === "None") return null;
-
-  // Context path
-  return resolvePath(token, ctx);
-}
-
-/**
- * Resolve a dot-notation path into a context object.
- *
- * @example resolvePath("user.profile.name", ctx)
- */
-function resolvePath(path: string, ctx: TemplateContext): unknown {
-  const parts = path.split(".");
-  let value: unknown = ctx;
-  for (const part of parts) {
-    if (value == null || typeof value !== "object") return undefined;
-    value = (value as Record<string, unknown>)[part];
-  }
-  return value;
-}
-
-/**
- * Django-style truthiness: false for `false`, `0`, `""`, `null`,
- * `undefined`, and empty arrays/objects.
- */
-function isTruthy(value: unknown): boolean {
-  if (value === false || value === null || value === undefined) return false;
-  if (value === 0 || value === "") return false;
-  if (Array.isArray(value)) return value.length > 0;
-  if (typeof value === "object") return Object.keys(value as object).length > 0;
-  return true;
 }

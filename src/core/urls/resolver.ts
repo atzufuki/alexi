@@ -620,7 +620,7 @@ function _reverseRegexRoute(
  */
 export function reverse<TContext = Request, TReturn = Response>(
   name: string,
-  params: Record<string, string | number> = {},
+  params: Record<string, string | number> | Array<string | number> = {},
   urlpatterns?: URLPattern<TContext, TReturn>[],
 ): string {
   const patterns = urlpatterns ?? getUrlConf<TContext, TReturn>();
@@ -637,8 +637,43 @@ export function reverse<TContext = Request, TReturn = Response>(
     throw new Error(`No route found with name: ${name}`);
   }
 
+  // Convert positional arguments array into named param map using route order
+  let resolvedParams: Record<string, string | number>;
+  if (Array.isArray(params)) {
+    resolvedParams = {};
+    if (route.isRegex) {
+      const normalized = _normalizeRegexSource(route.pattern);
+      const groupNames: string[] = [];
+      const groupRe = /\(\?<([a-zA-Z_][a-zA-Z0-9_]*)>/g;
+      let m: RegExpExecArray | null;
+      while ((m = groupRe.exec(normalized)) !== null) {
+        groupNames.push(m[1]);
+      }
+      if (params.length !== groupNames.length) {
+        throw new Error(
+          `Reverse for '${name}' expected ${groupNames.length} positional argument(s), got ${params.length}`,
+        );
+      }
+      for (let i = 0; i < groupNames.length; i++) {
+        resolvedParams[groupNames[i]] = params[i];
+      }
+    } else {
+      const paramTokens = route.tokens.filter((t) => t.type === "param");
+      if (params.length !== paramTokens.length) {
+        throw new Error(
+          `Reverse for '${name}' expected ${paramTokens.length} positional argument(s), got ${params.length}`,
+        );
+      }
+      for (let i = 0; i < paramTokens.length; i++) {
+        resolvedParams[paramTokens[i].value] = params[i];
+      }
+    }
+  } else {
+    resolvedParams = params;
+  }
+
   if (route.isRegex) {
-    return _reverseRegexRoute(name, route, params);
+    return _reverseRegexRoute(name, route, resolvedParams);
   }
 
   if (route.tokens.length === 0) {
@@ -650,7 +685,7 @@ export function reverse<TContext = Request, TReturn = Response>(
     if (token.type === "literal") {
       built += token.value;
     } else {
-      const rawValue = params[token.value];
+      const rawValue = resolvedParams[token.value];
       if (rawValue === undefined) {
         throw new Error(
           `Missing required parameter '${token.value}' for route '${name}'`,

@@ -25,6 +25,7 @@
     "./db/backends/rest": "./db/backends/rest/mod.ts",
     "./views": "./views/mod.ts",
     "./views/config": "./views/app.ts",
+    "./forms": "./forms/mod.ts",
     "./mail": "./mail/mod.ts",
     "./mail/backends/smtp": "./mail/backends/smtp.ts",
     "./mail/backends/console": "./mail/backends/console.ts",

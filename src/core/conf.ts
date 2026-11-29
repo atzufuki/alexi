@@ -25,7 +25,7 @@
 
 import type { GetApplicationSettings } from "./get_application.ts";
 import { createGlobalSettings, globalSettings } from "./global_settings.ts";
-import { setTemplateDebug } from "./views/mod.ts";
+import { setTemplateDebug } from "./views/debug.ts";
 
 export { createGlobalSettings, globalSettings } from "./global_settings.ts";
 
@@ -64,7 +64,10 @@ export function configureSettings(settings: GetApplicationSettings): void {
   }
 
   _settings = merged as GetApplicationSettings;
-  setTemplateDebug(Boolean(_settings.DEBUG));
+  const tplDebug = _settings.TEMPLATES?.[0]?.OPTIONS?.debug;
+  setTemplateDebug(
+    typeof tplDebug === "boolean" ? tplDebug : Boolean(_settings.DEBUG),
+  );
 }
 
 /**
