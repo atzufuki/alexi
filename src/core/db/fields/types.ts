@@ -9,6 +9,7 @@ import {
   FieldValidationError,
   ValidationResult,
 } from "./field.ts";
+import { getStorage, Storage } from "../../storage/mod.ts";
 
 export { Field } from "./field.ts";
 export type { FieldOptions, ValidationResult } from "./field.ts";
@@ -665,6 +666,28 @@ export class BinaryField extends Field<Uint8Array> {
 // ============================================================================
 
 /**
+ * Common MIME-type to file extension mappings used when uploading a plain
+ * `Blob` (which has no `.name` property).
+ */
+const MIME_TYPE_EXTENSIONS: Record<string, string> = {
+  "image/jpeg": ".jpg",
+  "image/png": ".png",
+  "image/gif": ".gif",
+  "image/webp": ".webp",
+  "image/svg+xml": ".svg",
+  "image/avif": ".avif",
+  "application/pdf": ".pdf",
+  "text/plain": ".txt",
+  "text/csv": ".csv",
+  "text/html": ".html",
+  "application/json": ".json",
+  "application/zip": ".zip",
+  "audio/mpeg": ".mp3",
+  "video/mp4": ".mp4",
+  "video/webm": ".webm",
+};
+
+/**
  * FileField options
  */
 export interface FileFieldOptions extends FieldOptions<string> {
@@ -696,35 +719,40 @@ export interface FileFieldOptions extends FieldOptions<string> {
    * e.g., ["application/pdf", "image/jpeg"]
    */
   allowedMimeTypes?: string[];
+
+  /**
+   * Optional storage backend, storage alias (e.g. `"default"`), or factory
+   * returning a {@link Storage} instance. Defaults to `STORAGES.default` via
+   * `getStorage()`.
+   */
+  storage?: Storage | string | (() => Storage);
 }
 
 /**
  * FileField - File upload field
  *
  * Stores the file path/name in the database. The actual file is stored
- * in the configured Storage backend.
+ * in the configured Storage backend (`STORAGES.default`).
+ *
+ * Assigning a `File` or `Blob` and calling `model.save()` or
+ * `Model.objects.create()` automatically validates the file, uploads it to
+ * storage, and replaces the field value with the resulting storage path string.
  *
  * @example
  * ```ts
- * import { FileField } from "@alexi/db";
+ * import { AutoField, CharField, FileField, Manager, Model } from "@alexi/core/db";
+ * import { getStorage } from "@alexi/core/storage";
  *
  * class DocumentModel extends Model {
  *   id = new AutoField({ primaryKey: true });
  *   name = new CharField({ maxLength: 255 });
  *   file = new FileField({ uploadTo: "documents/" });
+ *   static objects = new Manager(DocumentModel);
  * }
  *
- * // Usage with storage
- * const storage = getStorage();
- * const savedName = await storage.save(
- *   document.file.getUploadPath(file.name),
- *   file
- * );
- * document.file.set(savedName);
- * await document.save();
- *
- * // Get URL
- * const url = await storage.url(document.file.get());
+ * // Automatic upload on create / save
+ * const doc = await DocumentModel.objects.create({ name: "Report", file });
+ * const url = await getStorage().url(doc.file.get()!);
  * ```
  */
 export class FileField extends Field<string> {
@@ -736,6 +764,8 @@ export class FileField extends Field<string> {
   readonly allowedExtensions?: string[];
   /** Allowed MIME types such as `image/png` or `application/pdf`. */
   readonly allowedMimeTypes?: string[];
+  /** Optional storage backend, alias, or factory override. */
+  readonly storage?: Storage | string | (() => Storage);
 
   /**
    * Create a file field.
@@ -749,6 +779,35 @@ export class FileField extends Field<string> {
     this.maxSize = options?.maxSize;
     this.allowedExtensions = options?.allowedExtensions;
     this.allowedMimeTypes = options?.allowedMimeTypes;
+    this.storage = options?.storage;
+  }
+
+  /**
+   * Set the field value to a stored path string, a pending `File`/`Blob`
+   * (automatically uploaded on save), or `null`.
+   */
+  override set(value: string | File | Blob | null): void {
+    this._value = value as string | null;
+  }
+
+  /**
+   * Resolve the storage backend for this field.
+   *
+   * Uses the field's explicit `storage` option when provided, otherwise falls
+   * back to the default storage configured via `@alexi/core/storage`
+   * (`STORAGES.default`).
+   */
+  getStorage(): Storage {
+    if (this.storage instanceof Storage) {
+      return this.storage;
+    }
+    if (typeof this.storage === "function") {
+      return this.storage();
+    }
+    if (typeof this.storage === "string") {
+      return getStorage(this.storage);
+    }
+    return getStorage();
   }
 
   /**
@@ -759,13 +818,18 @@ export class FileField extends Field<string> {
    * @returns Full path where file should be uploaded
    */
   getUploadPath(filename: string, instance?: unknown): string {
-    let basePath: string;
-
     if (typeof this.uploadTo === "function") {
-      basePath = this.uploadTo(instance, filename);
-    } else {
-      basePath = this.uploadTo;
+      const result = this.uploadTo(instance, filename);
+      if (!result) {
+        return filename;
+      }
+      if (result.endsWith("/")) {
+        return `${result}${filename}`;
+      }
+      return result;
     }
+
+    let basePath = this.uploadTo;
 
     // Ensure path ends with slash if not empty
     if (basePath && !basePath.endsWith("/")) {
@@ -776,12 +840,12 @@ export class FileField extends Field<string> {
   }
 
   /**
-   * Validate a file before upload
+   * Validate a file or blob before upload
    *
-   * @param file - File to validate
+   * @param file - File or Blob to validate
    * @returns Validation result
    */
-  validateFile(file: File): ValidationResult {
+  validateFile(file: File | Blob): ValidationResult {
     const errors: string[] = [];
 
     // Check file size
@@ -792,10 +856,13 @@ export class FileField extends Field<string> {
       );
     }
 
-    // Check extension
-    if (this.allowedExtensions !== undefined) {
+    // Check extension (when a filename is available, i.e. File)
+    if (this.allowedExtensions !== undefined && file instanceof File) {
       const ext = this.getExtension(file.name);
-      if (!this.allowedExtensions.includes(ext)) {
+      const normalizedAllowed = this.allowedExtensions.map((e) =>
+        e.toLowerCase()
+      );
+      if (!normalizedAllowed.includes(ext)) {
         errors.push(
           `${this.name}: File extension '${ext}' is not allowed. Allowed: ${
             this.allowedExtensions.join(", ")
@@ -831,27 +898,74 @@ export class FileField extends Field<string> {
   }
 
   /**
+   * Derive a safe basename for uploading a `File` or `Blob`.
+   */
+  private resolveUploadFilename(file: File | Blob): string {
+    if (file instanceof File && file.name) {
+      const base = file.name.replace(/\\/g, "/").split("/").pop() ?? "";
+      if (base && base !== "." && base !== "..") {
+        return base;
+      }
+    }
+
+    const mime = file.type ? file.type.split(";")[0].trim().toLowerCase() : "";
+    const ext = MIME_TYPE_EXTENSIONS[mime] ?? "";
+    return `file${ext}`;
+  }
+
+  /**
+   * Upload the current field value to storage if it is a pending `File` or
+   * `Blob`, replacing the field's value with the resulting storage path string.
+   *
+   * If the field already holds a string path or `null`, this is a no-op and
+   * returns the existing value unchanged (preventing double-uploads when a
+   * serializer or view has already saved the file).
+   *
+   * @param instance - Model instance (passed to callable `uploadTo` if set)
+   * @returns The resulting stored path string, or `null` if unset
+   */
+  async uploadPendingFile(instance?: unknown): Promise<string | null> {
+    const rawValue: unknown = this._value;
+    if (!(rawValue instanceof Blob)) {
+      return this._value;
+    }
+
+    const filename = this.resolveUploadFilename(rawValue);
+    const uploadPath = this.getUploadPath(filename, instance);
+    const storage = this.getStorage();
+    const uniqueName = storage.generateUniqueName(uploadPath);
+    const saveOptions = rawValue.type
+      ? { contentType: rawValue.type }
+      : undefined;
+    const savedPath = await storage.save(uniqueName, rawValue, saveOptions);
+
+    this._value = savedPath;
+    return savedPath;
+  }
+
+  /**
    * Validate the field value before saving.
    *
-   * - If the current value is a `File` instance, delegates to
+   * - If the current value is a `File` or `Blob` instance, delegates to
    *   {@link validateFile} and throws {@link FieldValidationError} on failure.
    * - If the value is a non-empty string (an already-persisted path), validation
    *   is skipped — the file was validated when it was first uploaded.
    * - If the value is `null` / `undefined` / empty and the field is not
    *   `blank`, throws {@link FieldValidationError}.
    *
-   * This override is called automatically by {@link Model.save} so that
-   * developers do not need to call {@link validateFile} manually.
+   * This override is called automatically by {@link Model.save} (and manager
+   * create/update operations) so that developers do not need to call
+   * {@link validateFile} manually.
    *
-   * @param value - The current field value (may be a `File`, string path, or `null`).
+   * @param value - The current field value (may be a `File`, `Blob`, string path, or `null`).
    * @returns `ValidationResult` — always `valid: true` on success.
    * @throws {FieldValidationError} When the file fails validation constraints.
    */
-  override validate(value: string | null): ValidationResult {
-    // Check if the stored value is actually a File object (set via .set(file as never))
+  override validate(value: string | File | Blob | null): ValidationResult {
+    // Check if the stored value is a File or Blob object
     const rawValue: unknown = value;
 
-    if (rawValue instanceof File) {
+    if (rawValue instanceof Blob) {
       const result = this.validateFile(rawValue);
       if (!result.valid) {
         throw new FieldValidationError(this.name, result.errors.join("; "));
@@ -902,6 +1016,7 @@ export class FileField extends Field<string> {
       maxSize: this.maxSize,
       allowedExtensions: this.allowedExtensions,
       allowedMimeTypes: this.allowedMimeTypes,
+      storage: this.storage,
       ...options,
     });
   }
@@ -973,6 +1088,7 @@ export class ImageField extends FileField {
       maxSize: this.maxSize,
       allowedExtensions: this.allowedExtensions,
       allowedMimeTypes: this.allowedMimeTypes,
+      storage: this.storage,
       ...options,
     });
   }

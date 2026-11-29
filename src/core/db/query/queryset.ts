@@ -34,6 +34,7 @@ import {
   type QueryState,
 } from "./types.ts";
 import { ForeignKey, ManyToManyField } from "../fields/relations.ts";
+import { FileField } from "../fields/types.ts";
 
 export type { Model } from "../models/model.ts";
 export type { DatabaseBackend } from "../backends/backend.ts";
@@ -1655,7 +1656,35 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
    */
   async update(values: Partial<Record<string, unknown>>): Promise<number> {
     const backend = this._getBackend();
-    return backend.updateMany(this._state, values);
+    const hasPendingBlobs = Object.values(values).some((v) =>
+      v instanceof Blob
+    );
+    if (!hasPendingBlobs) {
+      return backend.updateMany(this._state, values);
+    }
+
+    const resolvedValues: Partial<Record<string, unknown>> = { ...values };
+    const sample = new this._state.model();
+    const fields = sample.getFields();
+
+    // Validate all FileField values first so invalid files never leave orphans
+    for (const [key, val] of Object.entries(resolvedValues)) {
+      const field = fields[key];
+      if (field instanceof FileField && val instanceof Blob) {
+        field.validate(val);
+      }
+    }
+
+    // Upload validated File/Blob values and replace with stored paths
+    for (const [key, val] of Object.entries(resolvedValues)) {
+      const field = fields[key];
+      if (field instanceof FileField && val instanceof Blob) {
+        field.set(val);
+        resolvedValues[key] = await field.uploadPendingFile(sample);
+      }
+    }
+
+    return backend.updateMany(this._state, resolvedValues);
   }
 
   /**
@@ -1783,6 +1812,7 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
 
     for (const instance of instances) {
       try {
+        await instance.prepareFileFields();
         const pk = instance.pk;
 
         if (pk !== null && pk !== undefined) {

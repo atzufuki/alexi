@@ -13,6 +13,8 @@ import { FieldValidationError, FileField } from "../fields/mod.ts";
 import { ImageField } from "../fields/types.ts";
 import { DenoKVBackend } from "../backends/denokv/mod.ts";
 import { registerBackend, reset } from "../setup.ts";
+import { configureStorages, resetStorage } from "../../storage/mod.ts";
+import { MemoryStorage } from "../../storage/backends/memory.ts";
 
 // ---------------------------------------------------------------------------
 // Test models
@@ -80,30 +82,17 @@ Deno.test({
     const backend = makeBackend();
     await backend.connect();
     registerBackend("default", backend);
+    configureStorages({ default: new MemoryStorage() });
 
     try {
       const doc = new DocumentModel();
       doc.name.set("My Report");
       // Valid: .pdf extension, within 1 KB
-      doc.file.set(makePdfFile(512) as unknown as string);
-      // Should not throw — but note the File won't be auto-uploaded by save(),
-      // only validated. After validation succeeds we set a string path.
-      // In real usage the file is uploaded first, then the path is set.
-      // Here we test validation of a File object directly.
-      // We expect no FieldValidationError
-      let threw = false;
-      try {
-        // The save will throw a backend-level error since there is no migration,
-        // but FieldValidationError must NOT be among them.
-        await doc.save();
-      } catch (err) {
-        if (err instanceof FieldValidationError) {
-          threw = true;
-        }
-        // Other errors (backend / schema) are acceptable
-      }
-      assertEquals(threw, false, "Should not throw FieldValidationError");
+      doc.file.set(makePdfFile(512));
+      await doc.save();
+      assertEquals(typeof doc.file.get(), "string");
     } finally {
+      resetStorage();
       await reset();
       await backend.disconnect();
     }
@@ -230,21 +219,16 @@ Deno.test({
     const backend = makeBackend();
     await backend.connect();
     registerBackend("default", backend);
+    configureStorages({ default: new MemoryStorage() });
 
     try {
       const profile = new ProfileModel();
-      profile.avatar.set(makeImageFile(512) as unknown as string);
+      profile.avatar.set(makeImageFile(512));
 
-      let threw = false;
-      try {
-        await profile.save();
-      } catch (err) {
-        if (err instanceof FieldValidationError) {
-          threw = true;
-        }
-      }
-      assertEquals(threw, false, "Should not throw FieldValidationError");
+      await profile.save();
+      assertEquals(typeof profile.avatar.get(), "string");
     } finally {
+      resetStorage();
       await reset();
       await backend.disconnect();
     }

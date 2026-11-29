@@ -374,6 +374,9 @@ export class Manager<T extends Model> {
       created: true,
     });
 
+    // Validate and upload pending file fields before inserting
+    await instance.prepareFileFields();
+
     // Insert into database
     const savedData = await backend.insert(instance);
 
@@ -458,6 +461,9 @@ export class Manager<T extends Model> {
           }
         }
 
+        // Validate and upload pending file fields for updated fields
+        await instance.prepareFileFields(Object.keys(defaults));
+
         // Save changes
         await backend.update(instance);
       }
@@ -492,6 +498,7 @@ export class Manager<T extends Model> {
    */
   async update(instance: T): Promise<T> {
     const backend = this._getBackend();
+    await instance.prepareFileFields();
     await backend.update(instance);
     instance.clearDirty();
     return instance;
@@ -550,6 +557,14 @@ export class Manager<T extends Model> {
       instances.push(instance);
     }
 
+    // Validate all file fields across the batch before uploading any files
+    for (const instance of instances) {
+      instance.validateFileFields();
+    }
+    for (const instance of instances) {
+      await instance.uploadFileFields();
+    }
+
     const savedDataArray = await backend.bulkInsert(instances);
 
     for (let i = 0; i < instances.length; i++) {
@@ -579,6 +594,12 @@ export class Manager<T extends Model> {
     fields: string[],
   ): Promise<number> {
     const backend = this._getBackend();
+    for (const instance of instances) {
+      instance.validateFileFields(fields);
+    }
+    for (const instance of instances) {
+      await instance.uploadFileFields(fields);
+    }
     return backend.bulkUpdate(instances, fields as string[]);
   }
 
