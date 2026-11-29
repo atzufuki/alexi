@@ -51,7 +51,7 @@ class FallbackAsyncStorage<T> implements AsyncStorageLike<T> {
   }
 }
 
-async function createAsyncStorage<T>(): Promise<AsyncStorageLike<T>> {
+async function createAsyncStorage<T>(): Promise<AsyncStorageLike<T> | null> {
   try {
     // Dynamic specifier keeps browser/SW bundlers from failing on node: built-ins
     const specifier = "node:" + "async_hooks";
@@ -64,7 +64,7 @@ async function createAsyncStorage<T>(): Promise<AsyncStorageLike<T>> {
   } catch {
     // Browser / Service Worker runtime — fall back gracefully
   }
-  return new FallbackAsyncStorage<T>();
+  return null;
 }
 
 // ============================================================================
@@ -91,11 +91,30 @@ export interface TransactionContext {
 
 type ContextMap = Map<DatabaseBackend, TransactionContext>;
 
-// Eagerly initialize AsyncLocalStorage on server runtimes (Deno/Node) while
-// remaining safe in browser/Service Worker environments.
-const _txStorage: AsyncStorageLike<ContextMap> = await createAsyncStorage<
+// Start with the synchronous fallback so importing this module has no top-level
+// await (required for module Service Workers). Lazily upgrade to
+// AsyncLocalStorage on server runtimes on the first `runAtomic()` call.
+let _txStorage: AsyncStorageLike<ContextMap> = new FallbackAsyncStorage<
   ContextMap
 >();
+let _txStorageInitialized = false;
+let _txStorageInitPromise: Promise<AsyncStorageLike<ContextMap>> | null = null;
+
+function ensureAsyncStorage(): Promise<AsyncStorageLike<ContextMap>> {
+  if (_txStorageInitialized) {
+    return Promise.resolve(_txStorage);
+  }
+  if (!_txStorageInitPromise) {
+    _txStorageInitPromise = createAsyncStorage<ContextMap>().then((storage) => {
+      if (storage) {
+        _txStorage = storage;
+      }
+      _txStorageInitialized = true;
+      return _txStorage;
+    });
+  }
+  return _txStorageInitPromise;
+}
 
 /**
  * Get the active {@link TransactionContext} for a backend in the current
@@ -174,8 +193,11 @@ export async function runAtomic<R>(
   fn: () => Promise<R>,
   options?: AtomicOptions,
 ): Promise<R> {
+  const storage = _txStorageInitialized
+    ? _txStorage
+    : await ensureAsyncStorage();
   const useSavepoint = options?.savepoint !== false;
-  const existingStore = _txStorage.getStore();
+  const existingStore = storage.getStore();
   const existingCtx = existingStore?.get(backend);
 
   // Nested atomic block on the same backend
@@ -230,7 +252,7 @@ export async function runAtomic<R>(
 
   let result: R;
   try {
-    result = await _txStorage.run(nextStore, async () => {
+    result = await storage.run(nextStore, async () => {
       const value = await fn();
       await transaction.commit();
       return value;

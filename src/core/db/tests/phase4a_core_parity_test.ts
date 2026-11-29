@@ -16,7 +16,9 @@
 
 import {
   assertEquals,
+  assertNotStrictEquals,
   assertRejects,
+  assertStrictEquals,
   assertStringIncludes,
 } from "jsr:@std/assert";
 import {
@@ -148,36 +150,83 @@ class KvUniqueComposite extends Model {
 }
 
 // ============================================================================
-// 1. Concurrent AsyncLocalStorage Transaction Context Isolation
+// 1. Service Worker Compatibility (No Top-Level Await) & AsyncLocalStorage Isolation
 // ============================================================================
+
+function hasTopLevelAwait(source: string): boolean {
+  const stripped = source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/[^\n]*/g, "")
+    .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g, '""');
+
+  let braceDepth = 0;
+  let topLevelText = "";
+  for (const ch of stripped) {
+    if (ch === "{") {
+      braceDepth++;
+    } else if (ch === "}") {
+      braceDepth = Math.max(0, braceDepth - 1);
+    } else if (braceDepth === 0) {
+      topLevelText += ch;
+    }
+  }
+  return /\bawait\b/.test(topLevelText);
+}
+
+Deno.test("Phase 4a (Core): transaction.ts has no top-level await for Service Worker compatibility", async () => {
+  const source = await Deno.readTextFile(
+    new URL("../transaction.ts", import.meta.url),
+  );
+  assertEquals(hasTopLevelAwait(source), false);
+});
 
 Deno.test("Phase 4a (Core): concurrent atomic() blocks maintain isolated AsyncLocalStorage contexts", async () => {
   await withDenoKV(async (backend) => {
     const order: string[] = [];
+    let resolveBStarted!: () => void;
+    let resolveAChecked!: () => void;
+    const bStarted = new Promise<void>((r) => {
+      resolveBStarted = r;
+    });
+    const aChecked = new Promise<void>((r) => {
+      resolveAChecked = r;
+    });
+    let capturedTxA: unknown;
+    let capturedTxB: unknown;
 
+    // Non-LIFO interleaving: taskA checks its active transaction while taskB is
+    // still inside its own atomic() block. A stack fallback would leak txB into
+    // taskA; only real AsyncLocalStorage preserves txA !== txB.
     const taskA = atomic(async () => {
       const txA = backend.getActiveTransaction();
+      capturedTxA = txA;
       onCommit(() => {
         order.push("commit_A");
       });
-      await new Promise((r) => setTimeout(r, 25));
-      // Must still see txA (not clobbered by taskB)
-      assertEquals(backend.getActiveTransaction(), txA);
+      await bStarted;
+      // Must still see exact same txA reference while taskB is concurrently active
+      assertStrictEquals(backend.getActiveTransaction(), txA);
+      resolveAChecked();
     });
 
     const taskB = atomic(async () => {
       const txB = backend.getActiveTransaction();
+      capturedTxB = txB;
       onCommit(() => {
         order.push("commit_B_should_rollback");
       });
-      await new Promise((r) => setTimeout(r, 5));
-      assertEquals(backend.getActiveTransaction(), txB);
+      resolveBStarted();
+      await aChecked;
+      assertStrictEquals(backend.getActiveTransaction(), txB);
       throw new Error("rollback B");
     });
 
     const results = await Promise.allSettled([taskA, taskB]);
     assertEquals(results[0].status, "fulfilled");
     assertEquals(results[1].status, "rejected");
+    assertNotStrictEquals(capturedTxA, undefined);
+    assertNotStrictEquals(capturedTxB, undefined);
+    assertNotStrictEquals(capturedTxA, capturedTxB);
     assertEquals(order, ["commit_A"]);
   });
 });
