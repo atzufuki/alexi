@@ -260,16 +260,19 @@ Replace stubs and unwired surfaces with real Django/DRF behavior:
          `ManyToManyField` through tables, `annotate()` `GROUP BY` + hydration,
          signals (`preSave`/`postSave`/`preDelete`/`postDelete`),
          `clean()`/`fullClean()`, and `F()` expressions.
-2. **REST Framework (`@alexi/restframework`)**
-   - Introduce `APIView`, `GenericAPIView`, `GenericViewSet`, real composable
-     mixins, `APIException` hierarchy, centralized `exceptionHandler`, `status`
-     constants, and `parserClasses` (including `FormParser`).
-   - Fix `ModelSerializer` write lifecycle (`performCreate` calls
-     `serializer.save(extra)`, `ModelSerializer.update()` persists, `FileField`
-     async upload + URL resolution, async validation, nested serializers).
-   - Fix `SimpleRouter` vs `DefaultRouter` hierarchy (API root +
-     `lookupUrlKwarg`), `SearchFilter` multi-field `Q.or()`, `CursorPagination`
-     single-query + `previous`, and `AcceptHeaderVersioning`.
+2. **REST Framework (`@alexi/restframework`)** _(Complete)_
+   - [x] Introduce `APIView`, `GenericAPIView`, `GenericViewSet`, real
+         composable mixins, `APIException` hierarchy, centralized
+         `exceptionHandler`, `status` constants, and `parserClasses` (including
+         `FormParser`).
+   - [x] Fix `ModelSerializer` write lifecycle (`performCreate` calls
+         `serializer.save(extra)`, `ModelSerializer.update()` persists,
+         `FileField` async upload + URL resolution, async validation, nested
+         serializers).
+   - [x] Fix `SimpleRouter` vs `DefaultRouter` hierarchy (API root +
+         `lookupUrlKwarg`), `SearchFilter` multi-field `Q.or()`,
+         `CursorPagination` single-query + `previous`, and
+         `AcceptHeaderVersioning`.
 3. **Views, Templates & Forms (`@alexi/core/views`, `@alexi/core/forms`)**
    - Add core DTL filters, `{% url %}`, `{% static %}`, `{% csrf_token %}`,
      `{% with %}`, boolean `and`/`or`/`in` in `{% if %}`, AST caching, and

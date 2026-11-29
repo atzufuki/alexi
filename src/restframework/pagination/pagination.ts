@@ -7,6 +7,7 @@
  */
 
 import type { Model, QuerySet } from "@alexi/core/db";
+import { NotFound } from "../exceptions.ts";
 
 export type { Model, QuerySet } from "@alexi/core/db";
 
@@ -477,7 +478,7 @@ export class CursorPagination extends BasePagination {
    */
   protected _previousCursor: string | null = null;
 
-  /** Paginate a queryset using cursor semantics. */
+  /** Paginate a queryset using single-query bidirectional cursor semantics. */
   override async paginateQueryset<T extends Model>(
     queryset: QuerySet<T>,
     context: PaginationContext,
@@ -488,48 +489,81 @@ export class CursorPagination extends BasePagination {
 
     const pageSize = this.getPageSize(context);
     this._cursor = this.getCursor(context);
+    this._hasNext = false;
+    this._hasPrevious = false;
+    this._nextCursor = null;
+    this._previousCursor = null;
 
-    // Get ordering field and direction
+    // Determine canonical ordering field and direction
     const isDescending = this.ordering.startsWith("-");
     const orderField = isDescending ? this.ordering.slice(1) : this.ordering;
 
-    // Apply ordering
-    let paginatedQs = queryset.orderBy(this.ordering);
+    // Decode cursor (value + direction) if present
+    let isReverse = false;
+    let cursorValue: unknown = null;
+    if (this._cursor !== null) {
+      const decoded = this.decodeCursorPayload(this._cursor);
+      if (decoded === null) {
+        throw new NotFound("Invalid cursor.");
+      }
+      cursorValue = decoded.value;
+      isReverse = decoded.reverse;
+    }
 
-    // Apply cursor filter if present
-    if (this._cursor) {
-      const cursorValue = this.decodeCursor(this._cursor);
-      if (cursorValue !== null) {
-        // Filter based on cursor position and direction
-        const lookup = isDescending ? `${orderField}__lt` : `${orderField}__gt`;
-        paginatedQs = paginatedQs.filter({ [lookup]: cursorValue });
+    // When navigating backwards (reverse cursor), invert ordering and filter
+    // comparison, then reverse the fetched slice back into canonical order.
+    const effectiveDescending = isReverse ? !isDescending : isDescending;
+    const effectiveOrdering = effectiveDescending
+      ? `-${orderField}`
+      : orderField;
+
+    let query = queryset.orderBy(effectiveOrdering);
+
+    if (this._cursor !== null) {
+      const lookup = effectiveDescending
+        ? `${orderField}__lt`
+        : `${orderField}__gt`;
+      query = query.filter({ [lookup]: cursorValue });
+    }
+
+    // Execute a SINGLE query fetching pageSize + 1 rows to detect more pages.
+    // QuerySet.limit() / QuerySet.reverse() operate in-memory on already-fetched
+    // QuerySets, so callers' subsequent .fetch() performs zero extra DB queries.
+    const fetched = await query.limit(pageSize + 1).fetch();
+    const allItems = fetched.array();
+    const hasMore = allItems.length > pageSize;
+
+    let pageQs = fetched.limit(pageSize);
+    if (isReverse) {
+      pageQs = pageQs.reverse();
+    }
+
+    const pageItems = pageQs.array();
+
+    if (isReverse) {
+      this._hasPrevious = hasMore;
+      this._hasNext = pageItems.length > 0;
+    } else {
+      this._hasNext = hasMore;
+      this._hasPrevious = this._cursor !== null;
+    }
+
+    if (pageItems.length > 0) {
+      const firstItem = pageItems[0];
+      const lastItem = pageItems[pageItems.length - 1];
+
+      if (this._hasNext) {
+        const lastValue = this.getFieldValue(lastItem, orderField);
+        this._nextCursor = this.encodeCursor(lastValue, false);
+      }
+
+      if (this._hasPrevious) {
+        const firstValue = this.getFieldValue(firstItem, orderField);
+        this._previousCursor = this.encodeCursor(firstValue, true);
       }
     }
 
-    // Fetch one extra to determine if there's a next page
-    const results = await paginatedQs.limit(pageSize + 1).fetch();
-    const items = results.array();
-
-    this._hasNext = items.length > pageSize;
-    this._hasPrevious = this._cursor !== null;
-
-    // Generate cursors for next/previous navigation
-    if (items.length > 0) {
-      const lastItem = items[Math.min(items.length - 1, pageSize - 1)];
-      const orderValue = this.getFieldValue(lastItem, orderField);
-      this._nextCursor = this._hasNext ? this.encodeCursor(orderValue) : null;
-
-      // For previous, we'd need the first item's value
-      // This is simplified - full implementation would need reverse queries
-      const firstItem = items[0];
-      const firstValue = this.getFieldValue(firstItem, orderField);
-      this._previousCursor = this._hasPrevious
-        ? this.encodeCursor(firstValue)
-        : null;
-    }
-
-    // Return limited queryset (without extra item)
-    return paginatedQs.limit(pageSize);
+    return pageQs;
   }
 
   /** Build the cursor-pagination response payload. */
@@ -554,26 +588,43 @@ export class CursorPagination extends BasePagination {
   }
 
   /**
-   * Encode a cursor value to a URL-safe string
+   * Encode a cursor value (and optional reverse flag) to a URL-safe string.
    */
-  protected encodeCursor(value: unknown): string {
-    const data = JSON.stringify({ v: value });
-    // Use base64url encoding
+  protected encodeCursor(value: unknown, reverse = false): string {
+    const payload: Record<string, unknown> = {
+      v: value instanceof Date ? value.toISOString() : value,
+    };
+    if (reverse) {
+      payload.r = 1;
+    }
+    const data = JSON.stringify(payload);
     return btoa(data).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
   }
 
   /**
-   * Decode a cursor string to its original value
+   * Decode a cursor string to its original value (backwards-compatible helper).
    */
   protected decodeCursor(cursor: string): unknown {
+    const decoded = this.decodeCursorPayload(cursor);
+    return decoded ? decoded.value : null;
+  }
+
+  /**
+   * Decode a cursor string into its full `{ value, reverse }` payload.
+   */
+  protected decodeCursorPayload(
+    cursor: string,
+  ): { value: unknown; reverse: boolean } | null {
     try {
-      // Restore base64 padding and characters
       let base64 = cursor.replace(/-/g, "+").replace(/_/g, "/");
       while (base64.length % 4) {
         base64 += "=";
       }
       const data = JSON.parse(atob(base64));
-      return data.v;
+      if (data === null || typeof data !== "object" || !("v" in data)) {
+        return null;
+      }
+      return { value: data.v, reverse: Boolean(data.r) };
     } catch {
       return null;
     }
@@ -606,8 +657,11 @@ export class CursorPagination extends BasePagination {
    * Get the URL for the previous page
    */
   protected getPreviousLink(context: PaginationContext): string | null {
-    // Cursor pagination previous links are complex - simplified here
-    // Full implementation would need separate "direction" tracking
-    return null;
+    if (!this._hasPrevious || !this._previousCursor) {
+      return null;
+    }
+    return this.buildUrl(context, {
+      [this.cursorQueryParam]: this._previousCursor,
+    });
   }
 }

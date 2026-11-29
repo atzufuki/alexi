@@ -95,7 +95,12 @@ export {
   ValidationError,
 } from "./serializer.ts";
 
-export type { SerializerOptions, ValidationErrors } from "./serializer.ts";
+export type {
+  SerializerFieldOrNested,
+  SerializerOptions,
+  ValidationErrorDetail,
+  ValidationErrors,
+} from "./serializer.ts";
 
 // ============================================================================
 // ModelSerializer

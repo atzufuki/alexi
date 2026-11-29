@@ -1,47 +1,12 @@
 /**
  * Alexi's Django REST Framework-style toolkit for building APIs.
  *
- * `@alexi/restframework` layers serializers, viewsets, routers, permissions,
- * authentication, pagination, throttling, versioning, and renderers on top of
- * Alexi's URL system and ORM. It is the main package for turning models and
- * request handlers into discoverable REST APIs with minimal boilerplate.
- *
- * Most projects start with `ModelSerializer`, `ModelViewSet`, and
- * `DefaultRouter`. From there, add permission classes, JWT authentication,
- * pagination, or alternative renderers such as the browsable API as needed.
- * The package follows Django REST Framework concepts closely, so terms like
- * serializer, viewset, action, and router map directly to familiar DRF flows.
- *
- * This package is request/response oriented and works wherever standard Web API
- * primitives are available. Individual integrations may still be runtime-
- * specific, such as JWT secret handling or ORM backend selection.
+ * `@alexi/restframework` layers `APIView`, `GenericAPIView`, composable model
+ * mixins, `ViewSet`/`ModelViewSet`, serializers, parsers, exceptions, HTTP
+ * status constants, routers, permissions, authentication, pagination,
+ * throttling, versioning, and renderers on top of Alexi's URL system and ORM.
  *
  * @module @alexi/restframework
- *
- * @example ModelViewSet with router registration
- * ```ts
- * import {
- *   DefaultRouter,
- *   ModelSerializer,
- *   ModelViewSet,
- * } from "@alexi/restframework";
- * import { AssetModel } from "./models.ts";
- *
- * class AssetSerializer extends ModelSerializer {
- *   static override Meta = {
- *     model: AssetModel,
- *     fields: ["id", "name", "createdAt"],
- *   };
- * }
- *
- * class AssetViewSet extends ModelViewSet {
- *   model = AssetModel;
- *   serializer_class = AssetSerializer;
- * }
- *
- * const router = new DefaultRouter();
- * router.register("assets", AssetViewSet);
- * ```
  */
 
 // ============================================================================
@@ -58,6 +23,155 @@ export const RestFrameworkConfig: AppConfig = {
   verboseName: "Alexi REST Framework",
   appPath: new URL("./", import.meta.url).href,
 };
+
+// ============================================================================
+// HTTP Status Constants
+// ============================================================================
+
+export {
+  HTTP_100_CONTINUE,
+  HTTP_101_SWITCHING_PROTOCOLS,
+  HTTP_102_PROCESSING,
+  HTTP_103_EARLY_HINTS,
+  HTTP_200_OK,
+  HTTP_201_CREATED,
+  HTTP_202_ACCEPTED,
+  HTTP_203_NON_AUTHORITATIVE_INFORMATION,
+  HTTP_204_NO_CONTENT,
+  HTTP_205_RESET_CONTENT,
+  HTTP_206_PARTIAL_CONTENT,
+  HTTP_207_MULTI_STATUS,
+  HTTP_208_ALREADY_REPORTED,
+  HTTP_226_IM_USED,
+  HTTP_300_MULTIPLE_CHOICES,
+  HTTP_301_MOVED_PERMANENTLY,
+  HTTP_302_FOUND,
+  HTTP_303_SEE_OTHER,
+  HTTP_304_NOT_MODIFIED,
+  HTTP_305_USE_PROXY,
+  HTTP_307_TEMPORARY_REDIRECT,
+  HTTP_308_PERMANENT_REDIRECT,
+  HTTP_400_BAD_REQUEST,
+  HTTP_401_UNAUTHORIZED,
+  HTTP_402_PAYMENT_REQUIRED,
+  HTTP_403_FORBIDDEN,
+  HTTP_404_NOT_FOUND,
+  HTTP_405_METHOD_NOT_ALLOWED,
+  HTTP_406_NOT_ACCEPTABLE,
+  HTTP_407_PROXY_AUTHENTICATION_REQUIRED,
+  HTTP_408_REQUEST_TIMEOUT,
+  HTTP_409_CONFLICT,
+  HTTP_410_GONE,
+  HTTP_411_LENGTH_REQUIRED,
+  HTTP_412_PRECONDITION_FAILED,
+  HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+  HTTP_414_REQUEST_URI_TOO_LONG,
+  HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+  HTTP_416_REQUESTED_RANGE_NOT_SATISFIABLE,
+  HTTP_417_EXPECTATION_FAILED,
+  HTTP_418_IM_A_TEAPOT,
+  HTTP_422_UNPROCESSABLE_ENTITY,
+  HTTP_423_LOCKED,
+  HTTP_424_FAILED_DEPENDENCY,
+  HTTP_426_UPGRADE_REQUIRED,
+  HTTP_428_PRECONDITION_REQUIRED,
+  HTTP_429_TOO_MANY_REQUESTS,
+  HTTP_431_REQUEST_HEADER_FIELDS_TOO_LARGE,
+  HTTP_451_UNAVAILABLE_FOR_LEGAL_REASONS,
+  HTTP_500_INTERNAL_SERVER_ERROR,
+  HTTP_501_NOT_IMPLEMENTED,
+  HTTP_502_BAD_GATEWAY,
+  HTTP_503_SERVICE_UNAVAILABLE,
+  HTTP_504_GATEWAY_TIMEOUT,
+  HTTP_505_HTTP_VERSION_NOT_SUPPORTED,
+  HTTP_507_INSUFFICIENT_STORAGE,
+  HTTP_508_LOOP_DETECTED,
+  HTTP_510_NOT_EXTENDED,
+  HTTP_511_NETWORK_AUTHENTICATION_REQUIRED,
+  isClientError,
+  isInformational,
+  isRedirect,
+  isServerError,
+  isSuccess,
+  status,
+} from "./status.ts";
+
+// ============================================================================
+// Exceptions & Centralized Exception Handler
+// ============================================================================
+
+export {
+  APIException,
+  AuthenticationFailed,
+  exceptionHandler,
+  MethodNotAllowed,
+  NotAcceptable,
+  NotAuthenticated,
+  NotFound,
+  ParseError,
+  PermissionDenied,
+  Throttled,
+  UnsupportedMediaType,
+  ValidationError,
+} from "./exceptions.ts";
+
+export type {
+  ErrorDetail,
+  ExceptionHandler,
+  ExceptionHandlerContext,
+  ValidationErrorDetail,
+  ValidationErrors,
+} from "./exceptions.ts";
+
+// ============================================================================
+// Parsers
+// ============================================================================
+
+export {
+  BaseParser,
+  DEFAULT_PARSER_CLASSES,
+  extractMediaType,
+  FormParser,
+  JSONParser,
+  MultiPartParser,
+  parseRequestWithParsers,
+  selectParser,
+} from "./parsers/mod.ts";
+
+export type { ParserClass } from "./parsers/mod.ts";
+
+// ============================================================================
+// Class-Based API Views & Mixins
+// ============================================================================
+
+export {
+  APIView,
+  CreateAPIView,
+  CreateModelMixin,
+  DestroyAPIView,
+  DestroyModelMixin,
+  GenericAPIView,
+  ListAPIView,
+  ListCreateAPIView,
+  ListModelMixin,
+  RetrieveAPIView,
+  RetrieveDestroyAPIView,
+  RetrieveModelMixin,
+  RetrieveUpdateAPIView,
+  RetrieveUpdateDestroyAPIView,
+  UpdateAPIView,
+  UpdateModelMixin,
+} from "./views/mod.ts";
+
+export type {
+  APIViewContext,
+  CreateMixin,
+  DestroyMixin,
+  GenericViewConstructor,
+  ListMixin,
+  RetrieveMixin,
+  UpdateMixin,
+} from "./views/mod.ts";
 
 // ============================================================================
 // Serializers
@@ -92,7 +206,6 @@ export {
   ModelSerializer,
   Serializer,
   SerializerValidationError,
-  ValidationError,
 } from "./serializers/mod.ts";
 
 // Serializer types
@@ -109,9 +222,9 @@ export type {
   ModelSerializerMeta,
   PrimaryKeyRelatedFieldOptions,
   SerializerFieldOptions,
+  SerializerFieldOrNested,
   SerializerMethodFieldOptions,
   SerializerOptions,
-  ValidationErrors,
 } from "./serializers/mod.ts";
 
 // ============================================================================
@@ -119,22 +232,15 @@ export type {
 // ============================================================================
 
 export {
-  // Decorators
   action,
-  // Mixins
-  CreateModelMixin,
-  DestroyModelMixin,
-  // ViewSet classes
   GenericViewSet,
   getActions,
-  ListModelMixin,
   ModelViewSet,
   NotFoundError,
   parseRequestData,
   ReadOnlyModelViewSet,
-  RetrieveModelMixin,
-  UpdateModelMixin,
   ViewSet,
+  ViewSetMixin,
 } from "./viewsets/mod.ts";
 
 // ViewSet types
@@ -142,14 +248,11 @@ export type {
   ActionMetadata,
   ActionOptions,
   ActionType,
-  CreateMixin,
-  DestroyMixin,
+  APIViewConstructor,
   HttpMethod,
-  ListMixin,
   ModelWithManager,
-  RetrieveMixin,
   SerializerClass,
-  UpdateMixin,
+  ViewSetClass,
   ViewSetContext,
 } from "./viewsets/mod.ts";
 
@@ -159,7 +262,12 @@ export type {
 
 export { DefaultRouter, SimpleRouter } from "./routers/mod.ts";
 
-export type { RegisterOptions } from "./routers/mod.ts";
+export type {
+  DefaultRouterOptions,
+  RegisteredViewSet,
+  RegisterOptions,
+  SimpleRouterOptions,
+} from "./routers/mod.ts";
 
 // ============================================================================
 // Filters

@@ -7,6 +7,7 @@
  */
 
 import { assertEquals } from "jsr:@std/assert";
+import { setup } from "@alexi/core";
 import {
   OrderingFilter,
   QueryParamFilterBackend,
@@ -25,7 +26,9 @@ import {
   Model,
   OnDelete,
   QuerySet,
+  reset,
 } from "@alexi/core/db";
+import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
 
 // ============================================================================
 // Test Model
@@ -401,7 +404,7 @@ Deno.test("OrderingFilter - allows all fields when orderingFields not set", () =
 // SearchFilter Tests
 // ============================================================================
 
-Deno.test("SearchFilter - applies search on first field", () => {
+Deno.test("SearchFilter - builds multi-field Q.or() expression across all searchFields", () => {
   const backend = new SearchFilter();
   const queryset = new QuerySet(TestTodoModel);
   const context = createMockContext("http://localhost/api/todos/?search=hello");
@@ -412,10 +415,110 @@ Deno.test("SearchFilter - applies search on first field", () => {
 
   const filtered = backend.filterQueryset(queryset, context, viewset);
 
-  assertEquals(filtered.state.filters.length, 1);
-  assertEquals(filtered.state.filters[0].field, "title");
-  assertEquals(filtered.state.filters[0].lookup, "icontains");
-  assertEquals(filtered.state.filters[0].value, "hello");
+  assertEquals(filtered.state.qFilters.length, 1);
+  const qNode = filtered.state.qFilters[0];
+  assertEquals(qNode.connector, "OR");
+  assertEquals(qNode.children.length, 2);
+  assertEquals(qNode.children[0].conditions[0].field, "title");
+  assertEquals(qNode.children[0].conditions[0].lookup, "icontains");
+  assertEquals(qNode.children[0].conditions[0].value, "hello");
+  assertEquals(qNode.children[1].conditions[0].field, "description");
+  assertEquals(qNode.children[1].conditions[0].lookup, "icontains");
+  assertEquals(qNode.children[1].conditions[0].value, "hello");
+});
+
+Deno.test("SearchFilter - supports DRF lookup prefixes (^, =, $) and multi-term AND/OR", () => {
+  const backend = new SearchFilter();
+  const queryset = new QuerySet(TestTodoModel);
+  const context = createMockContext(
+    "http://localhost/api/todos/?search=alpha+beta",
+  );
+  const viewset = createMockViewSet() as FilterableViewSet & {
+    searchFields?: string[];
+  };
+  viewset.searchFields = ["^title", "=code"];
+
+  const filtered = backend.filterQueryset(queryset, context, viewset);
+
+  assertEquals(filtered.state.qFilters.length, 1);
+  const root = filtered.state.qFilters[0];
+  assertEquals(root.connector, "AND");
+  assertEquals(root.children.length, 2);
+
+  // Term 1 ("alpha"): title__istartswith="alpha" OR code__iexact="alpha"
+  assertEquals(root.children[0].connector, "OR");
+  assertEquals(
+    root.children[0].children[0].conditions[0].lookup,
+    "istartswith",
+  );
+  assertEquals(root.children[0].children[0].conditions[0].value, "alpha");
+  assertEquals(root.children[0].children[1].conditions[0].lookup, "iexact");
+  assertEquals(root.children[0].children[1].conditions[0].value, "alpha");
+
+  // Term 2 ("beta")
+  assertEquals(root.children[1].connector, "OR");
+  assertEquals(root.children[1].children[0].conditions[0].value, "beta");
+  assertEquals(root.children[1].children[1].conditions[0].value, "beta");
+});
+
+Deno.test("SearchFilter - executes multi-field Q.or() against DenoKVBackend", async () => {
+  class SearchDocModel extends Model {
+    id = new AutoField({ primaryKey: true });
+    title = new CharField({ maxLength: 200 });
+    body = new CharField({ maxLength: 500 });
+
+    static objects = new Manager(SearchDocModel);
+    static override meta = { dbTable: "search_filter_docs" };
+  }
+
+  const db = new DenoKVBackend({
+    name: "search_filter_test",
+    path: ":memory:",
+  });
+  await db.connect();
+  await setup({ DATABASES: { default: db } });
+
+  try {
+    await SearchDocModel.objects.create({
+      title: "Deno Guide",
+      body: "Server runtime",
+    });
+    await SearchDocModel.objects.create({
+      title: "Web Standards",
+      body: "Built with Deno and TypeScript",
+    });
+    await SearchDocModel.objects.create({
+      title: "Python Notes",
+      body: "Django ORM",
+    });
+
+    const filter = new SearchFilter();
+    const vs = { searchFields: ["title", "body"] };
+
+    // Single term matches either title OR body
+    const res1 = await filter
+      .filterQueryset(
+        SearchDocModel.objects.all(),
+        createMockContext("http://localhost/docs/?search=deno"),
+        vs,
+      )
+      .fetch();
+    assertEquals(res1.array().length, 2);
+
+    // Multi-term requires both "deno" AND "typescript" (each across title OR body)
+    const res2 = await filter
+      .filterQueryset(
+        SearchDocModel.objects.all(),
+        createMockContext("http://localhost/docs/?search=deno%20typescript"),
+        vs,
+      )
+      .fetch();
+    assertEquals(res2.array().length, 1);
+    assertEquals(res2.array()[0].title.get(), "Web Standards");
+  } finally {
+    await reset();
+    await db.disconnect();
+  }
 });
 
 Deno.test("SearchFilter - trims search term", () => {

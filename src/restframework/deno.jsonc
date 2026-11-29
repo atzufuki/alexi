@@ -5,9 +5,13 @@
   "exports": {
     ".": "./mod.ts",
     "./authentication": "./authentication/mod.ts",
+    "./exceptions": "./exceptions.ts",
+    "./parsers": "./parsers/mod.ts",
+    "./routers": "./routers/mod.ts",
     "./serializers": "./serializers/mod.ts",
-    "./viewsets": "./viewsets/mod.ts",
-    "./routers": "./routers/mod.ts"
+    "./status": "./status.ts",
+    "./views": "./views/mod.ts",
+    "./viewsets": "./viewsets/mod.ts"
   },
   "imports": {
     "@alexi/core": "jsr:@alexi/core@0.53.6",

@@ -170,6 +170,14 @@ export abstract class SerializerField<T = unknown> {
   }
 
   /**
+   * Async version of {@link toRepresentation} for fields that perform async
+   * I/O during serialization (such as {@link FileField} URL resolution).
+   */
+  async toRepresentationAsync(value: T): Promise<unknown> {
+    return this.toRepresentation(value);
+  }
+
+  /**
    * Transform input value for internal use
    */
   toInternalValue(value: unknown): T {
@@ -839,6 +847,18 @@ export class ListField extends SerializerField<unknown[]> {
 
     return { valid: true, value: validatedItems, errors: [] };
   }
+
+  /** Serialize each item in the list via the child field. */
+  override toRepresentation(value: unknown[]): unknown[] {
+    return value.map((item) => this.child.toRepresentation(item));
+  }
+
+  /** Async-serialize each item in the list via the child field. */
+  override async toRepresentationAsync(value: unknown[]): Promise<unknown[]> {
+    return await Promise.all(
+      value.map((item) => this.child.toRepresentationAsync(item)),
+    );
+  }
 }
 
 /**
@@ -1190,25 +1210,40 @@ export class FileField extends SerializerField<string> {
 
     const uploadPath = typeof this.uploadTo === "function"
       ? this.uploadTo(value.name)
-      : `${this.uploadTo ?? ""}${value.name}`;
+      : this.uploadTo
+      ? `${
+        this.uploadTo.endsWith("/") ? this.uploadTo : `${this.uploadTo}/`
+      }${value.name}`
+      : value.name;
 
     const storage = getStorage();
     return await storage.save(uploadPath, value);
   }
 
   /**
-   * Serialize a stored path to a public URL.
+   * Serialize a stored path to a public URL (sync fallback).
    *
    * Returns the raw path string if storage is not configured or URL lookup fails.
+   * Async serializers call {@link toRepresentationAsync} which resolves the
+   * storage URL automatically via {@link getUrl}.
    *
    * @param value - Stored file path.
-   * @returns Public URL string.
+   * @returns Stored path string (sync) or public URL via {@link getUrl}.
    */
   override toRepresentation(value: string): unknown {
     if (!value) return value;
     if (!isStorageInitialized()) return value;
-    // URL resolution is async — serializers must call getUrl() when needed
     return value;
+  }
+
+  /**
+   * Async representation: resolves the stored file path to a public URL via
+   * `@alexi/core/storage` when storage is initialized.
+   */
+  override async toRepresentationAsync(value: string): Promise<unknown> {
+    if (!value) return value;
+    if (!isStorageInitialized()) return value;
+    return await this.getUrl(value);
   }
 
   /**
