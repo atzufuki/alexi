@@ -32,9 +32,21 @@
  * @module @alexi/views/template
  */
 
-import { globalChainLoader, render, templateRegistry } from "./engine/mod.ts";
+import {
+  clearAstCache,
+  globalChainLoader,
+  globalFilesystemLoader,
+  invalidateAstCache,
+  render,
+  templateRegistry,
+} from "./engine/mod.ts";
 import type { TemplateContext, TemplateLoader } from "./engine/mod.ts";
 import { isTemplateDebug } from "./debug.ts";
+import {
+  applyContextProcessors,
+  getTemplateAutoescape,
+} from "./context_processors.ts";
+import type { ContextProcessor } from "./context_processors.ts";
 
 // Re-export engine symbols so callers can use them without a separate import
 export {
@@ -119,6 +131,12 @@ export interface NewTemplateViewOptions {
    */
   debug?: boolean;
 
+  /**
+   * Optional per-view context processors run in addition to global
+   * `TEMPLATES[0].OPTIONS.contextProcessors`.
+   */
+  contextProcessors?: ContextProcessor[];
+
   /** Discriminant — must NOT be set alongside `templateName`. */
   templatePath?: never;
 }
@@ -196,6 +214,7 @@ function newTemplateView(
     contentType = "text/html; charset=utf-8",
     cacheControl = "no-cache",
     debug,
+    contextProcessors,
   } = options;
 
   return async (
@@ -203,9 +222,15 @@ function newTemplateView(
     params: Record<string, string>,
   ): Promise<Response> => {
     try {
-      const ctx: TemplateContext = contextFn
+      const viewCtx: TemplateContext = contextFn
         ? await contextFn(request, params)
         : {};
+
+      const ctx = await applyContextProcessors(
+        request,
+        viewCtx,
+        contextProcessors,
+      );
 
       // Propagate CSRF token attached by CsrfViewMiddleware if not already set
       const reqCsrf = (request as unknown as Record<string, unknown>)[
@@ -220,7 +245,9 @@ function newTemplateView(
       }
 
       const resolvedLoader = loader ?? globalChainLoader;
-      const html = await render(templateName, ctx, resolvedLoader);
+      const html = await render(templateName, ctx, resolvedLoader, {
+        autoescape: getTemplateAutoescape(),
+      });
 
       return new Response(html, {
         status: 200,
@@ -310,18 +337,23 @@ function legacyTemplateView(
 // =============================================================================
 
 /**
- * Clear the legacy template file cache.
- * Useful for development hot-reloading.
+ * Clear both the compiled AST template cache and the legacy template file cache.
+ * Useful for development hot-reloading and test isolation.
  */
 export function clearTemplateCache(): void {
+  clearAstCache();
   legacyTemplateCache.clear();
 }
 
 /**
- * Remove a specific template from the legacy cache.
+ * Remove a specific template from the compiled AST caches (global loaders) and
+ * legacy template file cache.
  *
- * @param templatePath - Path to the template to remove
+ * @param templatePath - Template name or path to remove
  */
 export function invalidateTemplate(templatePath: string): void {
+  invalidateAstCache(globalChainLoader, templatePath);
+  invalidateAstCache(templateRegistry, templatePath);
+  invalidateAstCache(globalFilesystemLoader, templatePath);
   legacyTemplateCache.delete(templatePath);
 }

@@ -274,12 +274,13 @@ Replace stubs and unwired surfaces with real Django/DRF behavior:
          `CursorPagination` single-query + `previous`, and
          `AcceptHeaderVersioning`.
 3. **Views, Templates & Forms (`@alexi/core/views`, `@alexi/core/forms`)**
-   - Add core DTL filters, `{% url %}`, `{% static %}`, `{% csrf_token %}`,
-     `{% with %}`, boolean `and`/`or`/`in` in `{% if %}`, AST caching, and
-     `TEMPLATES.OPTIONS.contextProcessors`.
-   - Add `Http404`, `getObjectOr404()`, DB-level pagination in `ListView`, and
-     foundational `Form`/`ModelForm` + editing CBVs (`FormView`, `CreateView`,
-     `UpdateView`, `DeleteView`).
+   _(Complete)_
+   - [x] Add core DTL filters, `{% url %}`, `{% static %}`, `{% csrf_token %}`,
+         `{% with %}`, boolean `and`/`or`/`not`/`in` in `{% if %}`, AST caching,
+         and `TEMPLATES.OPTIONS.contextProcessors`.
+   - [x] Add `Http404`, `getObjectOr404()` / `getListOr404()`, DB-level
+         pagination in `ListView`, and foundational `Form`/`ModelForm` + editing
+         CBVs (`FormView`, `CreateView`, `UpdateView`, `DeleteView`).
 4. **Admin (`@alexi/core/admin`)**
    - Provide default `admin.site` singleton + `admin.ts` autodiscovery.
    - Wire `ModelAdmin` hooks (`getQueryset`, `getSearchResults`,

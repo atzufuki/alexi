@@ -9,8 +9,10 @@
 import {
   assertEquals,
   assertMatch,
+  assertRejects,
   assertStringIncludes,
 } from "jsr:@std/assert@1";
+import { Http404 } from "../../exceptions/mod.ts";
 
 import {
   AutoField,
@@ -473,7 +475,7 @@ Deno.test({
 });
 
 Deno.test({
-  name: "DetailView: 404 for missing object",
+  name: "DetailView: throws Http404 for missing object",
   async fn() {
     const backend = new DenoKVBackend({
       name: "test_detail_404",
@@ -493,8 +495,10 @@ Deno.test({
       }
 
       const handler = NoteDetailView.as_view();
-      const res = await handler(makeRequest(), { id: "9999" });
-      assertEquals(res.status, 404);
+      await assertRejects(
+        () => handler(makeRequest(), { id: "9999" }),
+        Http404,
+      );
     } finally {
       await reset();
       await backend.disconnect();

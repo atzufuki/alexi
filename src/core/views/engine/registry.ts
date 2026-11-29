@@ -15,6 +15,7 @@
  */
 
 import type { TemplateLoader } from "./renderer.ts";
+import { invalidateAstCache } from "./cache.ts";
 
 // =============================================================================
 // MemoryTemplateLoader
@@ -32,6 +33,19 @@ import type { TemplateLoader } from "./renderer.ts";
  */
 export class MemoryTemplateLoader implements TemplateLoader {
   private readonly templates = new Map<string, string>();
+  private readonly _invalidationListeners = new Set<(name?: string) => void>();
+
+  /** @internal Subscribe a parent ChainTemplateLoader to invalidations. */
+  _onInvalidate(listener: (name?: string) => void): void {
+    this._invalidationListeners.add(listener);
+  }
+
+  private _notifyInvalidate(name?: string): void {
+    invalidateAstCache(this, name);
+    for (const listener of this._invalidationListeners) {
+      listener(name);
+    }
+  }
 
   /**
    * Register a template by name.
@@ -41,6 +55,7 @@ export class MemoryTemplateLoader implements TemplateLoader {
    */
   register(name: string, source: string): void {
     this.templates.set(name, source);
+    this._notifyInvalidate(name);
   }
 
   /**
@@ -49,6 +64,7 @@ export class MemoryTemplateLoader implements TemplateLoader {
   registerAll(entries: Record<string, string>): void {
     for (const [name, source] of Object.entries(entries)) {
       this.templates.set(name, source);
+      this._notifyInvalidate(name);
     }
   }
 
@@ -64,6 +80,7 @@ export class MemoryTemplateLoader implements TemplateLoader {
   /** Remove all registered templates. */
   clear(): void {
     this.templates.clear();
+    this._notifyInvalidate();
   }
 
   /** Check whether a template is registered. */
@@ -127,7 +144,13 @@ export class FilesystemTemplateLoader implements TemplateLoader {
  * Useful for combining an in-memory override layer with a filesystem layer.
  */
 export class ChainTemplateLoader implements TemplateLoader {
-  constructor(private readonly loaders: TemplateLoader[]) {}
+  constructor(private readonly loaders: TemplateLoader[]) {
+    for (const loader of loaders) {
+      if (loader instanceof MemoryTemplateLoader) {
+        loader._onInvalidate((name) => invalidateAstCache(this, name));
+      }
+    }
+  }
 
   async load(name: string): Promise<string> {
     for (const loader of this.loaders) {

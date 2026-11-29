@@ -3,13 +3,15 @@
  *
  * Mirrors Django's `django.views.generic.list` module.
  *
- * - `MultipleObjectMixin` — fetches a queryset of model instances
+ * - `MultipleObjectMixin` — fetches a queryset of model instances with
+ *   DB-level pagination (`COUNT` + `OFFSET`/`LIMIT`)
  * - `ListView` — renders a list of objects in a template with optional pagination
  *
  * @module @alexi/views/views/list_view
  */
 
 import type { Model, QuerySet } from "../../db/mod.ts";
+import { Http404 } from "../../exceptions/mod.ts";
 import { TemplateResponseMixin } from "./base.ts";
 
 // Helper type for a Model class with a static `objects` Manager
@@ -21,11 +23,25 @@ type ModelClass<TModel extends Model> = (new () => TModel) & {
 };
 
 // =============================================================================
-// Paginator (lightweight)
+// Paginator / Page
 // =============================================================================
 
 /**
- * A simple paginator for use with ListView.
+ * Paginator metadata attached to a {@link Page} (mirrors Django's `Paginator`).
+ */
+export interface PaginatorInfo {
+  /** Total number of objects across all pages. */
+  count: number;
+  /** Total number of pages. */
+  numPages: number;
+  /** Number of items per page. */
+  perPage: number;
+  /** 1-indexed array of all page numbers `[1, 2, ..., numPages]`. */
+  pageRange: number[];
+}
+
+/**
+ * A single page of paginated objects for use with {@link ListView}.
  */
 export interface Page<TModel extends Model> {
   /** Objects on this page. */
@@ -44,21 +60,41 @@ export interface Page<TModel extends Model> {
   nextPageNumber: number | null;
   /** Previous page number, or null. */
   previousPageNumber: number | null;
+  /** Associated paginator metadata. */
+  paginator: PaginatorInfo;
 }
 
-function paginate<TModel extends Model>(
-  objects: TModel[],
+/**
+ * Perform DB-level pagination against a `QuerySet` using `count()` followed by
+ * `offset(start).limit(pageSize).fetch()`, avoiding loading the full table
+ * into memory.
+ */
+async function paginateQueryset<TModel extends Model>(
+  qs: QuerySet<TModel>,
   pageNumber: number,
   pageSize: number,
-): Page<TModel> {
-  const count = objects.length;
+  allowOutOfRange = true,
+): Promise<Page<TModel>> {
+  const count = await qs.count();
   const numPages = Math.max(1, Math.ceil(count / pageSize));
+
+  if (!allowOutOfRange && (pageNumber < 1 || pageNumber > numPages)) {
+    throw new Http404(
+      `Invalid page (${pageNumber}): page out of range (1..${numPages}).`,
+    );
+  }
+
   const safePage = Math.min(Math.max(1, pageNumber), numPages);
   const start = (safePage - 1) * pageSize;
-  const end = start + pageSize;
+
+  const objectList = count > 0
+    ? (await qs.offset(start).limit(pageSize).fetch()).array()
+    : [];
+
+  const pageRange = Array.from({ length: numPages }, (_, i) => i + 1);
 
   return {
-    objectList: objects.slice(start, end),
+    objectList,
     number: safePage,
     numPages,
     count,
@@ -66,6 +102,12 @@ function paginate<TModel extends Model>(
     hasPrevious: safePage > 1,
     nextPageNumber: safePage < numPages ? safePage + 1 : null,
     previousPageNumber: safePage > 1 ? safePage - 1 : null,
+    paginator: {
+      count,
+      numPages,
+      perPage: pageSize,
+      pageRange,
+    },
   };
 }
 
@@ -74,8 +116,8 @@ function paginate<TModel extends Model>(
 // =============================================================================
 
 /**
- * Mixin that provides `getQueryset()` and optional pagination for views that
- * operate on a list of model instances.
+ * Mixin that provides `getQueryset()` and optional DB-level pagination for
+ * views that operate on a list of model instances.
  *
  * Mirrors Django's `django.views.generic.list.MultipleObjectMixin`.
  */
@@ -107,6 +149,13 @@ export class MultipleObjectMixin<
   contextObjectName = "object_list";
 
   /**
+   * Whether to raise {@link Http404} when the queryset is empty.
+   * Mirrors Django's `allow_empty`.
+   * @default true
+   */
+  allowEmpty = true;
+
+  /**
    * Return the QuerySet for this view.
    * Override to customise (e.g., filter by user, add ordering, etc.).
    */
@@ -125,16 +174,31 @@ export class MultipleObjectMixin<
    */
   protected getPageNumber(request: Request): number {
     const url = new URL(request.url);
-    const page = parseInt(url.searchParams.get(this.pageKwarg) ?? "1", 10);
-    return isNaN(page) ? 1 : page;
+    const raw = url.searchParams.get(this.pageKwarg);
+    if (raw === null || raw === "") return 1;
+    if (raw === "last") return Number.MAX_SAFE_INTEGER;
+    const page = parseInt(raw, 10);
+    return Number.isNaN(page) ? 1 : page;
+  }
+
+  /**
+   * Paginate `qs` at the database level (`count()` + `offset().limit()`).
+   */
+  async paginateQueryset(
+    qs: QuerySet<TModel>,
+    pageSize: number,
+  ): Promise<Page<TModel>> {
+    const pageNumber = this.getPageNumber(this.request);
+    return await paginateQueryset(qs, pageNumber, pageSize);
   }
 
   /**
    * Build context data including the object list and pagination info.
    *
    * Context variables:
-   * - `object_list` (or `contextObjectName`) — array of model instances
+   * - `object_list` (or `contextObjectName`) — array of serialized model objects
    * - `page_obj` — `Page` object (if `paginateBy` is set)
+   * - `paginator` — `PaginatorInfo` object (if `paginateBy` is set)
    * - `is_paginated` — boolean
    */
   override async getContextData(
@@ -143,21 +207,32 @@ export class MultipleObjectMixin<
     extra: Record<string, unknown> = {},
   ): Promise<Record<string, unknown>> {
     const qs = this.getQueryset();
-    const allObjects = (await qs.fetch()).array();
-
     const base = await super.getContextData(request, params, extra);
 
     let objectList: TModel[];
     let isPaginated = false;
     let pageObj: Page<TModel> | null = null;
+    let paginator: PaginatorInfo | null = null;
 
-    if (this.paginateBy !== null) {
+    if (this.paginateBy !== null && this.paginateBy > 0) {
       const pageNumber = this.getPageNumber(request);
-      pageObj = paginate(allObjects, pageNumber, this.paginateBy);
+      pageObj = await paginateQueryset(qs, pageNumber, this.paginateBy);
       objectList = pageObj.objectList;
+      paginator = pageObj.paginator;
       isPaginated = pageObj.numPages > 1;
+
+      if (!this.allowEmpty && pageObj.count === 0) {
+        throw new Http404(
+          `Empty list and '${this.constructor.name}.allowEmpty' is false.`,
+        );
+      }
     } else {
-      objectList = allObjects;
+      objectList = (await qs.fetch()).array();
+      if (!this.allowEmpty && objectList.length === 0) {
+        throw new Http404(
+          `Empty list and '${this.constructor.name}.allowEmpty' is false.`,
+        );
+      }
     }
 
     // Convert model instances to plain objects so template variables like
@@ -178,6 +253,7 @@ export class MultipleObjectMixin<
       [this.contextObjectName]: objectListData,
       is_paginated: isPaginated,
       page_obj: pageObj,
+      paginator,
     };
 
     // Add a convenience key using the model name in lower-case + "_list"
@@ -201,7 +277,7 @@ export class MultipleObjectMixin<
  *
  * @example
  * ```ts
- * import { ListView } from "@alexi/views";
+ * import { ListView } from "@alexi/core/views";
  * import { ArticleModel } from "./models.ts";
  *
  * class ArticleListView extends ListView<typeof ArticleModel.prototype> {
@@ -217,14 +293,8 @@ export class MultipleObjectMixin<
  * }
  *
  * // In urls.ts:
- * path("articles/", ArticleListView.as_view());
+ * path("articles/", ArticleListView.asView());
  * ```
- *
- * Template context:
- * - `object_list` — array of model instances
- * - `article_list` — same, using model name (convenience)
- * - `is_paginated` — boolean
- * - `page_obj` — Page object (if paginateBy is set)
  */
 export class ListView<TModel extends Model>
   extends MultipleObjectMixin<TModel> {

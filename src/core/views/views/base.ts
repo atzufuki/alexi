@@ -12,9 +12,14 @@
  * @module @alexi/views/views/base
  */
 
-import { globalChainLoader, render, templateRegistry } from "../engine/mod.ts";
+import { globalChainLoader, render } from "../engine/mod.ts";
 import type { TemplateContext, TemplateLoader } from "../engine/mod.ts";
 import { isTemplateDebug } from "../debug.ts";
+import {
+  applyContextProcessors,
+  getTemplateAutoescape,
+} from "../context_processors.ts";
+import type { ContextProcessor } from "../context_processors.ts";
 
 // =============================================================================
 // Types
@@ -181,6 +186,15 @@ export class View {
       return self.dispatch(request, params);
     };
   }
+
+  /**
+   * `camelCase` alias for {@link as_view}.
+   */
+  static asView(
+    initkwargs: Record<string, unknown> = {},
+  ): ViewFunction {
+    return this.as_view(initkwargs);
+  }
 }
 
 // =============================================================================
@@ -263,6 +277,12 @@ export class TemplateResponseMixin extends ContextMixin {
   debug?: boolean;
 
   /**
+   * Optional per-view context processors run in addition to global
+   * `TEMPLATES[0].OPTIONS.contextProcessors`.
+   */
+  contextProcessors?: ContextProcessor[];
+
+  /**
    * Return the template name to use for rendering.
    * Override to generate the name dynamically.
    *
@@ -282,11 +302,18 @@ export class TemplateResponseMixin extends ContextMixin {
   /**
    * Render the template with the given context and return an HTTP Response.
    */
-  async renderToResponse(context: TemplateContext): Promise<Response> {
+  async renderToResponse(
+    context: TemplateContext,
+    responseInit?: { status?: number; headers?: HeadersInit },
+  ): Promise<Response> {
     const templateName = this.getTemplateName();
     const loader = this.templateLoader ?? globalChainLoader;
 
-    const renderContext: TemplateContext = { ...context };
+    const renderContext: TemplateContext = await applyContextProcessors(
+      this.request,
+      context,
+      this.contextProcessors,
+    );
     if (this.request) {
       const reqCsrf = (this.request as unknown as Record<string, unknown>)[
         "csrfToken"
@@ -301,13 +328,19 @@ export class TemplateResponseMixin extends ContextMixin {
     }
 
     try {
-      const html = await render(templateName, renderContext, loader);
+      const html = await render(templateName, renderContext, loader, {
+        autoescape: getTemplateAutoescape(),
+      });
+      const headers = new Headers(responseInit?.headers);
+      if (!headers.has("Content-Type")) {
+        headers.set("Content-Type", this.contentType);
+      }
+      if (!headers.has("Cache-Control")) {
+        headers.set("Cache-Control", this.cacheControl);
+      }
       return new Response(html, {
-        status: 200,
-        headers: {
-          "Content-Type": this.contentType,
-          "Cache-Control": this.cacheControl,
-        },
+        status: responseInit?.status ?? 200,
+        headers,
       });
     } catch (error) {
       console.error(
