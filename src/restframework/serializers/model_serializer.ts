@@ -1,12 +1,17 @@
 /**
  * ModelSerializer for Alexi REST Framework
  *
- * Automatically generates serializer fields from alexi/db Model definitions.
+ * Automatically generates serializer fields from `@alexi/core/db` Model
+ * definitions and handles full create/update database persistence.
  *
  * @module @alexi/restframework/serializers/model_serializer
  */
 
-import type { SerializerField } from "./fields.ts";
+import {
+  type DatabaseBackend,
+  getBackend,
+  isInitialized,
+} from "@alexi/core/db";
 import {
   BooleanField,
   CharField,
@@ -17,12 +22,13 @@ import {
   ImageField,
   IntegerField,
   JSONField,
+  SerializerField,
   TextField,
 } from "./fields.ts";
 import {
   FieldValidationError,
   Serializer,
-  type SerializerOptions,
+  type SerializerFieldOrNested,
   ValidationError,
   type ValidationErrors,
 } from "./serializer.ts";
@@ -53,6 +59,8 @@ export interface ModelLike {
   getFields(): Record<string, ModelFieldLike>;
   /** Mark one field as dirty after assignment. */
   markDirty(fieldName: string): void;
+  /** Optional model persistence method (present on all Alexi ORM Models). */
+  save?(options?: { using?: DatabaseBackend | string }): Promise<unknown>;
   /** Model instances are dynamic records keyed by field name. */
   [key: string]: unknown;
 }
@@ -115,39 +123,30 @@ export interface SerializerFieldOptions {
 // ============================================================================
 
 /**
- * ModelSerializer automatically generates fields from an alexi/db Model
+ * ModelSerializer automatically generates fields from an `@alexi/core/db` Model
+ * and persists created/updated instances to the configured database backend.
  *
  * @example
  * ```ts
  * import { AssetModel } from "@myapp/models";
  *
  * class AssetSerializer extends ModelSerializer {
- *   static Meta = {
+ *   static override Meta = {
  *     model: AssetModel,
  *     fields: ["id", "name", "description", "createdAt"],
  *     readOnlyFields: ["id", "createdAt"],
  *   };
  * }
- *
- * // Serialize a model instance
- * const serializer = new AssetSerializer({ instance: asset });
- * const data = serializer.data;
- *
- * // Validate input data
- * const serializer = new AssetSerializer({ data: requestData });
- * if (serializer.isValid()) {
- *   const asset = await serializer.save();
- * }
  * ```
  */
 export abstract class ModelSerializer extends Serializer {
   /**
-   * Meta configuration - must be defined in subclass
+   * Meta configuration - must be defined in subclass.
    */
   static Meta: ModelSerializerMeta;
 
   /**
-   * Get the Meta configuration from the class
+   * Get the Meta configuration from the class.
    */
   protected getMeta(): ModelSerializerMeta {
     const constructor = this.constructor as typeof ModelSerializer;
@@ -160,14 +159,45 @@ export abstract class ModelSerializer extends Serializer {
   }
 
   /**
-   * Generate field definitions from the Model
+   * Resolve the database backend to use for `create()` / `update()`.
+   *
+   * Checks `context.backend`, `context.viewset.backend`, `context.view.backend`,
+   * and finally the global default backend if initialized.
    */
-  protected override getFieldDefinitions(): Record<string, SerializerField> {
+  protected resolveBackend(): DatabaseBackend | null {
+    const ctxBackend = this.context.backend as DatabaseBackend | undefined;
+    if (ctxBackend) {
+      return ctxBackend;
+    }
+
+    const viewsetBackend = (
+      this.context.viewset as { backend?: DatabaseBackend } | undefined
+    )?.backend;
+    if (viewsetBackend) {
+      return viewsetBackend;
+    }
+
+    const viewBackend = (
+      this.context.view as { backend?: DatabaseBackend } | undefined
+    )?.backend;
+    if (viewBackend) {
+      return viewBackend;
+    }
+
+    return isInitialized() ? getBackend() : null;
+  }
+
+  /**
+   * Generate field definitions from the Model.
+   */
+  protected override getFieldDefinitions(): Record<
+    string,
+    SerializerFieldOrNested
+  > {
     const meta = this.getMeta();
     const modelInstance = new meta.model();
     const modelFields = modelInstance.getFields();
 
-    // Determine which fields to include
     let fieldNames: string[];
     if (meta.fields === "__all__") {
       fieldNames = Object.keys(modelFields);
@@ -175,29 +205,34 @@ export abstract class ModelSerializer extends Serializer {
       fieldNames = meta.fields;
     }
 
-    // Remove excluded fields
     if (meta.exclude) {
       fieldNames = fieldNames.filter((name) => !meta.exclude!.includes(name));
     }
 
-    // Generate serializer fields
-    const fields: Record<string, SerializerField> = {};
+    const fields: Record<string, SerializerFieldOrNested> = {};
     for (const fieldName of fieldNames) {
       const modelField = modelFields[fieldName];
       if (!modelField) {
+        // Skip warning when the field is declared explicitly on the serializer
+        // (e.g. a nested Serializer, SerializerMethodField, or custom field).
+        const declared = (this as unknown as Record<string, unknown>)[
+          fieldName
+        ];
+        if (
+          declared instanceof SerializerField ||
+          declared instanceof Serializer
+        ) {
+          continue;
+        }
         console.warn(
           `Field "${fieldName}" not found on model ${meta.model.name}`,
         );
         continue;
       }
 
-      // Check if read-only
       const isReadOnly = meta.readOnlyFields?.includes(fieldName) ?? false;
-
-      // Get extra kwargs for this field
       const extraKwargs = meta.extraKwargs?.[fieldName] ?? {};
 
-      // Convert model field to serializer field
       fields[fieldName] = this.buildField(modelField, fieldName, {
         readOnly: isReadOnly,
         ...extraKwargs,
@@ -208,11 +243,7 @@ export abstract class ModelSerializer extends Serializer {
   }
 
   /**
-   * Build a serializer field from a model field
-   *
-   * @param modelField Source ORM field definition.
-   * @param fieldName Name of the field on the serializer/model.
-   * @param options Serializer-specific overrides.
+   * Build a serializer field from a model field.
    */
   protected buildField(
     modelField: ModelFieldLike,
@@ -222,7 +253,6 @@ export abstract class ModelSerializer extends Serializer {
     const fieldOptions = modelField.options;
     const fieldType = modelField.constructor.name;
 
-    // Base options
     const baseOptions: SerializerFieldOptions = {
       required: !fieldOptions.blank && !fieldOptions.null && !options.readOnly,
       allowNull: fieldOptions.null ?? false,
@@ -231,13 +261,11 @@ export abstract class ModelSerializer extends Serializer {
       ...options,
     };
 
-    // Handle default values
     if (modelField.hasDefault()) {
       baseOptions.default = modelField.getDefault();
       baseOptions.required = false;
     }
 
-    // Map model field types to serializer field types
     switch (fieldType) {
       case "AutoField":
         return new IntegerField({ ...baseOptions, readOnly: true });
@@ -262,8 +290,7 @@ export abstract class ModelSerializer extends Serializer {
       case "BooleanField":
         return new BooleanField(baseOptions);
 
-      case "DateTimeField":
-        // Auto fields are read-only
+      case "DateTimeField": {
         const dateTimeOpts = fieldOptions as {
           autoNow?: boolean;
           autoNowAdd?: boolean;
@@ -272,8 +299,9 @@ export abstract class ModelSerializer extends Serializer {
           return new DateTimeField({ ...baseOptions, readOnly: true });
         }
         return new DateTimeField(baseOptions);
+      }
 
-      case "DateField":
+      case "DateField": {
         const dateOpts = fieldOptions as {
           autoNow?: boolean;
           autoNowAdd?: boolean;
@@ -282,6 +310,7 @@ export abstract class ModelSerializer extends Serializer {
           return new DateField({ ...baseOptions, readOnly: true });
         }
         return new DateField(baseOptions);
+      }
 
       case "JSONField":
         return new JSONField(baseOptions);
@@ -295,7 +324,6 @@ export abstract class ModelSerializer extends Serializer {
 
       case "ForeignKey":
       case "OneToOneField":
-        // For relations, use integer field for the ID
         return new IntegerField(baseOptions);
 
       case "FileField":
@@ -321,7 +349,6 @@ export abstract class ModelSerializer extends Serializer {
         });
 
       default:
-        // Default to CharField for unknown types
         console.warn(
           `Unknown field type "${fieldType}" for field "${fieldName}", using CharField`,
         );
@@ -330,10 +357,7 @@ export abstract class ModelSerializer extends Serializer {
   }
 
   /**
-   * Create a new model instance from validated data
-   *
-   * @param validatedData Validated serializer payload.
-   * @returns Newly created model instance.
+   * Create and persist a new model instance from validated data.
    */
   override async create(
     validatedData: Record<string, unknown>,
@@ -341,10 +365,12 @@ export abstract class ModelSerializer extends Serializer {
     const meta = this.getMeta();
     const ModelClass = meta.model;
 
-    // Get the manager from the model class
     const manager = (ModelClass as unknown as {
-      objects: {
-        create: (data: Record<string, unknown>) => Promise<ModelLike>;
+      objects?: {
+        create?: (data: Record<string, unknown>) => Promise<ModelLike>;
+        using?: (backend: DatabaseBackend) => {
+          create: (data: Record<string, unknown>) => Promise<ModelLike>;
+        };
       };
     }).objects;
 
@@ -354,17 +380,16 @@ export abstract class ModelSerializer extends Serializer {
       );
     }
 
-    // Create the instance
-    const instance = await manager.create(validatedData);
-    return instance;
+    const backend = this.resolveBackend();
+    if (backend && typeof manager.using === "function") {
+      return await manager.using(backend).create(validatedData);
+    }
+
+    return await manager.create(validatedData);
   }
 
   /**
-   * Update an existing model instance
-   *
-   * @param instance Existing model instance.
-   * @param validatedData Validated serializer payload.
-   * @returns Updated model instance.
+   * Update an existing model instance and persist changes to the database.
    */
   override async update(
     instance: unknown,
@@ -372,22 +397,38 @@ export abstract class ModelSerializer extends Serializer {
   ): Promise<ModelLike> {
     const modelInstance = instance as ModelLike;
 
-    // Update fields on the instance
     for (const [key, value] of Object.entries(validatedData)) {
+      if (value === undefined) {
+        continue;
+      }
       const field = (modelInstance as unknown as Record<string, unknown>)[key];
       if (field && typeof field === "object" && "set" in field) {
         (field as { set: (v: unknown) => void }).set(value);
-        modelInstance.markDirty(key);
+        if (typeof modelInstance.markDirty === "function") {
+          modelInstance.markDirty(key);
+        }
       }
     }
 
-    // Note: Saving requires a backend, which should be handled by the viewset
-    // The viewset should call backend.update(instance) after this
+    const backend = this.resolveBackend();
+    const hasInstanceBackend = Boolean(
+      (modelInstance as unknown as { _backend?: DatabaseBackend })._backend,
+    );
+
+    if (
+      typeof modelInstance.save === "function" &&
+      (backend || hasInstanceBackend)
+    ) {
+      await modelInstance.save(backend ? { using: backend } : undefined);
+    } else if (backend && typeof backend.update === "function") {
+      await backend.update(modelInstance as never);
+    }
+
     return modelInstance;
   }
 
   /**
-   * Get the model instance from serializer
+   * Get the model instance bound to this serializer.
    */
   getModelInstance(): ModelLike | undefined {
     return this.instance as ModelLike | undefined;
@@ -399,18 +440,7 @@ export abstract class ModelSerializer extends Serializer {
 // ============================================================================
 
 /**
- * Create a ModelSerializer class dynamically
- *
- * @example
- * ```ts
- * const AssetSerializer = createModelSerializer({
- *   model: AssetModel,
- *   fields: ["id", "name", "description"],
- *   readOnlyFields: ["id"],
- * });
- *
- * const serializer = new AssetSerializer({ instance: asset });
- * ```
+ * Create a ModelSerializer class dynamically.
  */
 export function createModelSerializer(
   meta: ModelSerializerMeta,

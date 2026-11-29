@@ -673,6 +673,18 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
    * Limit the number of results
    */
   limit(count: number): QuerySet<T> {
+    if (this._isFetched && this._cache !== null) {
+      const newState = cloneQueryState(this._state);
+      newState.limit = count;
+      return QuerySet._fromState(
+        newState,
+        this._backend,
+        this._cache.slice(0, count),
+        true,
+        this._isEmpty,
+      );
+    }
+
     return this._clone((state) => {
       state.limit = count;
     });
@@ -682,6 +694,18 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
    * Skip the first N results
    */
   offset(count: number): QuerySet<T> {
+    if (this._isFetched && this._cache !== null) {
+      const newState = cloneQueryState(this._state);
+      newState.offset = count;
+      return QuerySet._fromState(
+        newState,
+        this._backend,
+        this._cache.slice(count),
+        true,
+        this._isEmpty,
+      );
+    }
+
     return this._clone((state) => {
       state.offset = count;
     });
@@ -697,6 +721,21 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
    * ```
    */
   slice(start: number, end?: number): QuerySet<T> {
+    if (this._isFetched && this._cache !== null) {
+      const newState = cloneQueryState(this._state);
+      newState.offset = start;
+      if (end !== undefined) {
+        newState.limit = end - start;
+      }
+      return QuerySet._fromState(
+        newState,
+        this._backend,
+        this._cache.slice(start, end),
+        true,
+        this._isEmpty,
+      );
+    }
+
     return this._clone((state) => {
       state.offset = start;
       if (end !== undefined) {

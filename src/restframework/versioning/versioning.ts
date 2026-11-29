@@ -7,6 +7,8 @@
  * @module @alexi/restframework/versioning/versioning
  */
 
+import { APIException } from "../exceptions.ts";
+import { HTTP_400_BAD_REQUEST } from "../status.ts";
 import type { ViewSetContext } from "../viewsets/viewset.ts";
 
 export type { ViewSetContext } from "../viewsets/viewset.ts";
@@ -211,16 +213,73 @@ export class QueryParameterVersioning extends BaseVersioning {
 }
 
 /**
+ * Split a header value by `delimiter`, ignoring delimiter occurrences inside
+ * double-quoted strings (`"..."` with `\"` escapes).
+ */
+function splitHeaderRespectingQuotes(
+  input: string,
+  delimiter: string,
+): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  let escaped = false;
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (escaped) {
+      current += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && inQuotes) {
+      current += ch;
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      current += ch;
+      continue;
+    }
+    if (ch === delimiter && !inQuotes) {
+      parts.push(current);
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+
+  parts.push(current);
+  return parts;
+}
+
+/**
+ * Strip surrounding double quotes from a media-type parameter value and
+ * unescape backslash-escaped characters.
+ */
+function unquoteParamValue(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed.slice(1, -1).replace(/\\(.)/g, "$1");
+  }
+  return trimmed;
+}
+
+/**
  * Accept header versioning — version in the Accept header
  *
- * Reads the version from the `Accept` header using vendor media types,
- * e.g. `Accept: application/json; version=1.0`
- * or `Accept: application/vnd.mycompany.com+json; version=2.0`
+ * Parses RFC 9110 `Accept` header media ranges (respecting multiple comma-
+ * separated entries, quality `q` weights, quoted parameter values, and
+ * configurable `versionParam`).
+ *
+ * Examples:
+ * - `Accept: application/json; version=2.0`
+ * - `Accept: application/json; version="2.0", text/html; q=0.9`
+ * - `Accept: application/vnd.mycompany.com+json; version=1.5`
  *
  * @example
  * ```ts
- * // Accept: application/json; version=2.0
- *
  * class UserViewSet extends ModelViewSet {
  *   versioning_class = AcceptHeaderVersioning;
  *   versioning_config = {
@@ -231,7 +290,12 @@ export class QueryParameterVersioning extends BaseVersioning {
  * ```
  */
 export class AcceptHeaderVersioning extends BaseVersioning {
-  /** Resolve the API version from the `Accept` header parameters. */
+  /**
+   * The Accept header parameter name that holds the version (default: `"version"`).
+   */
+  versionParam = "version";
+
+  /** Resolve the API version from the `Accept` header media-range parameters. */
   determineVersion(
     request: Request,
     _params: Record<string, string>,
@@ -241,11 +305,52 @@ export class AcceptHeaderVersioning extends BaseVersioning {
       return null;
     }
 
-    // Parse "application/json; version=2.0" or similar
-    for (const part of acceptHeader.split(";")) {
-      const trimmed = part.trim();
-      if (trimmed.startsWith("version=")) {
-        return trimmed.slice("version=".length).trim();
+    const targetParam = this.versionParam.toLowerCase();
+    const rawRanges = splitHeaderRespectingQuotes(acceptHeader, ",");
+
+    const parsedRanges: Array<{
+      index: number;
+      quality: number;
+      version: string | null;
+    }> = [];
+
+    for (let index = 0; index < rawRanges.length; index++) {
+      const range = rawRanges[index].trim();
+      if (!range) continue;
+
+      const segments = splitHeaderRespectingQuotes(range, ";");
+      let quality = 1.0;
+      let version: string | null = null;
+
+      for (const seg of segments.slice(1)) {
+        const eqIdx = seg.indexOf("=");
+        if (eqIdx === -1) continue;
+
+        const key = seg.slice(0, eqIdx).trim().toLowerCase();
+        const rawVal = seg.slice(eqIdx + 1);
+        const value = unquoteParamValue(rawVal).trim();
+
+        if (key === "q") {
+          const parsedQ = parseFloat(value);
+          if (!isNaN(parsedQ)) {
+            quality = parsedQ;
+          }
+        } else if (key === targetParam && value !== "") {
+          version = value;
+        }
+      }
+
+      parsedRanges.push({ index, quality, version });
+    }
+
+    // Sort by quality descending, preserving original order on ties
+    parsedRanges.sort((a, b) =>
+      b.quality !== a.quality ? b.quality - a.quality : a.index - b.index
+    );
+
+    for (const entry of parsedRanges) {
+      if (entry.version !== null) {
+        return entry.version;
       }
     }
 
@@ -258,11 +363,15 @@ export class AcceptHeaderVersioning extends BaseVersioning {
 // ============================================================================
 
 /**
- * Thrown when the requested version is not in the allowedVersions list
+ * Thrown when the requested version is not in the allowedVersions list.
  */
-export class VersionNotAllowedError extends Error {
+export class VersionNotAllowedError extends APIException {
   /** HTTP status code — 400 Bad Request */
-  readonly status = 400;
+  override statusCode: number = HTTP_400_BAD_REQUEST;
+  override defaultDetail: string = "Invalid version in request.";
+  override defaultCode: string = "invalid_version";
+  /** Backwards-compatible alias for `statusCode`. */
+  readonly status = HTTP_400_BAD_REQUEST;
   /** The list of allowed versions */
   readonly allowedVersions: string[];
 
@@ -273,7 +382,10 @@ export class VersionNotAllowedError extends Error {
    * @param allowedVersions Versions accepted by the endpoint.
    */
   constructor(message: string, allowedVersions: string[]) {
-    super(message);
+    super(message, "invalid_version");
+    this.statusCode = HTTP_400_BAD_REQUEST;
+    this.defaultDetail = "Invalid version in request.";
+    this.defaultCode = "invalid_version";
     this.name = "VersionNotAllowedError";
     this.allowedVersions = allowedVersions;
   }

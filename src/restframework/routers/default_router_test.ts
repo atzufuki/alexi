@@ -12,7 +12,7 @@ import type { ViewSetContext } from "../viewsets/viewset.ts";
 import { ReadOnlyModelViewSet } from "../viewsets/model_viewset.ts";
 import type { SerializerClass } from "../viewsets/model_viewset.ts";
 import { Serializer } from "../serializers/serializer.ts";
-import { DefaultRouter } from "./default_router.ts";
+import { DefaultRouter, SimpleRouter } from "./default_router.ts";
 
 // ============================================================================
 // Test ViewSet
@@ -220,5 +220,125 @@ Deno.test({
       assertEquals(res.status, 405);
       assertEquals(res.headers.get("Allow"), "GET, HEAD, OPTIONS");
     }
+  },
+});
+
+// ============================================================================
+// SimpleRouter vs DefaultRouter Hierarchy, API Root & lookupUrlKwarg Tests
+// ============================================================================
+
+Deno.test({
+  name: "SimpleRouter vs DefaultRouter: DefaultRouter extends SimpleRouter",
+  fn() {
+    const simple = new SimpleRouter();
+    const def = new DefaultRouter();
+
+    assertEquals(def instanceof SimpleRouter, true);
+    assertEquals(def instanceof DefaultRouter, true);
+    assertEquals(simple instanceof SimpleRouter, true);
+    assertEquals(simple instanceof DefaultRouter, false);
+  },
+});
+
+Deno.test({
+  name: "SimpleRouter: does not include an API root view",
+  fn() {
+    const router = new SimpleRouter();
+    router.register("farms", FarmViewSet);
+
+    const rootRoute = router.urls.find((u) => u.name === "api-root");
+    assertEquals(rootRoute, undefined);
+  },
+});
+
+Deno.test({
+  name: "DefaultRouter: exposes API root view listing registered endpoints",
+  async fn() {
+    const router = new DefaultRouter();
+    router.register("farms", FarmViewSet);
+
+    const rootRoute = router.urls.find((u) => u.name === "api-root");
+    assertEquals(rootRoute !== undefined, true);
+    assertEquals(rootRoute!.pattern, "");
+
+    // GET /api/ returns endpoint map
+    const res = await rootRoute!.view!(
+      new Request("http://localhost:8000/api/"),
+      {},
+    );
+    assertEquals(res.status, 200);
+    assertEquals(await res.json(), {
+      farms: "http://localhost:8000/api/farms/",
+    });
+
+    // HEAD returns 200 with empty body
+    const headRes = await rootRoute!.view!(
+      new Request("http://localhost:8000/api/", { method: "HEAD" }),
+      {},
+    );
+    assertEquals(headRes.status, 200);
+    assertEquals(await headRes.text(), "");
+
+    // OPTIONS returns Allow header
+    const optRes = await rootRoute!.view!(
+      new Request("http://localhost:8000/api/", { method: "OPTIONS" }),
+      {},
+    );
+    assertEquals(optRes.status, 200);
+    assertEquals(optRes.headers.get("Allow"), "GET, HEAD, OPTIONS");
+
+    // POST rejected with 405
+    const postRes = await rootRoute!.view!(
+      new Request("http://localhost:8000/api/", { method: "POST" }),
+      {},
+    );
+    assertEquals(postRes.status, 405);
+
+    // includeRootView: false suppresses API root
+    const noRoot = new DefaultRouter({ includeRootView: false });
+    noRoot.register("farms", FarmViewSet);
+    assertEquals(noRoot.urls.find((u) => u.name === "api-root"), undefined);
+  },
+});
+
+Deno.test({
+  name:
+    "SimpleRouter / DefaultRouter: respects lookupUrlKwarg and lookupField on detail & custom routes",
+  fn() {
+    class SlugArticleViewSet extends ReadOnlyModelViewSet {
+      override model = {} as never;
+      override serializer_class: SerializerClass = Serializer;
+      override lookupField = "slug";
+
+      @action({ detail: true, methods: ["POST"] })
+      async publish(_context: ViewSetContext): Promise<Response> {
+        return Response.json({ published: true });
+      }
+    }
+
+    class CustomKwargViewSet extends ReadOnlyModelViewSet {
+      override model = {} as never;
+      override serializer_class: SerializerClass = Serializer;
+      override lookupField = "id";
+      override lookupUrlKwarg = "user_id";
+    }
+
+    const router = new SimpleRouter();
+    router.register("articles", SlugArticleViewSet);
+    router.register("users", CustomKwargViewSet);
+
+    const articleDetail = router.urls.find(
+      (u) => u.name === "slugarticle-detail",
+    );
+    const articlePublish = router.urls.find(
+      (u) => u.name === "slugarticle-publish",
+    );
+    const userDetail = router.urls.find(
+      (u) => u.name === "customkwarg-detail",
+    );
+
+    assertEquals(articleDetail?.pattern, "articles/:slug/");
+    assertEquals(articlePublish?.pattern, "articles/:slug/publish/");
+    assertEquals(userDetail?.pattern, "users/:user_id/");
   },
 });

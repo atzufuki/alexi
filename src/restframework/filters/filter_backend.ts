@@ -7,7 +7,7 @@
  * @module @alexi/restframework/filters/filter_backend
  */
 
-import { ForeignKey, type Model, type QuerySet } from "@alexi/core/db";
+import { ForeignKey, type Model, Q, type QuerySet } from "@alexi/core/db";
 import type { ViewSetContext } from "../viewsets/viewset.ts";
 
 export type { Model, QuerySet } from "@alexi/core/db";
@@ -292,13 +292,24 @@ export class QueryParamFilterBackend implements FilterBackend {
 }
 
 // ============================================================================
-// SearchFilter (placeholder for future implementation)
+// SearchFilter
 // ============================================================================
 
 /**
- * Filter backend that provides text search across multiple fields
+ * Filter backend that provides multi-field text search using `Q.or()`.
  *
- * Similar to DRF's SearchFilter. Uses the `search` query parameter.
+ * Mirrors DRF's `SearchFilter`. Uses the `search` query parameter (configurable
+ * via `searchParam`).
+ *
+ * Supports DRF search lookup prefixes on field names:
+ * - `^field`: `istartswith`
+ * - `=field`: `iexact`
+ * - `$field`: `iregex`
+ * - `@field`: `icontains`
+ * - `field` (default): `icontains`
+ *
+ * Multiple space- or comma-separated search terms are ANDed together, while
+ * each term is ORed across all configured `searchFields`.
  *
  * @example
  * ```ts
@@ -306,15 +317,55 @@ export class QueryParamFilterBackend implements FilterBackend {
  *   model = ArticleModel;
  *   serializerClass = ArticleSerializer;
  *   filterBackends = [new SearchFilter()];
- *   searchFields = ['title', 'body', 'author__name'];
+ *   searchFields = ["title", "body", "^slug"];
  * }
  *
  * // GET /api/articles/?search=typescript
  * ```
  */
 export class SearchFilter implements FilterBackend {
+  /** Query parameter name for search input (default: `"search"`). */
+  searchParam = "search";
+
   /**
-   * Apply basic text search using the `search` query parameter.
+   * Lookup prefix mapping matching DRF's `SearchFilter.lookup_prefixes`.
+   */
+  protected static readonly LOOKUP_PREFIXES: Record<string, string> = {
+    "^": "istartswith",
+    "=": "iexact",
+    "@": "icontains",
+    "$": "iregex",
+  };
+
+  /**
+   * Parse a search field specification into `{ field, lookup }`.
+   */
+  protected parseSearchField(rawField: string): {
+    field: string;
+    lookup: string;
+  } {
+    const prefix = rawField.charAt(0);
+    const lookup = SearchFilter.LOOKUP_PREFIXES[prefix];
+    if (lookup) {
+      return { field: rawField.slice(1), lookup };
+    }
+    return { field: rawField, lookup: "icontains" };
+  }
+
+  /**
+   * Split raw search input into normalized search terms (matching DRF's
+   * whitespace/comma splitting).
+   */
+  protected getSearchTerms(searchInput: string): string[] {
+    return searchInput
+      .trim()
+      .split(/[\s,]+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length > 0);
+  }
+
+  /**
+   * Apply multi-field OR-based text search using `Q` expression trees.
    */
   filterQueryset<T extends Model>(
     queryset: QuerySet<T>,
@@ -328,19 +379,38 @@ export class SearchFilter implements FilterBackend {
     }
 
     const url = new URL(context.request.url);
-    const searchTerm = url.searchParams.get("search");
+    const searchParam = url.searchParams.get(this.searchParam);
 
-    if (!searchTerm || searchTerm.trim() === "") {
+    if (!searchParam || searchParam.trim() === "") {
       return queryset;
     }
 
-    // For now, search on the first field with icontains
-    // TODO: Implement proper OR-based search across multiple fields
-    // This requires Q objects support in the ORM
-    const firstField = searchFields[0];
-    return queryset.filter({
-      [`${firstField}__icontains`]: searchTerm.trim(),
-    });
+    const terms = this.getSearchTerms(searchParam);
+    if (terms.length === 0) {
+      return queryset;
+    }
+
+    let combinedQ: Q<T> | null = null;
+
+    for (const term of terms) {
+      let termQ: Q<T> | null = null;
+
+      for (const rawField of searchFields) {
+        const { field, lookup } = this.parseSearchField(rawField);
+        const fieldQ = new Q<T>({ [`${field}__${lookup}`]: term } as never);
+        termQ = termQ ? termQ.or(fieldQ) : fieldQ;
+      }
+
+      if (termQ) {
+        combinedQ = combinedQ ? combinedQ.and(termQ) : termQ;
+      }
+    }
+
+    if (!combinedQ) {
+      return queryset;
+    }
+
+    return queryset.filter(combinedQ);
   }
 }
 

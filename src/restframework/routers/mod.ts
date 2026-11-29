@@ -36,7 +36,9 @@
 export { DefaultRouter, SimpleRouter } from "./default_router.ts";
 
 export type {
+  DefaultRouterOptions,
   RegisteredViewSet,
   RegisterOptions,
+  SimpleRouterOptions,
   URLPattern,
 } from "./default_router.ts";
