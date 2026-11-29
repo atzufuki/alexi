@@ -304,9 +304,10 @@ Deno.test("ModelSerializer + FileField/ImageField: uploads files via @alexi/core
     assertEquals(createRes.status, 201);
     const created = await createRes.json();
 
-    // Files were uploaded to storage
+    // Files were uploaded to storage exactly once (no double-upload by ORM)
     assertEquals(await storage.exists("docs/report.pdf"), true);
     assertEquals(await storage.exists("covers/cover.png"), true);
+    assertEquals(storage.count, 2);
 
     // Response resolves stored paths to public storage URLs
     assertEquals(

@@ -1323,10 +1323,11 @@ export abstract class Model {
    * Creates a new record if the instance has no primary key,
    * otherwise updates the existing record.
    *
-   * File fields are validated before the record is written: if any
-   * {@link FileField} holds a `File` object whose extension, size, or MIME
-   * type violates the field's constraints, a `FieldValidationError` is thrown
-   * and the record is **not** persisted.
+   * File fields are validated and uploaded before the record is written: if any
+   * {@link FileField} (or {@link ImageField}) holds a `File` or `Blob`, it is
+   * validated against the field's constraints (throwing `FieldValidationError`
+   * on failure), uploaded to the configured storage backend, and replaced with
+   * the resulting storage path string before persisting.
    *
    * @param options - Options including which backend to use and optional field list
    *
@@ -1384,8 +1385,10 @@ export abstract class Model {
       using: usingName,
     });
 
-    // Validate file fields before persisting
-    this._validateFileFields();
+    // Validate and upload pending file fields before persisting
+    await this.prepareFileFields(
+      hasUpdateFields ? options!.updateFields : undefined,
+    );
 
     if (forceInsert) {
       const savedData = await backend.insert(this);
@@ -1463,21 +1466,63 @@ export abstract class Model {
   }
 
   /**
-   * Validate all FileField instances on this model.
+   * Validate all FileField instances on this model (or only those listed in
+   * `updateFields` when provided).
    *
    * Iterates the model's fields and calls `field.validate(field.get())` for
    * every {@link FileField}. If validation fails a `FieldValidationError` is
-   * thrown, preventing the record from being persisted.
-   *
-   * Called automatically by {@link save} before any database write.
+   * thrown, preventing any files from being uploaded or the record from being
+   * persisted.
    */
-  private _validateFileFields(): void {
+  validateFileFields(updateFields?: string[]): void {
+    this._ensureFieldsInitialized();
+    const filterSet = updateFields && updateFields.length > 0
+      ? new Set(updateFields)
+      : null;
     const fields = this.getFields();
-    for (const field of Object.values(fields)) {
-      if (field instanceof FileField) {
-        field.validate(field.get() as string | null);
+    for (const [key, field] of Object.entries(fields)) {
+      if (!(field instanceof FileField)) continue;
+      if (filterSet && !filterSet.has(key)) continue;
+      field.validate(field.get() as string | null);
+    }
+  }
+
+  /**
+   * Upload any pending `File` or `Blob` values on {@link FileField} /
+   * {@link ImageField} fields to the configured storage backend, replacing
+   * each field's value with the stored path string.
+   *
+   * Fields that already hold a string path or `null` are skipped so files
+   * uploaded earlier (e.g. by a DRF `ModelSerializer`) are never
+   * double-uploaded.
+   */
+  async uploadFileFields(updateFields?: string[]): Promise<void> {
+    this._ensureFieldsInitialized();
+    const filterSet = updateFields && updateFields.length > 0
+      ? new Set(updateFields)
+      : null;
+    const fields = this.getFields();
+    for (const [key, field] of Object.entries(fields)) {
+      if (!(field instanceof FileField)) continue;
+      if (filterSet && !filterSet.has(key)) continue;
+      const rawValue: unknown = field.get();
+      if (rawValue instanceof Blob) {
+        const savedPath = await field.uploadPendingFile(this);
+        this._data[key] = savedPath;
       }
     }
+  }
+
+  /**
+   * Validate and upload pending `File` / `Blob` values on file fields before
+   * persisting to the database.
+   *
+   * Validation always runs for every applicable file field before any upload
+   * begins so invalid files never leave orphaned uploads in storage.
+   */
+  async prepareFileFields(updateFields?: string[]): Promise<void> {
+    this.validateFileFields(updateFields);
+    await this.uploadFileFields(updateFields);
   }
 
   /**
