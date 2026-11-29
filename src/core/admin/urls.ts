@@ -83,6 +83,7 @@ function createStaticHandler(prefix: string): AdminHandler {
     const allowed: Record<string, string> = {
       "css/admin.css": "text/css; charset=utf-8",
       "js/admin.js": "application/javascript; charset=utf-8",
+      "js/htmx.min.js": "application/javascript; charset=utf-8",
     };
     const contentType = allowed[filePath];
     if (!contentType) {
@@ -192,10 +193,12 @@ export function getAdminUrls(
     // Real SSR handlers (backend provided)
     // -------------------------------------------------------------------------
 
-    // Static files: static/css/admin.css, static/js/admin.js
+    // Static files: static/css/admin.css, static/js/admin.js, static/js/htmx.min.js
     // These are relative patterns — mount point prefix is NOT included.
     const staticHandler = createStaticHandler(absPrefix);
-    for (const subPath of ["css/admin.css", "js/admin.js"]) {
+    for (
+      const subPath of ["css/admin.css", "js/admin.js", "js/htmx.min.js"]
+    ) {
       urls.push(
         path(`static/${subPath}`, staticHandler, {
           name: "admin:static",
@@ -419,6 +422,7 @@ export class AdminRouter {
    * resolver on first access.
    */
   private _patterns: URLPattern[] | null = null;
+  private _patternsVersion = -1;
 
   /**
    * Explicit backend override supplied by the caller.
@@ -470,13 +474,15 @@ export class AdminRouter {
    * subsequent requests pay no extra cost.
    */
   private _getPatterns(): URLPattern[] {
-    if (this._patterns === null) {
+    const currentVersion = this.site.registryVersion;
+    if (this._patterns === null || this._patternsVersion !== currentVersion) {
       const backend = this._resolveBackend();
       const patterns = getAdminUrls(this.site, backend, this._settingsOverride);
       // Only cache if a real backend was resolved. If not, we got placeholder
       // routes — don't cache so the next request retries after setup() has run.
       if (backend !== undefined) {
         this._patterns = patterns;
+        this._patternsVersion = currentVersion;
       }
       return patterns;
     }

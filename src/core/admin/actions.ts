@@ -122,12 +122,22 @@ const ACTIONS_REQUIRING_CONFIRMATION = [
 export function getAvailableActions(admin: ModelAdmin): ActionDefinition[] {
   const actions: ActionDefinition[] = [];
 
-  for (const actionName of admin.actions) {
-    actions.push({
-      name: actionName,
-      label: humanizeActionName(actionName),
-      isDangerous: isDangerousAction(actionName),
-    });
+  for (const actionEntry of admin.actions) {
+    if (typeof actionEntry === "function") {
+      const fn = actionEntry as { name?: string; shortDescription?: string };
+      const name = fn.name || "action";
+      actions.push({
+        name,
+        label: fn.shortDescription ?? humanizeActionName(name),
+        isDangerous: isDangerousAction(name),
+      });
+    } else {
+      actions.push({
+        name: actionEntry,
+        label: humanizeActionName(actionEntry),
+        isDangerous: isDangerousAction(actionEntry),
+      });
+    }
   }
 
   return actions;

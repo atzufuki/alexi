@@ -288,7 +288,8 @@ Deno.test({
         "articlemodel",
       );
       const html = await res.text();
-      assertStringIncludes(html, "htmx.org");
+      assertStringIncludes(html, "/admin/static/js/htmx.min.js");
+      assertEquals(html.includes("unpkg.com"), false);
       assertStringIncludes(html, "admin.js");
     } finally {
       await teardownBackend(backend);

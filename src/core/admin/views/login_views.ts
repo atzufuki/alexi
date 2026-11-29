@@ -1,22 +1,25 @@
 /**
  * Alexi Admin Login Views
  *
- * Handles GET /admin/login/, POST /admin/login/, and GET|POST /admin/logout/.
- * Authentication is JWT-based: on success the browser stores the token in
- * localStorage (via admin.js) and subsequent HTMX requests inject it as
- * Authorization: Bearer <token>.
+ * Handles GET /admin/login/, POST /admin/login/, and POST /admin/logout/.
+ * Delegates JWT issuance to `@alexi/core/auth`'s `createTokenPair()` and
+ * renders the login page via `@alexi/core/views` (`admin/login.html`).
  *
  * @module
  */
 
 import type { AdminSite } from "../site.ts";
 import type { DatabaseBackend } from "../../db/mod.ts";
-import { signJWT } from "../../auth/jwt.ts";
-import { loginTemplate } from "../templates/mpa/base.ts";
+import { conf, isSettingsConfigured } from "../../conf.ts";
+import { createTokenPair } from "../../auth/mod.ts";
+import {
+  normalizeAdminPrefix,
+  renderAdminTemplate,
+} from "../templates/render.ts";
 import {
   enforceAdminCsrf,
   prepareAdminCsrf,
-  resolveAdminSecretKey,
+  resolveAdminSecretKeyOverride,
 } from "./auth_guard.ts";
 
 // =============================================================================
@@ -89,44 +92,8 @@ export interface LoginViewContext {
 }
 
 // =============================================================================
-// JWT Helper (delegates to @alexi/core/auth/jwt)
-// =============================================================================
-
-/**
- * Create an access token for the given user.
- * Expires in 15 minutes.
- */
-async function createAccessToken(
-  userId: unknown,
-  email: string,
-  isAdmin: boolean,
-  secretKey: string,
-): Promise<string> {
-  const now = Math.floor(Date.now() / 1000);
-  return signJWT(
-    {
-      userId,
-      email,
-      isAdmin,
-      tokenType: "access",
-      iat: now,
-      exp: now + 15 * 60, // 15 minutes
-    },
-    secretKey,
-  );
-}
-
-// =============================================================================
 // User Model Helpers
 // =============================================================================
-
-interface UserRecord {
-  id: unknown;
-  email: string;
-  password: string;
-  isAdmin: boolean;
-  isActive: boolean;
-}
 
 type UserModelLike = AuthUserModelClass;
 
@@ -192,16 +159,10 @@ function fieldValue(model: unknown, key: string): unknown {
 // GET /admin/login/
 // =============================================================================
 
-function normalizeAdminPrefix(rawPrefix: string): string {
-  let p = rawPrefix.replace(/\/$/, "");
-  if (!p.startsWith("/")) p = `/${p}`;
-  return p;
-}
-
 /**
- * Render the login page (GET).
+ * Render the login page (GET) using `@alexi/core/views` (`admin/login.html`).
  */
-export function renderLoginPage(
+export async function renderLoginPage(
   adminSite: AdminSite,
   options: {
     error?: string;
@@ -209,7 +170,7 @@ export function renderLoginPage(
     request?: Request;
     csrfToken?: string;
   } = {},
-): Response {
+): Promise<Response> {
   const urlPrefix = normalizeAdminPrefix(adminSite.urlPrefix);
   const safeNext = options.next && isSafeRedirectUrl(options.next)
     ? options.next
@@ -219,11 +180,12 @@ export function renderLoginPage(
     ? { csrfToken: options.csrfToken, csrfCookieHeader: undefined }
     : prepareAdminCsrf(options.request, urlPrefix);
 
-  const html = loginTemplate({
+  const html = await renderAdminTemplate("admin/login.html", {
     siteTitle: adminSite.title,
     urlPrefix,
     error: options.error,
     next: safeNext,
+    csrf_token: csrfToken,
     csrfToken,
   });
 
@@ -245,8 +207,9 @@ export function renderLoginPage(
 /**
  * Handle login form submission (POST).
  *
- * Validates CSRF token first, verifies credentials and `isAdmin`, and sets
- * an `HttpOnly; SameSite=Strict` `adminToken` cookie scoped to
+ * Validates CSRF token first, verifies credentials and `isAdmin`, issues an
+ * access token via `@alexi/core/auth`'s `createTokenPair()`, and sets an
+ * `HttpOnly; SameSite=Strict` `adminToken` cookie scoped to
  * `AdminSite.urlPrefix`. Never exposes the JWT to JavaScript / `localStorage`.
  */
 export async function handleLoginPost(
@@ -277,7 +240,7 @@ export async function handleLoginPost(
       submittedCsrfToken = typeof csrfVal === "string" ? csrfVal : null;
     }
   } catch {
-    return renderLoginPage(adminSite, {
+    return await renderLoginPage(adminSite, {
       error: "Invalid form submission.",
       request,
     });
@@ -292,17 +255,20 @@ export async function handleLoginPost(
   const safeNext = next && isSafeRedirectUrl(next) ? next : "";
 
   if (!email || !password) {
-    return renderLoginPage(adminSite, {
+    return await renderLoginPage(adminSite, {
       error: "Please enter both email and password.",
       next: safeNext,
       request,
     });
   }
 
-  // Load AUTH_USER_MODEL
-  const authUserModel = settings?.AUTH_USER_MODEL;
+  // Load AUTH_USER_MODEL (explicit settings first; fall back to global conf when omitted)
+  const authUserModel = settings !== undefined
+    ? settings.AUTH_USER_MODEL
+    : (isSettingsConfigured() ? conf.AUTH_USER_MODEL : undefined);
+
   if (!authUserModel) {
-    return renderLoginPage(adminSite, {
+    return await renderLoginPage(adminSite, {
       error: "Authentication is not configured (AUTH_USER_MODEL missing).",
       next: safeNext,
       request,
@@ -312,7 +278,7 @@ export async function handleLoginPost(
   const { UserModel } = await loadUserModel(authUserModel);
 
   if (!UserModel) {
-    return renderLoginPage(adminSite, {
+    return await renderLoginPage(adminSite, {
       error:
         "Authentication configuration error. Check AUTH_USER_MODEL exports.",
       next: safeNext,
@@ -325,7 +291,7 @@ export async function handleLoginPost(
   try {
     user = await UserModel.objects.using(backend).filter({ email }).first();
   } catch {
-    return renderLoginPage(adminSite, {
+    return await renderLoginPage(adminSite, {
       error: "An error occurred during authentication.",
       next: safeNext,
       request,
@@ -333,7 +299,7 @@ export async function handleLoginPost(
   }
 
   if (!user) {
-    return renderLoginPage(adminSite, {
+    return await renderLoginPage(adminSite, {
       error: "Invalid email or password.",
       next: safeNext,
       request,
@@ -348,39 +314,34 @@ export async function handleLoginPost(
       typeof (userObj as { verifyPassword?: unknown }).verifyPassword ===
         "function"
     ) {
-      // New pattern: AbstractUser instance method
       passwordValid =
         await (userObj as { verifyPassword: (p: string) => Promise<boolean> })
           .verifyPassword(password);
-    } else {
-      // Legacy pattern: standalone verifyPassword from module (passwordHash field)
-      const authUserModelPath = settings?.AUTH_USER_MODEL as string | undefined;
-      if (typeof authUserModelPath === "string") {
-        let url = authUserModelPath;
-        if (!url.startsWith("file://") && !url.startsWith("http")) {
-          const normalized = url.replace(/\\/g, "/");
-          if (/^[A-Za-z]:\//.test(normalized)) {
-            url = `file:///${normalized}`;
-          } else if (normalized.startsWith("/")) {
-            url = `file://${normalized}`;
-          } else {
-            const cwd = Deno.cwd().replace(/\\/g, "/");
-            const abs = `${cwd}/${normalized}`;
-            url = /^[A-Za-z]:\//.test(abs) ? `file:///${abs}` : `file://${abs}`;
-          }
+    } else if (typeof authUserModel === "string") {
+      let url = authUserModel;
+      if (!url.startsWith("file://") && !url.startsWith("http")) {
+        const normalized = url.replace(/\\/g, "/");
+        if (/^[A-Za-z]:\//.test(normalized)) {
+          url = `file:///${normalized}`;
+        } else if (normalized.startsWith("/")) {
+          url = `file://${normalized}`;
+        } else {
+          const cwd = Deno.cwd().replace(/\\/g, "/");
+          const abs = `${cwd}/${normalized}`;
+          url = /^[A-Za-z]:\//.test(abs) ? `file:///${abs}` : `file://${abs}`;
         }
-        const mod = await import(url);
-        const verifyPassword = mod.verifyPassword as
-          | ((plain: string, hash: string) => Promise<boolean>)
-          | undefined;
-        if (verifyPassword) {
-          const storedHash = fieldValue(user, "passwordHash") as string;
-          passwordValid = await verifyPassword(password, storedHash);
-        }
+      }
+      const mod = await import(url);
+      const verifyPassword = mod.verifyPassword as
+        | ((plain: string, hash: string) => Promise<boolean>)
+        | undefined;
+      if (verifyPassword) {
+        const storedHash = fieldValue(user, "passwordHash") as string;
+        passwordValid = await verifyPassword(password, storedHash);
       }
     }
   } catch {
-    return renderLoginPage(adminSite, {
+    return await renderLoginPage(adminSite, {
       error: "An error occurred during authentication.",
       next: safeNext,
       request,
@@ -388,7 +349,7 @@ export async function handleLoginPost(
   }
 
   if (!passwordValid) {
-    return renderLoginPage(adminSite, {
+    return await renderLoginPage(adminSite, {
       error: "Invalid email or password.",
       next: safeNext,
       request,
@@ -398,7 +359,7 @@ export async function handleLoginPost(
   // Check isActive
   const isActive = fieldValue(user, "isActive") as boolean;
   if (!isActive) {
-    return renderLoginPage(adminSite, {
+    return await renderLoginPage(adminSite, {
       error: "This account is inactive.",
       next: safeNext,
       request,
@@ -408,23 +369,29 @@ export async function handleLoginPost(
   // Check isAdmin (admin panel requires admin access)
   const isAdmin = fieldValue(user, "isAdmin") as boolean;
   if (!isAdmin) {
-    return renderLoginPage(adminSite, {
+    return await renderLoginPage(adminSite, {
       error: "You do not have permission to access the admin panel.",
       next: safeNext,
       request,
     });
   }
 
-  // Create JWT token
-  const userId = fieldValue(user, "id");
+  // Issue JWT via @alexi/core/auth's createTokenPair()
+  const userId = fieldValue(user, "id") as number | string;
   const userEmail = fieldValue(user, "email") as string;
-  const secretKey = resolveAdminSecretKey(settings);
+  const secretOverride = resolveAdminSecretKeyOverride(settings);
 
   let token: string;
   try {
-    token = await createAccessToken(userId, userEmail, isAdmin, secretKey);
+    const pair = await createTokenPair(
+      userId,
+      userEmail,
+      isAdmin,
+      secretOverride,
+    );
+    token = pair.accessToken;
   } catch {
-    return renderLoginPage(adminSite, {
+    return await renderLoginPage(adminSite, {
       error: "Failed to create session token.",
       next: safeNext,
       request,

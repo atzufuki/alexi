@@ -129,8 +129,9 @@ export async function createTokenPair(
   userId: number | string,
   email?: string,
   isAdmin?: boolean,
+  secretKeyOverride?: string,
 ): Promise<TokenPair> {
-  const secretKey = getSecretKey();
+  const secretKey = getSecretKey(secretKeyOverride);
   const accessLifetime = Number(Deno.env.get("ACCESS_TOKEN_LIFETIME") ?? 3600);
   const refreshLifetime = Number(
     Deno.env.get("REFRESH_TOKEN_LIFETIME") ?? 604800,

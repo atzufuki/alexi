@@ -1,0 +1,188 @@
+{% extends "admin/base.html" %}
+
+{% block content %}
+<div class="admin-breadcrumbs">
+  <a href="{{ urlPrefix }}/">Home</a> ›
+  {{ verboseNamePlural }}
+</div>
+
+<div class="admin-changelist">
+  <div class="admin-content-title">
+    <h1>{{ verboseNamePlural }}</h1>
+    {% if canAdd %}
+      <a href="{{ addUrl }}" class="admin-btn admin-addlink">
+        Add {{ verboseName }}
+      </a>
+    {% endif %}
+  </div>
+
+  <div class="admin-changelist-wrapper">
+    {% if filters %}
+      <aside class="admin-changelist-filters">
+        <div class="admin-filters">
+          {% for section in filters %}
+            <div class="admin-filter-section">
+              <h3 class="admin-filter-title">By {{ section.label }}</h3>
+              <ul class="admin-filter-list">
+                {% for option in section.options %}
+                  <li class="{% if option.active %}admin-filter-item-active{% endif %}">
+                    <a href="{{ option.url }}">{{ option.label }}</a>
+                  </li>
+                {% endfor %}
+              </ul>
+            </div>
+          {% endfor %}
+        </div>
+      </aside>
+    {% endif %}
+
+    <div class="admin-changelist-content">
+      {% if showSearch %}
+        <div class="admin-search-bar">
+          <form method="get" action="{{ listUrl }}">
+            {% for param in searchHiddenParams %}
+              <input type="hidden" name="{{ param.key }}" value="{{ param.value }}">
+            {% endfor %}
+            <div class="admin-search-row">
+              <input
+                type="search"
+                name="q"
+                value="{{ searchQuery }}"
+                placeholder="{{ searchPlaceholder }}"
+                class="admin-search-input"
+              >
+              <button type="submit" class="admin-btn admin-btn-default">
+                Search
+              </button>
+              {% if searchQuery %}
+                <a href="{{ clearSearchUrl }}" class="admin-btn admin-btn-default">Clear</a>
+              {% endif %}
+            </div>
+          </form>
+        </div>
+      {% endif %}
+
+      <form id="changelist-form" method="post" action="{{ listUrl }}">
+        {% csrf_token %}
+
+        {% if actions %}
+          <div class="admin-bulk-actions">
+            <label for="bulk-action-select" class="admin-bulk-action-label"
+            >Action:</label>
+            <select
+              id="bulk-action-select"
+              name="action"
+              class="admin-bulk-action-select"
+            >
+              <option value="">---------</option>
+              {% for act in actions %}
+                <option value="{{ act.name }}">{{ act.label }}</option>
+              {% endfor %}
+            </select>
+            <button
+              type="submit"
+              class="admin-btn admin-btn-default admin-bulk-action-go"
+            >
+              Go
+            </button>
+          </div>
+        {% endif %}
+
+        <p class="admin-changelist-count">{{ countSummary }}</p>
+
+        <div class="admin-results">
+          <table id="result_list" class="admin-change-list-table">
+            <thead>
+              <tr>
+                <th class="admin-col-checkbox">
+                  <input type="checkbox" id="action-toggle" title="Select all">
+                </th>
+                {% for col in columns %}
+                  <th class="admin-col-header{% if col.isOrdering %} sorted{% endif %}">
+                    <a href="{{ col.sortUrl }}">{{ col.label }}{{ col.arrow }}</a>
+                  </th>
+                {% endfor %}
+              </tr>
+            </thead>
+            <tbody>
+              {% for row in rows %}
+                <tr>
+                  <td class="admin-col-checkbox">
+                    <input
+                      type="checkbox"
+                      name="_selected_action"
+                      value="{{ row.id }}"
+                      class="action-select"
+                    >
+                  </td>
+                  {% for cell in row.cells %}
+                    <td>
+                      {% if cell.isLink %}
+                        <a href="{{ cell.url }}" class="admin-list-link">{{ cell.display }}</a>
+                      {% else %}
+                        {{ cell.display }}
+                      {% endif %}
+                    </td>
+                  {% endfor %}
+                </tr>
+              {% empty %}
+                <tr>
+                  <td colspan="{{ emptyColspan }}" class="admin-empty">
+                    {{ emptyMessage }}
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+
+        {% if pagination %}
+          <p class="admin-pagination-info">{{ pagination.info }}</p>
+          <div class="admin-pagination">
+            {% if pagination.prevUrl %}
+              <a href="{{ pagination.prevUrl }}" class="admin-pagination-link"
+              >‹ Previous</a>
+            {% else %}
+              <span class="admin-pagination-disabled">‹ Previous</span>
+            {% endif %}
+
+            {% for item in pagination.items %}
+              {% if item.isEllipsis %}
+                <span class="admin-pagination-ellipsis">…</span>
+              {% else %}
+                <a
+                  href="{{ item.url }}"
+                  class="admin-pagination-link{% if item.active %} active{% endif %}"
+                >{{ item.page }}</a>
+              {% endif %}
+            {% endfor %}
+
+            {% if pagination.nextUrl %}
+              <a href="{{ pagination.nextUrl }}" class="admin-pagination-link"
+              >Next ›</a>
+            {% else %}
+              <span class="admin-pagination-disabled">Next ›</span>
+            {% endif %}
+          </div>
+        {% endif %}
+      </form>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  var toggle = document.getElementById("action-toggle");
+  if (toggle) {
+    toggle.addEventListener("change", function () {
+      var checkboxes = document.querySelectorAll(
+        'input[name="_selected_action"]',
+      );
+      checkboxes.forEach(function (cb) {
+        cb.checked = toggle.checked;
+      });
+    });
+  }
+})();
+</script>
+{% endblock %}

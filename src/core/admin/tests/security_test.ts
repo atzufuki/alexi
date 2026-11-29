@@ -396,7 +396,7 @@ Deno.test("handleLoginPost: ignores unsafe ?next=//evil.com and uses AdminSite.u
 
 Deno.test("renderLoginPage: omits unsafe next value from hidden input", async () => {
   const site = new AdminSite({ title: "Admin", urlPrefix: "/admin" });
-  const res = renderLoginPage(site, { next: "//evil.com/phish" });
+  const res = await renderLoginPage(site, { next: "//evil.com/phish" });
   const html = await res.text();
   assertEquals(html.includes("//evil.com"), false);
   assertStringIncludes(html, 'name="csrfmiddlewaretoken"');

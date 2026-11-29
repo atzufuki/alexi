@@ -1,0 +1,103 @@
+{% extends "admin/base.html" %}
+
+{% block content %}
+<div class="admin-breadcrumbs">
+  <a href="{{ urlPrefix }}/">Home</a> ›
+  <a href="{{ listUrl }}">{{ verboseNamePlural }}</a> ›
+  {{ breadcrumbCurrent }}
+</div>
+
+<div class="admin-changeform">
+  <div class="admin-content-title">
+    <h1>{{ pageTitle }}</h1>
+  </div>
+
+  {% if globalError %}
+    <p class="admin-error-message">{{ globalError }}</p>
+  {% endif %}
+
+  {% if nonFieldErrors %}
+    <ul class="admin-errorlist admin-nonfield-errors">
+      {% for err in nonFieldErrors %}
+        <li>{{ err }}</li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+
+  <form
+    method="post"
+    action="{{ formAction }}"
+    id="changeform"
+    {% if hasFileFields %}enctype="multipart/form-data"{% endif %}
+  >
+    {% csrf_token %}
+
+    <div class="admin-form-fields">
+      {% for fs in fieldsets %}
+        {% if fs.isNamedFieldset %}
+          <fieldset class="admin-fieldset{% if fs.collapsed %} admin-fieldset-collapsed collapse{% endif %}{% if fs.extraClasses %} {{ fs.extraClasses }}{% endif %}">
+            {% if fs.collapsed %}
+              <details>
+                <summary class="admin-fieldset-legend">{{ fs.name }}</summary>
+                {% if fs.description %}
+                  <p class="admin-fieldset-description">{{ fs.description }}</p>
+                {% endif %}
+                {% for field in fs.fields %}
+                  {% include "admin/includes/field_row.html" %}
+                {% endfor %}
+              </details>
+            {% else %}
+              {% if fs.name %}
+                <legend class="admin-fieldset-legend">{{ fs.name }}</legend>
+              {% endif %}
+              {% if fs.description %}
+                <p class="admin-fieldset-description">{{ fs.description }}</p>
+              {% endif %}
+              {% for field in fs.fields %}
+                {% include "admin/includes/field_row.html" %}
+              {% endfor %}
+            {% endif %}
+          </fieldset>
+        {% else %}
+          {% for field in fs.fields %}
+            {% include "admin/includes/field_row.html" %}
+          {% endfor %}
+        {% endif %}
+      {% endfor %}
+    </div>
+
+    {% if canSubmit %}
+      <div class="admin-submit-row">
+        <input
+          type="submit"
+          name="_save"
+          value="Save"
+          class="admin-btn admin-btn-primary admin-save-btn"
+        >
+        {% if showSaveContinue %}
+          <input
+            type="submit"
+            name="_continue"
+            value="Save and continue editing"
+            class="admin-btn admin-btn-default"
+          >
+        {% endif %}
+        {% if showSaveAsNew %}
+          <input
+            type="submit"
+            name="_saveasnew"
+            value="Save as new"
+            class="admin-btn admin-btn-default"
+          >
+        {% endif %}
+        {% if showDelete %}
+          <a
+            href="{{ deleteUrl }}"
+            class="admin-btn admin-btn-danger admin-delete-btn"
+          >Delete</a>
+        {% endif %}
+      </div>
+    {% endif %}
+  </form>
+</div>
+{% endblock %}

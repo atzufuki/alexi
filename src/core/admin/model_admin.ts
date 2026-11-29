@@ -2,7 +2,8 @@
  * ModelAdmin class for Alexi Admin
  *
  * This module defines the ModelAdmin class which controls how models
- * are displayed and edited in the admin interface.
+ * are displayed, filtered, searched, ordered, validated, saved, deleted,
+ * and authorized in the admin interface.
  *
  * @module
  */
@@ -11,7 +12,11 @@ import type { DatabaseBackend, Model } from "../db/mod.ts";
 import { Q } from "../db/mod.ts";
 import type { Fieldset, ModelAdminBase, ModelClass } from "./options.ts";
 import { DEFAULT_MODEL_ADMIN_OPTIONS } from "./options.ts";
-import { getModelFields, getModelMeta } from "./introspection.ts";
+import {
+  getEditableFields,
+  getModelFields,
+  getModelMeta,
+} from "./introspection.ts";
 
 // =============================================================================
 // Types
@@ -29,6 +34,31 @@ export interface PaginationResult<T extends Model> {
   hasNext: boolean;
 }
 
+/**
+ * Signature for a standalone Django-style admin bulk action function.
+ *
+ * Optionally attach a `shortDescription` property to customize the dropdown
+ * label in the changelist view.
+ */
+export interface AdminActionFn {
+  (
+    modelAdmin: ModelAdmin,
+    request: Request,
+    queryset: unknown,
+  ): Promise<Response | string | void> | Response | string | void;
+  shortDescription?: string;
+}
+
+/**
+ * Result of executing a bulk action via `ModelAdmin.executeAction()`.
+ */
+export interface ExecuteActionResult {
+  executed: boolean;
+  response?: Response;
+  message?: string;
+  affectedCount?: number;
+}
+
 // Internal type alias for a QuerySet-like object
 type AnyQuerySet = {
   filter(
@@ -37,9 +67,61 @@ type AnyQuerySet = {
   orderBy(...fields: string[]): AnyQuerySet;
   offset(n: number): AnyQuerySet;
   limit(n: number): AnyQuerySet;
+  selectRelated?(...relations: string[]): AnyQuerySet;
   count(): Promise<number>;
   fetch(): Promise<{ array(): unknown[] }>;
+  get?(conditions: Record<string, unknown>): Promise<unknown>;
 };
+
+// =============================================================================
+// Internal Helpers
+// =============================================================================
+
+/**
+ * Normalize a value returned by `getQueryset()` — accepts either a `QuerySet`
+ * or a `Manager` (for backwards compatibility with overrides returning
+ * `Model.objects`).
+ */
+export function normalizeQueryset(
+  qsOrManager: unknown,
+  backend?: DatabaseBackend,
+): AnyQuerySet {
+  const obj = qsOrManager as Record<string, unknown>;
+  if (
+    obj &&
+    typeof obj["all"] === "function" &&
+    typeof obj["fetch"] !== "function"
+  ) {
+    // It is a Manager
+    if (backend && typeof obj["using"] === "function") {
+      return (obj["using"] as (b: DatabaseBackend) => { all(): AnyQuerySet })(
+        backend,
+      ).all();
+    }
+    return (obj["all"] as () => AnyQuerySet)();
+  }
+  return qsOrManager as AnyQuerySet;
+}
+
+/**
+ * Coerce a primary key string value to the field's expected runtime type
+ * (number for AutoField / IntegerField, string otherwise).
+ */
+export function coercePrimaryKey(
+  model: ModelClass,
+  rawId: unknown,
+): unknown {
+  if (typeof rawId === "number") return rawId;
+  const fields = getModelFields(model);
+  const pkField = fields.find((f) => f.isPrimaryKey);
+  const isIntegerPk = pkField?.type === "AutoField" ||
+    pkField?.type === "IntegerField";
+  if (isIntegerPk && typeof rawId === "string") {
+    const parsed = parseInt(rawId, 10);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+  return rawId;
+}
 
 // =============================================================================
 // ModelAdmin Class
@@ -76,39 +158,39 @@ export class ModelAdmin implements ModelAdminBase {
    * Fields to display as columns in the list view.
    * If empty, displays all fields.
    */
-  listDisplay: string[] = DEFAULT_MODEL_ADMIN_OPTIONS.listDisplay;
+  listDisplay: string[] = [...DEFAULT_MODEL_ADMIN_OPTIONS.listDisplay];
 
   /**
    * Fields that are searchable via the search box.
    */
-  searchFields: string[] = DEFAULT_MODEL_ADMIN_OPTIONS.searchFields;
+  searchFields: string[] = [...DEFAULT_MODEL_ADMIN_OPTIONS.searchFields];
 
   /**
    * Fields to use for filtering in the sidebar.
    */
-  listFilter: string[] = DEFAULT_MODEL_ADMIN_OPTIONS.listFilter;
+  listFilter: string[] = [...DEFAULT_MODEL_ADMIN_OPTIONS.listFilter];
 
   /**
    * Default ordering for the list view.
    * Use "-fieldname" for descending order.
    */
-  ordering: string[] = DEFAULT_MODEL_ADMIN_OPTIONS.ordering;
+  ordering: string[] = [...DEFAULT_MODEL_ADMIN_OPTIONS.ordering];
 
   /**
    * Fields to show in the edit/create form.
    * If empty, displays all editable fields.
    */
-  fields: string[] = DEFAULT_MODEL_ADMIN_OPTIONS.fields;
+  fields: string[] = [...DEFAULT_MODEL_ADMIN_OPTIONS.fields];
 
   /**
    * Fields that are displayed but cannot be edited.
    */
-  readonlyFields: string[] = DEFAULT_MODEL_ADMIN_OPTIONS.readonlyFields;
+  readonlyFields: string[] = [...DEFAULT_MODEL_ADMIN_OPTIONS.readonlyFields];
 
   /**
    * Group fields into fieldsets with titles.
    */
-  fieldsets: Fieldset[] = DEFAULT_MODEL_ADMIN_OPTIONS.fieldsets;
+  fieldsets: Fieldset[] = [...DEFAULT_MODEL_ADMIN_OPTIONS.fieldsets];
 
   /**
    * Number of items per page in list view.
@@ -124,7 +206,9 @@ export class ModelAdmin implements ModelAdminBase {
    * Fields that are clickable links to the detail page.
    * Defaults to the first field in listDisplay.
    */
-  listDisplayLinks: string[] = DEFAULT_MODEL_ADMIN_OPTIONS.listDisplayLinks;
+  listDisplayLinks: string[] = [
+    ...DEFAULT_MODEL_ADMIN_OPTIONS.listDisplayLinks,
+  ];
 
   /**
    * Whether to show the "save as new" button.
@@ -143,8 +227,12 @@ export class ModelAdmin implements ModelAdminBase {
 
   /**
    * Available bulk actions.
+   * Entries may be method names on this `ModelAdmin` (including built-in
+   * `"delete_selected"`) or standalone {@link AdminActionFn} functions.
    */
-  actions: string[] = DEFAULT_MODEL_ADMIN_OPTIONS.actions;
+  actions: Array<string | AdminActionFn> = [
+    ...DEFAULT_MODEL_ADMIN_OPTIONS.actions,
+  ];
 
   /**
    * Placeholder text for the search input.
@@ -251,12 +339,26 @@ export class ModelAdmin implements ModelAdminBase {
   // ===========================================================================
 
   /**
-   * Get the base queryset for the list view.
-   * Override this to customize the default queryset.
+   * Get the base queryset for admin views (changelist, changeform, delete,
+   * and bulk actions).
+   *
+   * Override this in subclasses to scope which objects are visible/editable
+   * (e.g., filtering by `getRequestUser(request)`).
+   *
+   * Mirrors Django's `ModelAdmin.get_queryset(request)`.
    */
-  getQueryset(): unknown {
-    // Returns the model's manager - caller should use .all() etc.
-    return (this.model as unknown as { objects: unknown }).objects;
+  getQueryset(
+    _request?: Request,
+    backend?: DatabaseBackend,
+  ): unknown {
+    const manager = (this.model as unknown as {
+      objects: {
+        using(b: DatabaseBackend): { all(): unknown };
+        all(): unknown;
+      };
+    }).objects;
+
+    return backend ? manager.using(backend).all() : manager.all();
   }
 
   /**
@@ -302,21 +404,37 @@ export class ModelAdmin implements ModelAdminBase {
     let qs = queryset as AnyQuerySet;
 
     for (const fieldName of this.listFilter) {
-      const paramValue = filterParams.get(fieldName);
-      if (paramValue === null) continue;
-
       const field = fields.find((f) => f.name === fieldName);
       if (!field) continue;
+
+      if (field.type === "DateTimeField" || field.type === "DateField") {
+        const gteValue = filterParams.get(`${fieldName}__gte`);
+        const lteValue = filterParams.get(`${fieldName}__lte`);
+        if (gteValue) {
+          qs = qs.filter({ [`${fieldName}__gte`]: gteValue });
+        }
+        if (lteValue) {
+          qs = qs.filter({ [`${fieldName}__lte`]: lteValue });
+        }
+        const exactValue = filterParams.get(fieldName);
+        if (exactValue) {
+          qs = qs.filter({ [fieldName]: exactValue });
+        }
+        continue;
+      }
+
+      const paramValue = filterParams.get(fieldName);
+      if (paramValue === null || paramValue === "") continue;
 
       if (field.type === "BooleanField") {
         qs = qs.filter({ [fieldName]: paramValue === "true" });
       } else if (
-        field.type === "DateTimeField" || field.type === "DateField"
+        field.type === "IntegerField" ||
+        field.type === "AutoField" ||
+        field.type === "ForeignKey"
       ) {
-        const gteValue = filterParams.get(`${fieldName}__gte`);
-        const lteValue = filterParams.get(`${fieldName}__lte`);
-        if (gteValue) qs = qs.filter({ [`${fieldName}__gte`]: gteValue });
-        if (lteValue) qs = qs.filter({ [`${fieldName}__lte`]: lteValue });
+        const num = Number(paramValue);
+        qs = qs.filter({ [fieldName]: Number.isNaN(num) ? paramValue : num });
       } else {
         qs = qs.filter({ [fieldName]: paramValue });
       }
@@ -328,7 +446,7 @@ export class ModelAdmin implements ModelAdminBase {
   /**
    * Apply ordering to the queryset.
    * If `orderingParam` is provided (e.g. "title" or "-createdAt"), it is used.
-   * Otherwise falls back to `this.ordering[0]` if set.
+   * Otherwise falls back to `this.ordering` if set.
    *
    * Ordering is only applied when the field is in `listDisplay` (security check).
    */
@@ -397,14 +515,22 @@ export class ModelAdmin implements ModelAdminBase {
 
   /**
    * Get the list of fields to display in the form.
-   * If `fields` is empty, returns all editable fields from the model.
+   * Uses `fields` if set, then `fieldsets` if set, otherwise auto-discovers
+   * all editable fields from the model.
    */
   getFields(): string[] {
     if (this.fields.length > 0) {
       return this.fields;
     }
 
-    // Auto-discover fields from model (to be implemented)
+    if (this.fieldsets.length > 0) {
+      return this.fieldsets.flatMap((fs) => fs.fields);
+    }
+
+    if (this.model) {
+      return getEditableFields(this.model).map((f) => f.name);
+    }
+
     return [];
   }
 
@@ -440,22 +566,50 @@ export class ModelAdmin implements ModelAdminBase {
    * Validate form data against model field constraints.
    *
    * Checks performed:
+   * - Skips non-editable, auto, primary-key, readonly, and omitted fields
    * - Required fields (not blank, not null) must have a non-empty value
    * - CharField: value must not exceed `maxLength`
    * - IntegerField / FloatField: value must be a valid number
    * - DateField / DateTimeField: value must parse as a valid date
    *
-   * Override in subclasses to add custom validation.
+   * Override in subclasses (synchronously or asynchronously) to add custom
+   * field or cross-field (`__all__`) validation.
    */
-  validateForm(data: Record<string, unknown>): {
-    valid: boolean;
-    errors: Record<string, string[]>;
-  } {
+  validateForm(
+    data: Record<string, unknown>,
+    _request?: Request,
+    _obj?: Model | null,
+  ):
+    | {
+      valid: boolean;
+      errors: Record<string, string[]>;
+    }
+    | Promise<{
+      valid: boolean;
+      errors: Record<string, string[]>;
+    }> {
     const errors: Record<string, string[]> = {};
     const fields = getModelFields(this.model);
 
+    // Respect explicit fieldsets / fields configuration when present
+    let activeFieldNames: Set<string> | null = null;
+    if (this.fieldsets.length > 0) {
+      activeFieldNames = new Set(this.fieldsets.flatMap((fs) => fs.fields));
+    } else if (this.fields.length > 0) {
+      activeFieldNames = new Set(this.fields);
+    }
+
     for (const fieldInfo of fields) {
-      if (!fieldInfo.isEditable || fieldInfo.isAuto || fieldInfo.isPrimaryKey) {
+      if (
+        !fieldInfo.isEditable ||
+        fieldInfo.isAuto ||
+        fieldInfo.isPrimaryKey ||
+        this.readonlyFields.includes(fieldInfo.name)
+      ) {
+        continue;
+      }
+
+      if (activeFieldNames && !activeFieldNames.has(fieldInfo.name)) {
         continue;
       }
 
@@ -507,7 +661,9 @@ export class ModelAdmin implements ModelAdminBase {
           fieldInfo.type === "DateField" ||
           fieldInfo.type === "DateTimeField"
         ) {
-          const d = new Date(String(rawValue));
+          const d = rawValue instanceof Date
+            ? rawValue
+            : new Date(String(rawValue));
           if (isNaN(d.getTime())) {
             fieldErrors.push("Enter a valid date/time.");
           }
@@ -523,6 +679,63 @@ export class ModelAdmin implements ModelAdminBase {
   }
 
   // ===========================================================================
+  // Persistence Hooks (saveModel / deleteModel / deleteQueryset)
+  // ===========================================================================
+
+  /**
+   * Persist a model instance from the admin add/change form.
+   *
+   * Override in subclasses to inject audit fields (e.g. `createdBy` from
+   * `getRequestUser(request)`), run side effects, or customize persistence.
+   *
+   * Mirrors Django's `ModelAdmin.save_model(request, obj, form, change)`.
+   */
+  async saveModel(
+    _request: Request,
+    obj: Model,
+    _form: Record<string, unknown>,
+    _change: boolean,
+  ): Promise<void> {
+    await obj.save();
+  }
+
+  /**
+   * Delete a single model instance from the admin delete confirmation view.
+   *
+   * Override in subclasses to run pre-delete or post-delete logic.
+   *
+   * Mirrors Django's `ModelAdmin.delete_model(request, obj)`.
+   */
+  async deleteModel(
+    _request: Request,
+    obj: Model,
+  ): Promise<void> {
+    await obj.delete();
+  }
+
+  /**
+   * Delete all objects in a queryset (used by the built-in `delete_selected`
+   * bulk action).
+   *
+   * Mirrors Django's `ModelAdmin.delete_queryset(request, queryset)`.
+   */
+  async deleteQueryset(
+    request: Request,
+    queryset: unknown,
+  ): Promise<number> {
+    const qs = queryset as AnyQuerySet;
+    const fetchedSet = await qs.fetch();
+    const objects = fetchedSet.array() as Model[];
+
+    let count = 0;
+    for (const obj of objects) {
+      await this.deleteModel(request, obj);
+      count++;
+    }
+    return count;
+  }
+
+  // ===========================================================================
   // Action Methods
   // ===========================================================================
 
@@ -531,36 +744,32 @@ export class ModelAdmin implements ModelAdminBase {
    *
    * @param ids     - list of primary key values to delete
    * @param backend - the database backend to use
+   * @param request - optional incoming HTTP request (enables `getQueryset` / `deleteQueryset`)
    * @returns number of objects actually deleted
    */
   async deleteSelected(
     ids: unknown[],
     backend: DatabaseBackend,
+    request?: Request,
   ): Promise<number> {
     if (ids.length === 0) return 0;
 
     const meta = getModelMeta(this.model);
     const pk = meta.primaryKey;
+    const coercedIds = ids.map((id) => coercePrimaryKey(this.model, id));
 
-    const manager = (this.model as unknown as {
-      objects: {
-        using(b: DatabaseBackend): {
-          filter(
-            conditions: Record<string, unknown>,
-          ): { fetch(): Promise<{ array(): unknown[] }> };
-        };
-      };
-    }).objects;
+    const baseQs = normalizeQueryset(
+      this.getQueryset(request, backend),
+      backend,
+    );
+    const filteredQs = baseQs.filter({ [`${pk}__in`]: coercedIds });
 
-    // Fetch the objects matching the given IDs
-    const fetchedSet = await manager
-      .using(backend)
-      .filter({ [`${pk}__in`]: ids })
-      .fetch();
+    if (request) {
+      return await this.deleteQueryset(request, filteredQs);
+    }
 
-    const objects = fetchedSet.array() as (Model & {
-      delete(): Promise<void>;
-    })[];
+    const fetchedSet = await filteredQs.fetch();
+    const objects = fetchedSet.array() as Model[];
 
     let count = 0;
     for (const obj of objects) {
@@ -573,12 +782,140 @@ export class ModelAdmin implements ModelAdminBase {
 
   /**
    * Get the available actions for the list view.
+   *
+   * Respects `hasDeletePermission(request)` for the built-in `delete_selected`
+   * action and supports both method names and standalone action functions
+   * (honoring `shortDescription` when provided).
    */
-  getActions(): Array<{ name: string; label: string }> {
-    return this.actions.map((action) => ({
-      name: action,
-      label: this._humanize(action.replace(/_/g, " ")),
-    }));
+  getActions(request?: Request): Array<{ name: string; label: string }> {
+    const result: Array<{ name: string; label: string }> = [];
+
+    for (const action of this.actions) {
+      if (typeof action === "function") {
+        const name = action.name || "action";
+        const label = action.shortDescription ??
+          this._humanize(name.replace(/_/g, " "));
+        result.push({ name, label });
+        continue;
+      }
+
+      if (
+        action === "delete_selected" &&
+        request !== undefined &&
+        !this.hasDeletePermission(request)
+      ) {
+        continue;
+      }
+
+      const method = (this as unknown as Record<string, unknown>)[action] as
+        | { shortDescription?: string }
+        | undefined;
+      const label = method?.shortDescription ??
+        this._humanize(action.replace(/_/g, " "));
+      result.push({ name: action, label });
+    }
+
+    return result;
+  }
+
+  /**
+   * Execute a named bulk action against the selected primary keys.
+   *
+   * - Built-in `"delete_selected"` enforces `hasDeletePermission(request)`
+   *   and delegates to `deleteQueryset(request, selectedQueryset)`.
+   * - Custom actions registered in `this.actions` may be:
+   *   1. A standalone function `(modelAdmin, request, queryset) => Response | string | void`
+   *   2. A method name on this `ModelAdmin` `(request, queryset) => Response | string | void`
+   *
+   * If the action returns a `Response`, it is passed back so the changelist
+   * view can return it directly (e.g., CSV export or custom confirmation page).
+   */
+  async executeAction(
+    actionName: string,
+    request: Request,
+    selectedIds: string[],
+    backend: DatabaseBackend,
+  ): Promise<ExecuteActionResult> {
+    if (!actionName || selectedIds.length === 0) {
+      return { executed: false };
+    }
+
+    const meta = getModelMeta(this.model);
+    const pk = meta.primaryKey;
+    const coercedIds = selectedIds.map((id) =>
+      coercePrimaryKey(this.model, id)
+    );
+    const baseQs = normalizeQueryset(
+      this.getQueryset(request, backend),
+      backend,
+    );
+    const selectedQs = baseQs.filter({ [`${pk}__in`]: coercedIds });
+
+    // Built-in delete_selected
+    if (actionName === "delete_selected") {
+      const configuredNames = this.getActions().map((a) => a.name);
+      if (!configuredNames.includes("delete_selected")) {
+        return { executed: false };
+      }
+      if (!this.hasDeletePermission(request)) {
+        return {
+          executed: false,
+          response: new Response("Forbidden: delete permission required.", {
+            status: 403,
+            headers: { "Content-Type": "text/plain; charset=utf-8" },
+          }),
+        };
+      }
+      const deletedCount = await this.deleteQueryset(request, selectedQs);
+      return {
+        executed: true,
+        affectedCount: deletedCount,
+        message: `Successfully deleted ${deletedCount} ${
+          deletedCount === 1
+            ? this.getVerboseName()
+            : this.getVerboseNamePlural()
+        }.`,
+      };
+    }
+
+    // Check standalone function actions in this.actions
+    for (const entry of this.actions) {
+      if (typeof entry === "function" && entry.name === actionName) {
+        const res = await entry(this, request, selectedQs);
+        if (res instanceof Response) {
+          return { executed: true, response: res };
+        }
+        return {
+          executed: true,
+          message: typeof res === "string" ? res : undefined,
+        };
+      }
+    }
+
+    // Check named method on this ModelAdmin (must be declared in this.actions)
+    const declaredAsString = this.actions.some(
+      (entry) => typeof entry === "string" && entry === actionName,
+    );
+    if (declaredAsString) {
+      const fn = (this as unknown as Record<string, unknown>)[actionName];
+      if (typeof fn === "function") {
+        const res = await (
+          fn as (
+            request: Request,
+            queryset: unknown,
+          ) => Promise<Response | string | void> | Response | string | void
+        ).call(this, request, selectedQs);
+        if (res instanceof Response) {
+          return { executed: true, response: res };
+        }
+        return {
+          executed: true,
+          message: typeof res === "string" ? res : undefined,
+        };
+      }
+    }
+
+    return { executed: false };
   }
 
   // ===========================================================================
@@ -589,7 +926,7 @@ export class ModelAdmin implements ModelAdminBase {
    * Check if the user has permission to view this model.
    */
   hasViewPermission(_request?: unknown, _obj?: Model): boolean {
-    // Default: allow all authenticated users
+    // Default: allow all authenticated admin users
     return true;
   }
 

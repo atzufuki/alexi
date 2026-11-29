@@ -7,6 +7,8 @@
  * @module
  */
 
+import { escapeHtml } from "../../../views/mod.ts";
+
 // =============================================================================
 // Types
 // =============================================================================
@@ -35,15 +37,6 @@ export interface BaseTemplateContext {
 // =============================================================================
 // Helpers
 // =============================================================================
-
-function escapeHtml(str: string): string {
-  return str
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#x27;");
-}
 
 function renderMessages(
   messages?: BaseTemplateContext["messages"],
@@ -102,7 +95,7 @@ export function baseTemplate(ctx: BaseTemplateContext): string {
   <!-- Restore saved theme before first paint to avoid flash -->
   <script>(function(){var t=localStorage.getItem("adminTheme");if(t==="dark"||t==="light")document.documentElement.setAttribute("data-theme",t);})()</script>
   <link rel="stylesheet" href="${escapeHtml(urlPrefix)}/static/css/admin.css">
-  <script src="https://unpkg.com/htmx.org@2.0.4/dist/htmx.min.js" defer></script>
+  <script src="${escapeHtml(urlPrefix)}/static/js/htmx.min.js" defer></script>
   <script src="${escapeHtml(urlPrefix)}/static/js/admin.js" defer></script>
 </head>
 <body hx-boost="true">
@@ -202,7 +195,7 @@ export function loginTemplate(ctx: LoginTemplateContext): string {
   <!-- Restore saved theme before first paint to avoid flash -->
   <script>(function(){var t=localStorage.getItem("adminTheme");if(t==="dark"||t==="light")document.documentElement.setAttribute("data-theme",t);})()</script>
   <link rel="stylesheet" href="${escapeHtml(urlPrefix)}/static/css/admin.css">
-  <script src="https://unpkg.com/htmx.org@2.0.4/dist/htmx.min.js" defer></script>
+  <script src="${escapeHtml(urlPrefix)}/static/js/htmx.min.js" defer></script>
   <script src="${escapeHtml(urlPrefix)}/static/js/admin.js" defer></script>
 </head>
 <body>

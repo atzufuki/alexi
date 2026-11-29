@@ -343,8 +343,11 @@ export { AuthConfig } from "./core/auth/mod.ts";
 // =============================================================================
 
 export {
+  admin,
+  AdminConfig,
   AdminRouter,
   AdminSite,
+  autodiscover,
   buildActionConfig,
   clearFilterParams,
   countActiveFilters,
@@ -375,7 +378,9 @@ export {
   ModelAdmin,
   parseFilterParams,
   register,
+  resetAutodiscover,
   serializeFilterParams,
+  site,
   validateActionSelection,
 } from "./core/admin/mod.ts";
 
@@ -383,10 +388,12 @@ export type {
   ActionConfig,
   ActionDefinition,
   ActionResult,
+  AdminActionFn,
   AdminHandler,
   AdminSiteOptions,
   AdminUrlPattern,
   AdminViewType,
+  AutodiscoverOptions,
   BuildActionOptions,
   DateRangeValue,
   FieldInfo,
@@ -401,6 +408,7 @@ export type {
   ModelAdminOptions,
   ModelClass as AdminModelClass,
   ModelMeta as AdminModelMeta,
+  PaginationResult,
   RelatedModelInfo,
   RelationFieldInfo,
   RelationType,
