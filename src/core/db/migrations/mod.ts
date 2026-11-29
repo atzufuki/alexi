@@ -72,6 +72,14 @@ export { PostgresMigrationRecorder } from "./recorders/postgres_migration.ts";
 export { PostgresDeprecationRecorder } from "./recorders/postgres_deprecation.ts";
 export { DenoKVMigrationRecorder } from "./recorders/denokv_migration.ts";
 export { DenoKVDeprecationRecorder } from "./recorders/denokv_deprecation.ts";
+export { IndexedDBMigrationRecorder } from "./recorders/indexeddb_migration.ts";
+export { IndexedDBDeprecationRecorder } from "./recorders/indexeddb_deprecation.ts";
+
+// Schema editors
+export {
+  type IndexedDBDataTransform,
+  IndexedDBSchemaEditor,
+} from "./schema/indexeddb.ts";
 
 export {
   buildProjectStateFromMigrations,

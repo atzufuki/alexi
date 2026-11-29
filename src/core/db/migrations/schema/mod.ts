@@ -9,3 +9,7 @@
  */
 
 export { DenoKVMigrationSchemaEditor } from "./denokv.ts";
+export {
+  type IndexedDBDataTransform,
+  IndexedDBSchemaEditor,
+} from "./indexeddb.ts";

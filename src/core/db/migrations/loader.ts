@@ -117,7 +117,8 @@ export class MigrationLoader {
   }
 
   /**
-   * Register a migration instance directly (for testing)
+   * Register a migration instance directly (for browser / Service Worker
+   * bundles where filesystem scanning is unavailable, and for unit testing).
    *
    * @param migration - Migration instance
    * @param appLabel - App label

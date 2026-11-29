@@ -26,6 +26,10 @@ export { SQLiteDeprecationRecorder } from "./sqlite_deprecation.ts";
 export { DenoKVMigrationRecorder } from "./denokv_migration.ts";
 export { DenoKVDeprecationRecorder } from "./denokv_deprecation.ts";
 
+// IndexedDB implementations
+export { IndexedDBMigrationRecorder } from "./indexeddb_migration.ts";
+export { IndexedDBDeprecationRecorder } from "./indexeddb_deprecation.ts";
+
 // Factory functions
 export {
   createDeprecationRecorder,

@@ -18,3 +18,7 @@
  */
 
 export { IndexedDBBackend, type IndexedDBConfig } from "./backend.ts";
+export {
+  type IndexedDBDataTransform,
+  IndexedDBSchemaEditor,
+} from "../../migrations/schema/indexeddb.ts";

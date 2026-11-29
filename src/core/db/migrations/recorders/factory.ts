@@ -7,6 +7,7 @@
  */
 
 import type { DatabaseBackend } from "../../backends/backend.ts";
+import type { IndexedDBBackendLike } from "../../backends/indexeddb/idb_types.ts";
 import type { IDeprecationRecorder, IMigrationRecorder } from "./interfaces.ts";
 import { PostgresMigrationRecorder } from "./postgres_migration.ts";
 import { PostgresDeprecationRecorder } from "./postgres_deprecation.ts";
@@ -14,6 +15,8 @@ import { DenoKVMigrationRecorder } from "./denokv_migration.ts";
 import { DenoKVDeprecationRecorder } from "./denokv_deprecation.ts";
 import { SQLiteMigrationRecorder } from "./sqlite_migration.ts";
 import { SQLiteDeprecationRecorder } from "./sqlite_deprecation.ts";
+import { IndexedDBMigrationRecorder } from "./indexeddb_migration.ts";
+import { IndexedDBDeprecationRecorder } from "./indexeddb_deprecation.ts";
 
 // ============================================================================
 // Backend Type Detection
@@ -33,6 +36,15 @@ function isDenoKVBackend(
  */
 function isSQLiteBackend(backend: DatabaseBackend): boolean {
   return backend.config?.engine === "sqlite";
+}
+
+/**
+ * Check if backend is an IndexedDB backend
+ */
+function isIndexedDBBackend(
+  backend: DatabaseBackend,
+): backend is DatabaseBackend & IndexedDBBackendLike {
+  return backend.config?.engine === "indexeddb";
 }
 
 // ============================================================================
@@ -65,6 +77,10 @@ export function createMigrationRecorder(
 
   if (isSQLiteBackend(backend)) {
     return new SQLiteMigrationRecorder(backend);
+  }
+
+  if (isIndexedDBBackend(backend)) {
+    return new IndexedDBMigrationRecorder(backend);
   }
 
   // Default to PostgreSQL recorder for SQL-based backends
@@ -104,6 +120,10 @@ export function createDeprecationRecorder(
 
   if (isSQLiteBackend(backend)) {
     return new SQLiteDeprecationRecorder(backend);
+  }
+
+  if (isIndexedDBBackend(backend)) {
+    return new IndexedDBDeprecationRecorder(backend);
   }
 
   // Default to PostgreSQL recorder for SQL-based backends
