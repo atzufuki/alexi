@@ -68,9 +68,9 @@ function makeLogoutPostRequest(urlPrefix = "/admin"): Request {
 // GET /admin/login/ — renderLoginPage
 // =============================================================================
 
-Deno.test("renderLoginPage: returns 200 HTML", () => {
+Deno.test("renderLoginPage: returns 200 HTML", async () => {
   const site = makeSite();
-  const response = renderLoginPage(site);
+  const response = await renderLoginPage(site);
 
   assertEquals(response.status, 200);
   assertEquals(
@@ -81,7 +81,7 @@ Deno.test("renderLoginPage: returns 200 HTML", () => {
 
 Deno.test("renderLoginPage: contains form action", async () => {
   const site = makeSite();
-  const response = renderLoginPage(site);
+  const response = await renderLoginPage(site);
   const html = await response.text();
 
   assertStringIncludes(html, "/admin/login/");
@@ -91,7 +91,9 @@ Deno.test("renderLoginPage: contains form action", async () => {
 
 Deno.test("renderLoginPage: shows error message when provided", async () => {
   const site = makeSite();
-  const response = renderLoginPage(site, { error: "Invalid credentials" });
+  const response = await renderLoginPage(site, {
+    error: "Invalid credentials",
+  });
   const html = await response.text();
 
   assertStringIncludes(html, "Invalid credentials");
@@ -99,7 +101,7 @@ Deno.test("renderLoginPage: shows error message when provided", async () => {
 
 Deno.test("renderLoginPage: includes next hidden field when provided", async () => {
   const site = makeSite();
-  const response = renderLoginPage(site, { next: "/admin/users/" });
+  const response = await renderLoginPage(site, { next: "/admin/users/" });
   const html = await response.text();
 
   assertStringIncludes(html, "/admin/users/");

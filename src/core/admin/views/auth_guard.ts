@@ -1,13 +1,23 @@
 /**
  * Alexi Admin Auth Guard & CSRF Helpers
  *
- * Provides JWT verification, admin privilege enforcement (`isAdmin`), and
- * CSRF cookie/token validation helpers for all admin views.
+ * Delegates all JWT verification and request-user propagation to
+ * `@alexi/core/auth` (`verifyToken`, `getSecretKey`, `getRequestUser`) and
+ * `@alexi/core/http` (`setRequestContext`), eliminating duplicated JWT logic.
+ *
+ * Also provides admin privilege enforcement (`isAdmin`) and CSRF cookie/token
+ * validation helpers for all admin views.
  *
  * @module
  */
 
-import { getSecretKey, verifyJWT } from "../../auth/jwt.ts";
+import {
+  type AuthenticatedUser,
+  getRequestUser,
+  getSecretKey,
+  verifyToken,
+} from "../../auth/mod.ts";
+import { setRequestContext } from "../../http/mod.ts";
 import {
   buildCsrfCookieHeader,
   getCsrfToken,
@@ -20,14 +30,16 @@ import {
 // =============================================================================
 
 export interface AuthGuardResult {
-  /** Whether the request carries a valid, non-expired access JWT */
+  /** Whether the request carries a valid, non-expired access JWT or middleware user */
   authenticated: boolean;
-  /** User ID from the token payload (if authenticated) */
+  /** User ID from the authenticated user / token payload (if authenticated) */
   userId?: number;
-  /** Email from the token payload (if authenticated) */
+  /** Email from the authenticated user / token payload (if authenticated) */
   email?: string;
-  /** isAdmin flag from the token payload (if authenticated) */
+  /** isAdmin flag from the authenticated user / token payload (if authenticated) */
   isAdmin?: boolean;
+  /** Full `@alexi/core/auth` AuthenticatedUser attached to the request */
+  user?: AuthenticatedUser;
 }
 
 export type AdminAuthCheckResult =
@@ -39,19 +51,63 @@ export type AdminAuthCheckResult =
 // =============================================================================
 
 /**
+ * Resolve an explicit `SECRET_KEY` override from an optional settings dict,
+ * or `undefined` to let `@alexi/core/auth`'s `getSecretKey()` read `conf.SECRET_KEY`
+ * and `Deno.env.get("SECRET_KEY")`.
+ */
+export function resolveAdminSecretKeyOverride(
+  settings?: Record<string, unknown>,
+): string | undefined {
+  return typeof settings?.SECRET_KEY === "string" &&
+      settings.SECRET_KEY.length > 0
+    ? settings.SECRET_KEY
+    : undefined;
+}
+
+/**
  * Resolve SECRET_KEY for admin JWT signing and verification.
  *
- * Delegates to `@alexi/core/auth/jwt`'s `getSecretKey()` while supporting an
+ * Delegates to `@alexi/core/auth`'s `getSecretKey()` while supporting an
  * explicit `settings.SECRET_KEY` override.
  */
 export function resolveAdminSecretKey(
   settings?: Record<string, unknown>,
 ): string {
-  const override =
-    typeof settings?.SECRET_KEY === "string" && settings.SECRET_KEY.length > 0
-      ? settings.SECRET_KEY
-      : undefined;
-  return getSecretKey(override);
+  return getSecretKey(resolveAdminSecretKeyOverride(settings));
+}
+
+// =============================================================================
+// Token Extraction
+// =============================================================================
+
+function extractAdminToken(request: Request): string | null {
+  // 1. Try Authorization: Bearer header
+  const authHeader = request.headers.get("Authorization") ??
+    request.headers.get("authorization");
+  if (authHeader) {
+    const parts = authHeader.split(" ");
+    if (parts.length === 2 && parts[0].toLowerCase() === "bearer" && parts[1]) {
+      return parts[1];
+    }
+  }
+
+  // 2. Fall back to adminToken HttpOnly cookie
+  const cookieHeader = request.headers.get("Cookie") ??
+    request.headers.get("cookie");
+  if (cookieHeader) {
+    for (const part of cookieHeader.split(";")) {
+      const eqIdx = part.indexOf("=");
+      if (eqIdx === -1) continue;
+      const name = part.slice(0, eqIdx).trim();
+      if (name === "adminToken") {
+        const value = part.slice(eqIdx + 1).trim();
+        if (value) return value;
+        break;
+      }
+    }
+  }
+
+  return null;
 }
 
 // =============================================================================
@@ -59,14 +115,17 @@ export function resolveAdminSecretKey(
 // =============================================================================
 
 /**
- * Verify the JWT in the request's Authorization header or adminToken cookie.
+ * Authenticate an admin request via `@alexi/core/auth`.
  *
- * Checks Authorization: Bearer <token> first, then falls back to the
- * `adminToken` HttpOnly cookie (set on login for browser & HTMX requests).
- *
- * Delegates cryptographic verification to `@alexi/core/auth/jwt`'s `verifyJWT()`.
- * Rejects refresh tokens (`tokenType !== "access"` when `tokenType` is present),
- * expired tokens, and unsigned tokens when a `SECRET_KEY` is configured.
+ * 1. If `AuthenticationMiddleware` (from `@alexi/core/auth`) has already
+ *    authenticated the request (populated `getRequestUser(request)`), uses
+ *    that user directly.
+ * 2. Otherwise extracts the JWT from `Authorization: Bearer <token>` or the
+ *    `adminToken` HttpOnly cookie and verifies it via `@alexi/core/auth`'s
+ *    `verifyToken(token, secretOverride, "access")`.
+ * 3. Attaches the verified `AuthenticatedUser` onto the unified
+ *    `RequestContext` (`setRequestContext`) so downstream `ModelAdmin` hooks
+ *    can call `getRequestUser(request)`.
  *
  * @param request - The incoming HTTP request
  * @param settings - Optional settings object (reads SECRET_KEY if provided)
@@ -75,56 +134,64 @@ export async function verifyAdminToken(
   request: Request,
   settings?: Record<string, unknown>,
 ): Promise<AuthGuardResult> {
-  // 1. Try Authorization: Bearer header
-  let token: string | null = null;
-  const authHeader = request.headers.get("Authorization") ??
-    request.headers.get("authorization");
-  if (authHeader) {
-    const parts = authHeader.split(" ");
-    if (parts.length === 2 && parts[0].toLowerCase() === "bearer" && parts[1]) {
-      token = parts[1];
-    }
+  // 1. Reuse user already authenticated by @alexi/core/auth AuthenticationMiddleware
+  const existingUser = getRequestUser(request);
+  if (existingUser) {
+    const numericId = typeof existingUser.id === "number"
+      ? existingUser.id
+      : Number(existingUser.id);
+    return {
+      authenticated: true,
+      userId: Number.isNaN(numericId) ? undefined : numericId,
+      email: existingUser.email,
+      isAdmin: existingUser.isAdmin === true,
+      user: existingUser,
+    };
   }
 
-  // 2. Fall back to adminToken HttpOnly cookie
-  if (!token) {
-    const cookieHeader = request.headers.get("Cookie") ??
-      request.headers.get("cookie");
-    if (cookieHeader) {
-      for (const part of cookieHeader.split(";")) {
-        const eqIdx = part.indexOf("=");
-        if (eqIdx === -1) continue;
-        const name = part.slice(0, eqIdx).trim();
-        if (name === "adminToken") {
-          token = part.slice(eqIdx + 1).trim();
-          break;
-        }
-      }
-    }
-  }
-
+  // 2. Extract bearer header or adminToken HttpOnly cookie
+  const token = extractAdminToken(request);
   if (!token) return { authenticated: false };
 
-  const secretKey = resolveAdminSecretKey(settings);
-  const payload = await verifyJWT(token, secretKey);
+  // 3. Delegate cryptographic verification and tokenType enforcement to @alexi/core/auth
+  const secretOverride = resolveAdminSecretKeyOverride(settings);
+  const payload = await verifyToken(token, secretOverride, "access");
   if (!payload) return { authenticated: false };
 
-  // Reject refresh tokens (or any non-access tokenType)
-  if (payload.tokenType !== undefined && payload.tokenType !== "access") {
-    return { authenticated: false };
-  }
-
-  const userId = payload.userId ?? payload.sub;
+  const rawUserId = payload.userId ?? payload.sub;
   const email = typeof payload.email === "string" ? payload.email : undefined;
   const isAdmin = payload.isAdmin === true;
 
+  const { userId: _uid, sub: _sub, ...rest } = payload as Record<
+    string,
+    unknown
+  >;
+  const user: AuthenticatedUser = {
+    ...rest,
+    id: rawUserId as number | string,
+    email,
+    isAdmin,
+  };
+
+  // Populate unified RequestContext so ModelAdmin hooks can call getRequestUser(request)
+  setRequestContext(request, { user });
+  const reqObj = request as unknown as Record<string, unknown>;
+  if (reqObj["user"] === undefined || reqObj["user"] === null) {
+    reqObj["user"] = user;
+  }
+
+  const numericId = rawUserId != null
+    ? (typeof rawUserId === "number" ? rawUserId : Number(rawUserId))
+    : undefined;
+
   return {
     authenticated: true,
-    userId: userId != null
-      ? (typeof userId === "number" ? userId : Number(userId))
+    userId: numericId !== undefined && !Number.isNaN(numericId)
+      ? numericId
       : undefined,
     email,
     isAdmin,
+    user,
   };
 }
 

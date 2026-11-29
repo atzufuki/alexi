@@ -104,7 +104,8 @@ export interface ModelAdminOptions {
   dateHierarchy?: string;
 
   /** Actions available for bulk operations */
-  actions?: string[];
+  // deno-lint-ignore no-explicit-any
+  actions?: Array<string | ((...args: any[]) => any)>;
 
   /** Placeholder text for search input */
   searchPlaceholder?: string;
@@ -169,7 +170,8 @@ export interface ModelAdminBase {
   saveAsNew: boolean;
   saveContinue: boolean;
   dateHierarchy: string;
-  actions: string[];
+  // deno-lint-ignore no-explicit-any
+  actions: Array<string | ((...args: any[]) => any)>;
   searchPlaceholder: string;
   emptyValueDisplay: string;
 

@@ -355,7 +355,8 @@ Deno.test({
         adminSite: site,
       });
       const html = await res.text();
-      assertStringIncludes(html, "htmx.org");
+      assertStringIncludes(html, "/admin/static/js/htmx.min.js");
+      assertEquals(html.includes("unpkg.com"), false);
       assertStringIncludes(html, "admin.js");
     } finally {
       if (original) Deno.env.set("SECRET_KEY", original);

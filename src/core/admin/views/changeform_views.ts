@@ -1,20 +1,29 @@
 /**
  * Alexi Admin Change Form View
  *
- * Renders the add/change form page for a model instance.
- * Handles both GET (render form) and POST (save data).
+ * Renders the add/change form page for a model instance using `@alexi/core/views`
+ * (`admin/changeform.html`).
  *
- * - GET  /admin/<model>/add/       → blank add form
- * - GET  /admin/<model>/<id>/      → edit form pre-filled with instance data
- * - POST /admin/<model>/add/       → create new instance
- * - POST /admin/<model>/<id>/      → update existing instance
+ * Wires:
+ * - `modelAdmin.getQueryset(request, backend)` for existing object lookup
+ * - `modelAdmin.hasAddPermission` / `hasChangePermission` / `hasViewPermission` / `hasDeletePermission`
+ * - `modelAdmin.fieldsets` (grouped `<fieldset>`, `<legend>`, `description`, `classes`, `collapsed`)
+ * - `modelAdmin.readonlyFields` (displayed read-only, ignored on POST)
+ * - `modelAdmin.validateForm(data, request, obj)`
+ * - `modelAdmin.saveModel(request, obj, form, change)`
+ * - `modelAdmin.saveContinue` (`_continue` redirects to detail page)
+ * - `modelAdmin.saveAsNew` (`_saveasnew` saves as new instance)
  *
  * @module
  */
 
-import type { DatabaseBackend } from "../../db/mod.ts";
+import type { DatabaseBackend, Model } from "../../db/mod.ts";
 import type { AdminSite } from "../site.ts";
-import type { ModelAdmin } from "../model_admin.ts";
+import {
+  coercePrimaryKey,
+  type ModelAdmin,
+  normalizeQueryset,
+} from "../model_admin.ts";
 import type { FieldInfo } from "../introspection.ts";
 import {
   getEditableFields,
@@ -22,8 +31,11 @@ import {
   getModelMeta,
   getWidgetForField,
 } from "../introspection.ts";
-import { csrfInputHtml } from "../../middleware/mod.ts";
-import { baseTemplate } from "../templates/mpa/base.ts";
+import {
+  buildNavItems,
+  normalizeAdminPrefix,
+  renderAdminTemplate,
+} from "../templates/render.ts";
 import {
   enforceAdminCsrf,
   prepareAdminCsrf,
@@ -43,18 +55,49 @@ export interface ChangeFormViewContext {
   settings?: Record<string, unknown>;
 }
 
+interface FieldRowContext {
+  name: string;
+  label: string;
+  required: boolean;
+  showRequiredMark: boolean;
+  isReadonly: boolean;
+  displayValue: string;
+  helpText: string;
+  hasError: boolean;
+  errors: string[];
+  widgetType:
+    | "checkbox"
+    | "select"
+    | "textarea"
+    | "readonly_input"
+    | "number"
+    | "date"
+    | "datetime"
+    | "fk"
+    | "file"
+    | "text";
+  value: string;
+  checked: boolean;
+  choices: Array<{ value: string; label: string; selected: boolean }>;
+  maxLength: number | null;
+  accept: string | null;
+  isImage: boolean;
+  existingPath: string | null;
+  existingUrl: string | null;
+}
+
+interface FieldsetContext {
+  isNamedFieldset: boolean;
+  name: string;
+  description: string;
+  collapsed: boolean;
+  extraClasses: string;
+  fields: FieldRowContext[];
+}
+
 // =============================================================================
 // Helpers
 // =============================================================================
-
-function escapeHtml(str: string): string {
-  return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#x27;");
-}
 
 function humanize(str: string): string {
   return str
@@ -64,222 +107,268 @@ function humanize(str: string): string {
     .trim();
 }
 
-function buildNavItems(
-  site: AdminSite,
-  currentPath: string,
-): Array<{ name: string; url: string; active: boolean }> {
-  const items: Array<{ name: string; url: string; active: boolean }> = [
-    {
-      name: "Dashboard",
-      url: `${site.urlPrefix}/`,
-      active: currentPath === `${site.urlPrefix}/`,
-    },
-  ];
-
-  for (const model of site.getRegisteredModels()) {
-    const admin = site.getModelAdmin(model);
-    const url = admin.getListUrl();
-    items.push({
-      name: admin.getVerboseNamePlural(),
-      url,
-      active: currentPath.startsWith(url),
-    });
-  }
-
-  return items;
-}
-
-/**
- * Format a raw field value for display in an HTML form input.
- * Dates become ISO strings suitable for date/datetime-local inputs.
- */
-function formatForInput(
-  fieldInfo: FieldInfo,
-  value: unknown,
-): string {
+function formatForInput(fieldInfo: FieldInfo, value: unknown): string {
   if (value === null || value === undefined) return "";
   if (fieldInfo.type === "DateTimeField" && value instanceof Date) {
-    // datetime-local requires "YYYY-MM-DDTHH:MM"
     return value.toISOString().slice(0, 16);
   }
   if (fieldInfo.type === "DateField" && value instanceof Date) {
     return value.toISOString().slice(0, 10);
   }
+  if (
+    fieldInfo.type === "JSONField" && typeof value === "object" &&
+    !(value instanceof Date)
+  ) {
+    return JSON.stringify(value);
+  }
   return String(value);
 }
 
+function formatReadonlyDisplay(
+  fieldInfo: FieldInfo,
+  value: unknown,
+  emptyDisplay: string,
+): string {
+  if (value === null || value === undefined || value === "") {
+    return emptyDisplay;
+  }
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === "object") {
+    if ("id" in (value as object)) {
+      const id = (value as { id: unknown }).id;
+      return id === null || id === undefined ? emptyDisplay : String(id);
+    }
+    return JSON.stringify(value);
+  }
+  if (fieldInfo.options.choices && fieldInfo.options.choices.length > 0) {
+    const match = fieldInfo.options.choices.find(
+      ([v]) => String(v) === String(value),
+    );
+    if (match) return match[1];
+  }
+  return String(value);
+}
+
+function serializeInstance(
+  instance: Model,
+  fields: FieldInfo[],
+): Record<string, unknown> {
+  const obj: Record<string, unknown> = {};
+  const r = instance as unknown as Record<string, unknown>;
+  for (const f of fields) {
+    const v = r[f.name];
+    if (v && typeof v === "object") {
+      if ("isLoaded" in v) {
+        obj[f.name] = (v as unknown as { id: unknown }).id;
+      } else if ("get" in v) {
+        obj[f.name] = (v as { get(): unknown }).get();
+      } else {
+        obj[f.name] = v;
+      }
+    } else {
+      obj[f.name] = v;
+    }
+  }
+  return obj;
+}
+
+function readPrimaryKey(instance: Model, pkName: string): unknown {
+  const r = instance as unknown as Record<string, unknown>;
+  const field = r[pkName];
+  if (field && typeof field === "object" && "get" in field) {
+    return (field as { get(): unknown }).get();
+  }
+  return (instance as unknown as { pk?: unknown }).pk ?? field;
+}
+
 // =============================================================================
-// Widget rendering
+// Field & Fieldset Template Context Builders
 // =============================================================================
 
-function renderWidget(
+function buildFieldRowContext(
   fieldInfo: FieldInfo,
   value: unknown,
   errors: string[],
+  isReadonly: boolean,
+  emptyDisplay: string,
   mediaUrl?: string,
-): string {
+): FieldRowContext {
   const name = fieldInfo.name;
   const label = fieldInfo.options.verboseName ?? humanize(name);
-  const required = fieldInfo.isRequired;
+  const required = !isReadonly && fieldInfo.isRequired;
   const helpText = fieldInfo.options.helpText ?? "";
   const widget = getWidgetForField(fieldInfo);
-  const hasError = errors.length > 0;
 
-  const errorHtml = hasError
-    ? `<ul class="admin-errorlist">${
-      errors.map((e) => `<li>${escapeHtml(e)}</li>`).join("")
-    }</ul>`
-    : "";
-
-  const helpHtml = helpText
-    ? `<p class="admin-help">${escapeHtml(helpText)}</p>`
-    : "";
-
-  let inputHtml = "";
+  let widgetType: FieldRowContext["widgetType"] = "text";
+  let formattedValue = formatForInput(fieldInfo, value);
+  let checked = false;
+  let choices: FieldRowContext["choices"] = [];
+  let accept: string | null = null;
+  let isImage = false;
+  let existingPath: string | null = null;
+  let existingUrl: string | null = null;
 
   if (widget === "admin-checkbox") {
-    // BooleanField → checkbox
-    const checked = value ? " checked" : "";
-    inputHtml = `<input type="checkbox" name="${escapeHtml(name)}" id="id_${
-      escapeHtml(name)
-    }"${checked} class="admin-checkbox">`;
+    widgetType = "checkbox";
+    checked = Boolean(value) && value !== "false" && value !== "0";
   } else if (widget === "admin-select") {
-    // Field with choices → <select>
-    const choices = fieldInfo.options.choices ?? [];
-    const options = choices
-      .map(([v, display]) => {
-        const selected = String(v) === String(value) ? " selected" : "";
-        return `<option value="${escapeHtml(String(v))}"${selected}>${
-          escapeHtml(display)
-        }</option>`;
-      })
-      .join("");
-    const req = required ? " required" : "";
-    inputHtml = `<select name="${escapeHtml(name)}" id="id_${
-      escapeHtml(name)
-    }" class="admin-select"${req}>
-      ${required ? "" : '<option value="">---------</option>'}
-      ${options}
-    </select>`;
+    widgetType = "select";
+    choices = (fieldInfo.options.choices ?? []).map(([v, display]) => ({
+      value: String(v),
+      label: display,
+      selected: String(v) === String(value),
+    }));
   } else if (widget === "admin-textarea") {
-    // TextField / JSONField → <textarea>
-    const req = required ? " required" : "";
-    inputHtml = `<textarea name="${escapeHtml(name)}" id="id_${
-      escapeHtml(name)
-    }" class="admin-textarea" rows="10"${req}>${
-      escapeHtml(String(value ?? ""))
-    }</textarea>`;
+    widgetType = "textarea";
   } else if (widget === "admin-input[readonly]") {
-    // AutoField → readonly text input
-    inputHtml = `<input type="text" name="${escapeHtml(name)}" id="id_${
-      escapeHtml(name)
-    }" value="${
-      escapeHtml(String(value ?? ""))
-    }" class="admin-input" readonly>`;
+    widgetType = "readonly_input";
   } else if (widget === "admin-input[type=number]") {
-    const req = required ? " required" : "";
-    inputHtml = `<input type="number" name="${escapeHtml(name)}" id="id_${
-      escapeHtml(name)
-    }" value="${escapeHtml(String(value ?? ""))}" class="admin-input"${req}>`;
+    widgetType = "number";
   } else if (widget === "admin-input[type=date]") {
-    const req = required ? " required" : "";
-    inputHtml = `<input type="date" name="${escapeHtml(name)}" id="id_${
-      escapeHtml(name)
-    }" value="${
-      escapeHtml(formatForInput(fieldInfo, value))
-    }" class="admin-input"${req}>`;
+    widgetType = "date";
   } else if (widget === "admin-input[type=datetime-local]") {
-    const req = required ? " required" : "";
-    inputHtml = `<input type="datetime-local" name="${
-      escapeHtml(name)
-    }" id="id_${escapeHtml(name)}" value="${
-      escapeHtml(formatForInput(fieldInfo, value))
-    }" class="admin-input"${req}>`;
+    widgetType = "datetime";
   } else if (widget === "admin-foreign-key-select") {
-    // ForeignKey — render a number input (select would need related choices)
-    const req = required ? " required" : "";
+    widgetType = "fk";
     const rawId =
       value && typeof value === "object" && "id" in (value as object)
         ? (value as { id: unknown }).id
         : value;
-    inputHtml = `<input type="number" name="${escapeHtml(name)}" id="id_${
-      escapeHtml(name)
-    }" value="${
-      escapeHtml(String(rawId ?? ""))
-    }" class="admin-input" placeholder="ID"${req}>`;
+    formattedValue = rawId === null || rawId === undefined ? "" : String(rawId);
   } else if (
     widget === "admin-input[type=file]" ||
     widget === "admin-input[type=file][accept='image/*']"
   ) {
-    // FileField / ImageField → file input with optional existing value display
-    const req = required ? " required" : "";
-    const accept = widget.includes("accept=") ? ` accept="image/*"` : "";
-    const isImage = fieldInfo.type === "ImageField";
-    const existingPath = typeof value === "string" && value ? value : null;
-
-    // Build a public URL using MEDIA_URL when available, otherwise fall back
-    // to the raw stored path (legacy behaviour preserved for compatibility).
-    const publicUrl = existingPath
+    widgetType = "file";
+    accept = widget.includes("accept=") ? "image/*" : null;
+    isImage = fieldInfo.type === "ImageField";
+    existingPath = typeof value === "string" && value ? value : null;
+    existingUrl = existingPath
       ? mediaUrl
         ? `${mediaUrl.replace(/\/$/, "")}/${existingPath.replace(/^\//, "")}`
         : existingPath
       : null;
-
-    let existingHtml = "";
-    if (publicUrl && existingPath) {
-      if (isImage) {
-        // Show thumbnail and link for ImageField
-        existingHtml = `
-        <div class="admin-file-current">
-          <img src="${escapeHtml(publicUrl)}" alt="${
-          escapeHtml(existingPath)
-        }" class="admin-file-thumbnail" style="max-height:80px;max-width:200px;">
-          <a href="${escapeHtml(publicUrl)}" target="_blank" rel="noopener">${
-          escapeHtml(existingPath)
-        }</a>
-          <br><small>Change:</small>
-        </div>`;
-      } else {
-        // Show link for FileField
-        existingHtml = `
-        <div class="admin-file-current">
-          <a href="${escapeHtml(publicUrl)}" target="_blank" rel="noopener">${
-          escapeHtml(existingPath)
-        }</a>
-          <br><small>Change:</small>
-        </div>`;
-      }
-    }
-
-    inputHtml = `${existingHtml}<input type="file" name="${
-      escapeHtml(name)
-    }" id="id_${escapeHtml(name)}" class="admin-input"${req}${accept}>`;
-  } else {
-    // Default text input
-    const req = required ? " required" : "";
-    const maxLen = fieldInfo.options.maxLength
-      ? ` maxlength="${fieldInfo.options.maxLength}"`
-      : "";
-    inputHtml = `<input type="text" name="${escapeHtml(name)}" id="id_${
-      escapeHtml(name)
-    }" value="${
-      escapeHtml(String(value ?? ""))
-    }" class="admin-input"${req}${maxLen}>`;
   }
 
-  const requiredMark = required ? ' <span class="required">*</span>' : "";
+  return {
+    name,
+    label,
+    required,
+    showRequiredMark: required,
+    isReadonly,
+    displayValue: formatReadonlyDisplay(fieldInfo, value, emptyDisplay),
+    helpText,
+    hasError: errors.length > 0,
+    errors,
+    widgetType,
+    value: formattedValue,
+    checked,
+    choices,
+    maxLength: typeof fieldInfo.options.maxLength === "number"
+      ? fieldInfo.options.maxLength
+      : null,
+    accept,
+    isImage,
+    existingPath,
+    existingUrl,
+  };
+}
 
-  return `
-  <div class="admin-form-row${hasError ? " admin-error" : ""}">
-    <label for="id_${escapeHtml(name)}" class="admin-label">
-      ${escapeHtml(label)}${requiredMark}
-    </label>
-    <div class="admin-form-field">
-      ${errorHtml}
-      ${inputHtml}
-      ${helpHtml}
-    </div>
-  </div>`;
+function buildFieldsetsContext(
+  modelAdmin: ModelAdmin,
+  allFields: FieldInfo[],
+  values: Record<string, unknown>,
+  errors: Record<string, string[]>,
+  isAdd: boolean,
+  isViewOnly: boolean,
+  mediaUrl?: string,
+): FieldsetContext[] {
+  const readonlyFields = modelAdmin.readonlyFields ?? [];
+  const emptyDisplay = modelAdmin.emptyValueDisplay ?? "-";
+  const fieldByName = new Map(allFields.map((f) => [f.name, f]));
+
+  const toRow = (fieldInfo: FieldInfo): FieldRowContext => {
+    const isReadonly = isViewOnly ||
+      readonlyFields.includes(fieldInfo.name) ||
+      !fieldInfo.isEditable ||
+      fieldInfo.isPrimaryKey;
+    return buildFieldRowContext(
+      fieldInfo,
+      values[fieldInfo.name],
+      errors[fieldInfo.name] ?? [],
+      isReadonly,
+      emptyDisplay,
+      mediaUrl,
+    );
+  };
+
+  // Explicit fieldsets configured on ModelAdmin
+  if (modelAdmin.fieldsets && modelAdmin.fieldsets.length > 0) {
+    return modelAdmin.fieldsets.map((fs) => {
+      const fsFields: FieldRowContext[] = [];
+      for (const fieldName of fs.fields) {
+        const info = fieldByName.get(fieldName);
+        if (!info) continue;
+        fsFields.push(toRow(info));
+      }
+      return {
+        isNamedFieldset: true,
+        name: fs.name ?? "",
+        description: fs.description ?? "",
+        collapsed: fs.collapsed === true,
+        extraClasses: (fs.classes ?? []).join(" "),
+        fields: fsFields,
+      };
+    });
+  }
+
+  // Explicit `fields` list configured on ModelAdmin
+  if (modelAdmin.fields && modelAdmin.fields.length > 0) {
+    const rows: FieldRowContext[] = [];
+    for (const fieldName of modelAdmin.fields) {
+      const info = fieldByName.get(fieldName);
+      if (!info) continue;
+      rows.push(toRow(info));
+    }
+    return [{
+      isNamedFieldset: false,
+      name: "",
+      description: "",
+      collapsed: false,
+      extraClasses: "",
+      fields: rows,
+    }];
+  }
+
+  // Default: all editable fields (with readonlyFields rendered read-only)
+  // plus any non-editable readonlyFields on change view
+  const rows: FieldRowContext[] = [];
+  const seen = new Set<string>();
+
+  for (const fieldInfo of getEditableFields(modelAdmin.model)) {
+    seen.add(fieldInfo.name);
+    rows.push(toRow(fieldInfo));
+  }
+
+  if (!isAdd) {
+    for (const roName of readonlyFields) {
+      if (seen.has(roName)) continue;
+      const info = fieldByName.get(roName);
+      if (!info) continue;
+      seen.add(roName);
+      rows.push(toRow(info));
+    }
+  }
+
+  return [{
+    isNamedFieldset: false,
+    name: "",
+    description: "",
+    collapsed: false,
+    extraClasses: "",
+    fields: rows,
+  }];
 }
 
 // =============================================================================
@@ -293,7 +382,6 @@ async function parseFormData(
   try {
     const formData = await request.formData();
     for (const [key, value] of formData.entries()) {
-      // Keep File objects for FileField/ImageField handling
       data[key] = value;
     }
   } catch {
@@ -303,21 +391,26 @@ async function parseFormData(
 }
 
 // =============================================================================
-// Validate and coerce form data to model values
+// Coerce, upload files & validate via ModelAdmin.validateForm()
 // =============================================================================
 
-interface ValidationResult {
+interface FormProcessingResult {
   data: Record<string, unknown>;
   errors: Record<string, string[]>;
+  nonFieldErrors: string[];
   isValid: boolean;
 }
 
-async function validateFormData(
+async function processAndValidateForm(
+  modelAdmin: ModelAdmin,
   fields: FieldInfo[],
   formData: Record<string, string | File>,
-  readonlyFields: string[] = [],
-): Promise<ValidationResult> {
+  request: Request,
+  existingInstance: Model | null,
+): Promise<FormProcessingResult> {
+  const readonlyFields = modelAdmin.readonlyFields ?? [];
   const data: Record<string, unknown> = {};
+  const validationInput: Record<string, unknown> = {};
   const errors: Record<string, string[]> = {};
 
   for (const field of fields) {
@@ -329,57 +422,61 @@ async function validateFormData(
 
     // BooleanField — checkbox is absent when unchecked
     if (field.type === "BooleanField") {
-      data[field.name] = raw === "on" || raw === "true" || raw === "1";
+      const boolVal = raw === "on" || raw === "true" || raw === "1";
+      data[field.name] = boolVal;
+      validationInput[field.name] = boolVal;
       continue;
     }
 
     // FileField / ImageField — upload via storage backend
     if (field.type === "FileField" || field.type === "ImageField") {
       if (raw instanceof File && raw.size > 0) {
-        // Upload file and store the returned path
         if (isStorageInitialized()) {
           try {
             const path = await getStorage().save(raw.name, raw);
             data[field.name] = path;
+            validationInput[field.name] = path;
           } catch (err) {
             fieldErrors.push(`Failed to upload file: ${String(err)}`);
             errors[field.name] = fieldErrors;
           }
         } else {
-          // No storage configured: store raw file name as fallback
           data[field.name] = raw.name;
+          validationInput[field.name] = raw.name;
         }
       } else if (typeof raw === "string" && raw !== "") {
-        // Existing path submitted as string (e.g. hidden field retention)
         data[field.name] = raw;
+        validationInput[field.name] = raw;
       } else {
-        // No file uploaded
         if (field.isRequired) {
           fieldErrors.push("This field is required.");
           errors[field.name] = fieldErrors;
+          validationInput[field.name] = "";
         } else {
-          data[field.name] = field.options.null
+          const fallback = field.options.null
             ? null
             : (field.options.default ?? "");
+          data[field.name] = fallback;
+          validationInput[field.name] = fallback;
         }
       }
       continue;
     }
 
-    // For all other fields, only string values are valid at this point
     const rawStr = typeof raw === "string" ? raw : undefined;
 
-    // Empty value handling
     if (rawStr === undefined || rawStr === "") {
       if (field.isRequired) {
         fieldErrors.push("This field is required.");
         errors[field.name] = fieldErrors;
+        validationInput[field.name] = "";
         continue;
       }
-      // Allow null/blank
-      data[field.name] = field.options.null
+      const fallback = field.options.null
         ? null
         : (field.options.default ?? "");
+      data[field.name] = fallback;
+      validationInput[field.name] = fallback;
       continue;
     }
 
@@ -394,17 +491,21 @@ async function validateFormData(
       if (isNaN(num)) {
         fieldErrors.push("Enter a whole number.");
         errors[field.name] = fieldErrors;
+        validationInput[field.name] = rawStr;
         continue;
       }
       data[field.name] = num;
+      validationInput[field.name] = num;
     } else if (field.type === "FloatField" || field.type === "DecimalField") {
       const num = parseFloat(rawStr);
       if (isNaN(num)) {
         fieldErrors.push("Enter a number.");
         errors[field.name] = fieldErrors;
+        validationInput[field.name] = rawStr;
         continue;
       }
       data[field.name] = num;
+      validationInput[field.name] = num;
     } else if (
       field.type === "DateTimeField" ||
       field.type === "DateField"
@@ -413,19 +514,23 @@ async function validateFormData(
       if (isNaN(d.getTime())) {
         fieldErrors.push("Enter a valid date/time.");
         errors[field.name] = fieldErrors;
+        validationInput[field.name] = rawStr;
         continue;
       }
       data[field.name] = d;
+      validationInput[field.name] = d;
     } else if (field.type === "JSONField") {
       try {
-        data[field.name] = JSON.parse(rawStr);
+        const parsed = JSON.parse(rawStr);
+        data[field.name] = parsed;
+        validationInput[field.name] = parsed;
       } catch {
         fieldErrors.push("Enter valid JSON.");
         errors[field.name] = fieldErrors;
+        validationInput[field.name] = rawStr;
         continue;
       }
     } else {
-      // CharField, TextField, UUIDField, etc.
       if (
         field.options.maxLength !== undefined &&
         rawStr.length > field.options.maxLength
@@ -434,153 +539,134 @@ async function validateFormData(
           `Ensure this value has at most ${field.options.maxLength} characters.`,
         );
         errors[field.name] = fieldErrors;
+        validationInput[field.name] = rawStr;
         continue;
       }
       data[field.name] = rawStr;
+      validationInput[field.name] = rawStr;
     }
   }
 
-  return {
-    data,
-    errors,
-    isValid: Object.keys(errors).length === 0,
-  };
+  // Invoke ModelAdmin.validateForm() hook (supports sync & async subclass overrides)
+  const hookResult = await modelAdmin.validateForm(
+    validationInput,
+    request,
+    existingInstance,
+  );
+  const nonFieldErrors: string[] = [];
+
+  if (hookResult && hookResult.errors) {
+    for (const [key, messages] of Object.entries(hookResult.errors)) {
+      if (!Array.isArray(messages) || messages.length === 0) continue;
+      if (key === "__all__") {
+        for (const msg of messages) {
+          if (!nonFieldErrors.includes(msg)) {
+            nonFieldErrors.push(msg);
+          }
+        }
+        continue;
+      }
+      const existing = errors[key] ?? [];
+      for (const msg of messages) {
+        if (!existing.includes(msg)) {
+          existing.push(msg);
+        }
+      }
+      errors[key] = existing;
+    }
+  }
+
+  const isValid = (hookResult ? hookResult.valid : true) &&
+    Object.keys(errors).length === 0 &&
+    nonFieldErrors.length === 0;
+
+  return { data, errors, nonFieldErrors, isValid };
 }
 
 // =============================================================================
-// Fetch instance data from backend
+// Fetch instance via ModelAdmin.getQueryset()
 // =============================================================================
 
-async function fetchInstance(
+async function fetchModelInstance(
   modelAdmin: ModelAdmin,
+  request: Request,
   backend: DatabaseBackend,
   id: string,
-): Promise<Record<string, unknown> | null> {
+): Promise<Model | null> {
   try {
-    const manager = (modelAdmin.model as unknown as {
-      objects: {
-        using: (b: DatabaseBackend) => {
-          get(q: Record<string, unknown>): Promise<unknown>;
-        };
-      };
-    }).objects;
-
-    // Find the primary key field name and coerce the id to the right type
-    const fields = getModelFields(modelAdmin.model);
-    const pkField = fields.find((f) => f.isPrimaryKey);
-    const pkName = pkField?.name ?? "id";
-    const isIntegerPk = pkField?.type === "AutoField" ||
-      pkField?.type === "IntegerField";
-    const pkValue = isIntegerPk ? parseInt(id, 10) : id;
-
-    const instance = await manager.using(backend).get({ [pkName]: pkValue });
-    if (!instance) return null;
-
-    // Serialize to plain object
-    const obj: Record<string, unknown> = {};
-    const r = instance as Record<string, unknown>;
-    for (const f of fields) {
-      const v = r[f.name];
-      if (v && typeof v === "object") {
-        if ("isLoaded" in v) {
-          // ForeignKey field — use raw .id to avoid requiring selectRelated().
-          // The admin FK widget only needs the raw integer ID.
-          obj[f.name] = (v as unknown as { id: unknown }).id;
-        } else if ("get" in v) {
-          obj[f.name] = (v as { get(): unknown }).get();
-        } else {
-          obj[f.name] = v;
-        }
-      } else {
-        obj[f.name] = v;
-      }
-    }
-    return obj;
+    const meta = getModelMeta(modelAdmin.model);
+    const pkName = meta.primaryKey ?? "id";
+    const pkValue = coercePrimaryKey(modelAdmin.model, id);
+    const qs = normalizeQueryset(
+      modelAdmin.getQueryset(request, backend),
+      backend,
+    );
+    const fetched = await qs.filter({ [pkName]: pkValue }).limit(1).fetch();
+    const items = fetched.array() as Model[];
+    return items[0] ?? null;
   } catch (err) {
-    console.error("[admin] fetchInstance error:", err);
+    console.error("[admin] fetchModelInstance error:", err);
     return null;
   }
 }
 
 // =============================================================================
-// Save instance to backend
+// Save instance via ModelAdmin.saveModel()
 // =============================================================================
 
-async function saveInstance(
+async function saveViaModelAdmin(
   modelAdmin: ModelAdmin,
+  request: Request,
   backend: DatabaseBackend,
   data: Record<string, unknown>,
-  existingId?: string,
+  existingInstance: Model | null,
 ): Promise<{ success: boolean; id?: unknown; error?: string }> {
   try {
-    const manager = (modelAdmin.model as unknown as {
-      objects: {
-        using: (b: DatabaseBackend) => {
-          create(data: Record<string, unknown>): Promise<unknown>;
-          get(q: Record<string, unknown>): Promise<unknown>;
-        };
-      };
-    }).objects;
+    const meta = getModelMeta(modelAdmin.model);
+    const pkName = meta.primaryKey ?? "id";
 
-    if (existingId) {
-      // Update existing — fetch then mutate and save
-      // Resolve the PK field name and coerce the id to the correct type
-      const fields = getModelFields(modelAdmin.model);
-      const pkField = fields.find((f) => f.isPrimaryKey);
-      const pkName = pkField?.name ?? "id";
-      const isIntegerPk = pkField?.type === "AutoField" ||
-        pkField?.type === "IntegerField";
-      const pkValue = isIntegerPk ? parseInt(existingId, 10) : existingId;
-
-      const instance = await manager.using(backend).get({
-        [pkName]: pkValue,
-      });
-      if (!instance) {
-        return { success: false, error: "Instance not found" };
-      }
-
-      const r = instance as Record<string, { set(v: unknown): void }>;
+    if (existingInstance) {
+      const r = existingInstance as unknown as Record<
+        string,
+        { set?(v: unknown): void }
+      >;
       for (const [key, value] of Object.entries(data)) {
         if (r[key] && typeof r[key].set === "function") {
           r[key].set(value);
         }
       }
 
-      // Use updateFields to perform a partial update (PATCH-style). This
-      // avoids calling toDB() on ForeignKey fields that were not submitted
-      // (e.g. readonlyFields or unloaded relations), which would cause a
-      // runtime error. See: https://github.com/atzufuki/alexi/issues/451
-      await (instance as {
-        save(opts: { updateFields: string[] }): Promise<void>;
-      }).save({ updateFields: Object.keys(data) });
-      const id = (instance as Record<string, { get(): unknown }>).id?.get();
+      await modelAdmin.saveModel(request, existingInstance, data, true);
+      const id = readPrimaryKey(existingInstance, pkName);
       return { success: true, id };
     } else {
-      // Create new
-      const instance = await manager.using(backend).create(data);
-      const id = (instance as Record<string, { get(): unknown }>).id?.get();
+      const instance = new modelAdmin.model();
+      if (
+        typeof (instance as unknown as {
+          setBackend?: (b: DatabaseBackend) => void;
+        }).setBackend === "function"
+      ) {
+        (instance as unknown as { setBackend(b: DatabaseBackend): void })
+          .setBackend(backend);
+      }
+
+      const r = instance as unknown as Record<
+        string,
+        { set?(v: unknown): void }
+      >;
+      for (const [key, value] of Object.entries(data)) {
+        if (r[key] && typeof r[key].set === "function") {
+          r[key].set(value);
+        }
+      }
+
+      await modelAdmin.saveModel(request, instance, data, false);
+      const id = readPrimaryKey(instance, pkName);
       return { success: true, id };
     }
   } catch (err) {
     return { success: false, error: String(err) };
   }
-}
-
-// =============================================================================
-// Render the form HTML
-// =============================================================================
-
-function renderFormHtml(
-  fields: FieldInfo[],
-  values: Record<string, unknown>,
-  errors: Record<string, string[]>,
-  readonlyFields: string[] = [],
-  mediaUrl?: string,
-): string {
-  return fields
-    .filter((f) => f.isEditable && !readonlyFields.includes(f.name))
-    .map((f) => renderWidget(f, values[f.name], errors[f.name] ?? [], mediaUrl))
-    .join("\n");
 }
 
 // =============================================================================
@@ -590,7 +676,7 @@ function renderFormHtml(
 /**
  * Render the add/change form for a model instance.
  *
- * @param context  - View context
+ * @param context   - View context
  * @param modelName - Lowercase model name from the URL
  * @param objectId  - Object PK for edit, undefined for add
  */
@@ -600,14 +686,13 @@ export async function renderChangeForm(
   objectId?: string,
 ): Promise<Response> {
   const { request, adminSite, backend, settings } = context;
-  let urlPrefix = adminSite.urlPrefix.replace(/\/$/, "");
-  if (!urlPrefix.startsWith("/")) urlPrefix = `/${urlPrefix}`;
+  const urlPrefix = normalizeAdminPrefix(adminSite.urlPrefix);
 
   const mediaUrl = typeof settings?.MEDIA_URL === "string"
     ? settings.MEDIA_URL
     : undefined;
 
-  // --- Auth guard (requires valid JWT + isAdmin === true) ---
+  // --- Auth guard (requires valid @alexi/core/auth user + isAdmin === true) ---
   const access = await requireAdminAuth(request, urlPrefix, settings);
   if (!access.allowed) {
     return access.response;
@@ -621,14 +706,15 @@ export async function renderChangeForm(
     return new Response("Model not found", { status: 404 });
   }
 
+  if (request.method !== "GET" && request.method !== "POST") {
+    return new Response("Method not allowed", { status: 405 });
+  }
+
   const meta = getModelMeta(modelAdmin.model);
   const allFields = getModelFields(modelAdmin.model);
   const readonlyFields = modelAdmin.readonlyFields ?? [];
 
-  // Determine which fields to show in the form:
-  // If ModelAdmin has `fieldsets`, collect fields from all fieldsets.
-  // If ModelAdmin has `fields`, use that list.
-  // Otherwise fall back to all editable fields.
+  // Determine which editable fields are active in this form
   let formFieldNames: string[] | null = null;
   if (modelAdmin.fieldsets && modelAdmin.fieldsets.length > 0) {
     formFieldNames = modelAdmin.fieldsets.flatMap((fs) => fs.fields);
@@ -637,17 +723,16 @@ export async function renderChangeForm(
   }
 
   const editableFields = getEditableFields(modelAdmin.model).filter((f) => {
-    // If an explicit field list is configured, only include those fields
     if (formFieldNames !== null) {
       return formFieldNames.includes(f.name);
     }
-    // Otherwise include all editable fields that are not readonly
     return true;
   });
 
-  // Whether the form needs multipart/form-data encoding
   const hasFileFields = editableFields.some(
-    (f) => f.type === "FileField" || f.type === "ImageField",
+    (f) =>
+      !readonlyFields.includes(f.name) &&
+      (f.type === "FileField" || f.type === "ImageField"),
   );
 
   const isAdd = !objectId;
@@ -655,20 +740,8 @@ export async function renderChangeForm(
   const formAction = isAdd
     ? modelAdmin.getAddUrl()
     : modelAdmin.getDetailUrl(objectId);
-
   const url = new URL(request.url);
-  const currentPath = url.pathname;
-  const navItems = buildNavItems(adminSite, currentPath);
-
-  // --- Breadcrumbs ---
-  const breadcrumbs = `
-  <div class="admin-breadcrumbs">
-    <a href="${escapeHtml(urlPrefix)}/">Home</a> ›
-    <a href="${escapeHtml(listUrl)}">${escapeHtml(meta.verboseNamePlural)}</a> ›
-    ${
-    isAdd ? `Add ${escapeHtml(meta.verboseName)}` : escapeHtml(meta.verboseName)
-  }
-  </div>`;
+  const navItems = buildNavItems(adminSite, url.pathname, request);
 
   // =========================================================================
   // GET: Render form
@@ -676,59 +749,95 @@ export async function renderChangeForm(
 
   if (request.method === "GET") {
     let values: Record<string, unknown> = {};
+    let existingInstance: Model | null = null;
+    let isViewOnly = false;
 
-    if (!isAdd && objectId) {
-      const instance = await fetchInstance(modelAdmin, backend, objectId);
-      if (!instance) {
-        return new Response("Object not found", { status: 404 });
+    if (isAdd) {
+      if (!modelAdmin.hasAddPermission(request)) {
+        return new Response("Forbidden: add permission required.", {
+          status: 403,
+          headers: { "Content-Type": "text/plain; charset=utf-8" },
+        });
       }
-      values = instance;
-    } else {
-      // Populate defaults
       for (const f of allFields) {
         if (f.options.default !== undefined) {
           values[f.name] = f.options.default;
         }
       }
+    } else if (objectId) {
+      existingInstance = await fetchModelInstance(
+        modelAdmin,
+        request,
+        backend,
+        objectId,
+      );
+      if (!existingInstance) {
+        return new Response("Object not found", { status: 404 });
+      }
+
+      const canChange = modelAdmin.hasChangePermission(
+        request,
+        existingInstance,
+      );
+      const canView = modelAdmin.hasViewPermission(request, existingInstance);
+      if (!canChange && !canView) {
+        return new Response("Forbidden: view or change permission required.", {
+          status: 403,
+          headers: { "Content-Type": "text/plain; charset=utf-8" },
+        });
+      }
+      isViewOnly = !canChange;
+      values = serializeInstance(existingInstance, allFields);
     }
 
-    const formHtml = renderFormHtml(
-      editableFields,
-      values,
-      {},
-      readonlyFields,
-      mediaUrl,
-    );
     const title = isAdd
       ? `Add ${meta.verboseName}`
+      : isViewOnly
+      ? `View ${meta.verboseName}`
       : `Change ${meta.verboseName}`;
+
+    const fieldsets = buildFieldsetsContext(
+      modelAdmin,
+      allFields,
+      values,
+      {},
+      isAdd,
+      isViewOnly,
+      mediaUrl,
+    );
 
     const { csrfToken, csrfCookieHeader } = prepareAdminCsrf(
       request,
       urlPrefix,
     );
 
-    const content = buildPageContent({
-      breadcrumbs,
-      title,
-      formAction,
-      formHtml,
-      isAdd,
-      objectId,
-      modelAdmin,
-      modelName,
-      urlPrefix,
-      hasFileFields,
-      csrfToken,
-    });
+    const canSubmit = !isViewOnly;
+    const showDelete = !isAdd && Boolean(objectId) && !isViewOnly &&
+      modelAdmin.hasDeletePermission(request, existingInstance ?? undefined);
+    const showSaveAsNew = !isAdd && !isViewOnly && modelAdmin.saveAsNew &&
+      modelAdmin.hasAddPermission(request);
+    const showSaveContinue = !isViewOnly && modelAdmin.saveContinue;
 
-    const html = baseTemplate({
+    const html = await renderAdminTemplate("admin/changeform.html", {
       title,
+      pageTitle: title,
       siteTitle: adminSite.title,
       urlPrefix,
       userEmail,
       navItems,
-      content,
+      listUrl,
+      formAction,
+      verboseName: meta.verboseName,
+      verboseNamePlural: meta.verboseNamePlural,
+      breadcrumbCurrent: isAdd ? `Add ${meta.verboseName}` : meta.verboseName,
+      hasFileFields: hasFileFields && !isViewOnly,
+      fieldsets,
+      canSubmit,
+      showSaveContinue,
+      showSaveAsNew,
+      showDelete,
+      deleteUrl: objectId ? modelAdmin.getDeleteUrl(objectId) : "",
+      csrf_token: csrfToken,
       csrfToken,
     });
 
@@ -744,215 +853,194 @@ export async function renderChangeForm(
   }
 
   // =========================================================================
-  // POST: Save and redirect
+  // POST: Validate, save via ModelAdmin.saveModel(), and redirect
   // =========================================================================
 
-  if (request.method === "POST") {
-    const formData = await parseFormData(request);
-    const csrfVal = formData["csrfmiddlewaretoken"];
-    const csrfError = await enforceAdminCsrf(
-      request,
-      typeof csrfVal === "string" ? csrfVal : null,
-    );
-    if (csrfError) {
-      return csrfError;
-    }
+  const formData = await parseFormData(request);
+  const csrfVal = formData["csrfmiddlewaretoken"];
+  const csrfError = await enforceAdminCsrf(
+    request,
+    typeof csrfVal === "string" ? csrfVal : null,
+  );
+  if (csrfError) {
+    return csrfError;
+  }
 
-    const { csrfToken } = prepareAdminCsrf(request, urlPrefix);
+  const isSaveAsNew = !isAdd && modelAdmin.saveAsNew &&
+    "_saveasnew" in formData;
+  const isSaveContinue = modelAdmin.saveContinue && "_continue" in formData;
 
-    const validation = await validateFormData(
-      editableFields,
-      formData,
-      readonlyFields,
-    );
-
-    if (!validation.isValid) {
-      // Re-render form with errors
-      const displayValues: Record<string, unknown> = { ...formData };
-      const formHtml = renderFormHtml(
-        editableFields,
-        displayValues,
-        validation.errors,
-        readonlyFields,
-        mediaUrl,
-      );
-      const title = isAdd
-        ? `Add ${meta.verboseName}`
-        : `Change ${meta.verboseName}`;
-
-      const content = buildPageContent({
-        breadcrumbs,
-        title,
-        formAction,
-        formHtml,
-        isAdd,
-        objectId,
-        modelAdmin,
-        modelName,
-        urlPrefix,
-        globalError: "Please correct the errors below.",
-        hasFileFields,
-        csrfToken,
-      });
-
-      const html = baseTemplate({
-        title,
-        siteTitle: adminSite.title,
-        urlPrefix,
-        userEmail,
-        navItems,
-        content,
-        csrfToken,
-      });
-
-      return new Response(html, {
-        status: 422,
-        headers: { "Content-Type": "text/html; charset=utf-8" },
+  let existingInstance: Model | null = null;
+  if (isAdd) {
+    if (!modelAdmin.hasAddPermission(request)) {
+      return new Response("Forbidden: add permission required.", {
+        status: 403,
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
       });
     }
-
-    const result = await saveInstance(
+  } else if (objectId) {
+    existingInstance = await fetchModelInstance(
       modelAdmin,
+      request,
       backend,
-      validation.data,
-      isAdd ? undefined : objectId,
+      objectId,
     );
-
-    if (!result.success) {
-      const displayValues: Record<string, unknown> = { ...formData };
-      const formHtml = renderFormHtml(
-        editableFields,
-        displayValues,
-        {},
-        readonlyFields,
-        mediaUrl,
-      );
-      const title = isAdd
-        ? `Add ${meta.verboseName}`
-        : `Change ${meta.verboseName}`;
-
-      const content = buildPageContent({
-        breadcrumbs,
-        title,
-        formAction,
-        formHtml,
-        isAdd,
-        objectId,
-        modelAdmin,
-        modelName,
-        urlPrefix,
-        globalError: result.error ?? "An error occurred while saving.",
-        hasFileFields,
-        csrfToken,
-      });
-
-      const html = baseTemplate({
-        title,
-        siteTitle: adminSite.title,
-        urlPrefix,
-        userEmail,
-        navItems,
-        content,
-        csrfToken,
-      });
-
-      return new Response(html, {
-        status: 500,
-        headers: { "Content-Type": "text/html; charset=utf-8" },
+    if (!existingInstance) {
+      return new Response("Object not found", { status: 404 });
+    }
+    if (isSaveAsNew) {
+      if (!modelAdmin.hasAddPermission(request)) {
+        return new Response("Forbidden: add permission required.", {
+          status: 403,
+          headers: { "Content-Type": "text/plain; charset=utf-8" },
+        });
+      }
+    } else if (!modelAdmin.hasChangePermission(request, existingInstance)) {
+      return new Response("Forbidden: change permission required.", {
+        status: 403,
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
       });
     }
+  }
 
-    // Redirect to change list on success
-    const redirectUrl = listUrl;
-    return new Response(null, {
-      status: 302,
-      headers: { Location: redirectUrl, "HX-Redirect": redirectUrl },
+  const { csrfToken } = prepareAdminCsrf(request, urlPrefix);
+  const validation = await processAndValidateForm(
+    modelAdmin,
+    editableFields,
+    formData,
+    request,
+    isSaveAsNew ? null : existingInstance,
+  );
+
+  const title = isAdd
+    ? `Add ${meta.verboseName}`
+    : `Change ${meta.verboseName}`;
+  const showDelete = !isAdd && Boolean(objectId) &&
+    modelAdmin.hasDeletePermission(request, existingInstance ?? undefined);
+  const showSaveAsNew = !isAdd && modelAdmin.saveAsNew &&
+    modelAdmin.hasAddPermission(request);
+  const showSaveContinue = modelAdmin.saveContinue;
+
+  if (!validation.isValid) {
+    const existingValues = existingInstance
+      ? serializeInstance(existingInstance, allFields)
+      : {};
+    const displayValues: Record<string, unknown> = {
+      ...existingValues,
+      ...formData,
+    };
+    const fieldsets = buildFieldsetsContext(
+      modelAdmin,
+      allFields,
+      displayValues,
+      validation.errors,
+      isAdd,
+      false,
+      mediaUrl,
+    );
+
+    const html = await renderAdminTemplate("admin/changeform.html", {
+      title,
+      pageTitle: title,
+      siteTitle: adminSite.title,
+      urlPrefix,
+      userEmail,
+      navItems,
+      listUrl,
+      formAction,
+      verboseName: meta.verboseName,
+      verboseNamePlural: meta.verboseNamePlural,
+      breadcrumbCurrent: isAdd ? `Add ${meta.verboseName}` : meta.verboseName,
+      globalError: "Please correct the errors below.",
+      nonFieldErrors: validation.nonFieldErrors,
+      hasFileFields,
+      fieldsets,
+      canSubmit: true,
+      showSaveContinue,
+      showSaveAsNew,
+      showDelete,
+      deleteUrl: objectId ? modelAdmin.getDeleteUrl(objectId) : "",
+      csrf_token: csrfToken,
+      csrfToken,
+    });
+
+    return new Response(html, {
+      status: 422,
+      headers: { "Content-Type": "text/html; charset=utf-8" },
     });
   }
 
-  return new Response("Method not allowed", { status: 405 });
-}
-
-// =============================================================================
-// Page content builder
-// =============================================================================
-
-interface PageContentOptions {
-  breadcrumbs: string;
-  title: string;
-  formAction: string;
-  formHtml: string;
-  isAdd: boolean;
-  objectId?: string;
-  modelAdmin: ModelAdmin;
-  modelName: string;
-  urlPrefix: string;
-  globalError?: string;
-  /** Whether the form contains FileField or ImageField widgets */
-  hasFileFields?: boolean;
-  /** CSRF token to embed as a hidden form input */
-  csrfToken?: string;
-}
-
-function buildPageContent(opts: PageContentOptions): string {
-  const {
-    breadcrumbs,
-    title,
-    formAction,
-    formHtml,
-    isAdd,
-    objectId,
+  // Save as new creates a brand new record (change = false)
+  const targetInstance = isAdd || isSaveAsNew ? null : existingInstance;
+  const result = await saveViaModelAdmin(
     modelAdmin,
-    modelName,
-    urlPrefix,
-    globalError,
-    hasFileFields,
-    csrfToken,
-  } = opts;
+    request,
+    backend,
+    validation.data,
+    targetInstance,
+  );
 
-  const globalErrorHtml = globalError
-    ? `<p class="admin-error-message">${escapeHtml(globalError)}</p>`
-    : "";
+  if (!result.success) {
+    const existingValues = existingInstance
+      ? serializeInstance(existingInstance, allFields)
+      : {};
+    const displayValues: Record<string, unknown> = {
+      ...existingValues,
+      ...formData,
+    };
+    const fieldsets = buildFieldsetsContext(
+      modelAdmin,
+      allFields,
+      displayValues,
+      {},
+      isAdd,
+      false,
+      mediaUrl,
+    );
 
-  const deleteBtn = !isAdd && objectId
-    ? `<a href="${
-      escapeHtml(`${urlPrefix}/${modelName}/${objectId}/delete/`)
-    }" class="admin-btn admin-btn-danger admin-delete-btn">Delete</a>`
-    : "";
+    const html = await renderAdminTemplate("admin/changeform.html", {
+      title,
+      pageTitle: title,
+      siteTitle: adminSite.title,
+      urlPrefix,
+      userEmail,
+      navItems,
+      listUrl,
+      formAction,
+      verboseName: meta.verboseName,
+      verboseNamePlural: meta.verboseNamePlural,
+      breadcrumbCurrent: isAdd ? `Add ${meta.verboseName}` : meta.verboseName,
+      globalError: result.error ?? "An error occurred while saving.",
+      hasFileFields,
+      fieldsets,
+      canSubmit: true,
+      showSaveContinue,
+      showSaveAsNew,
+      showDelete,
+      deleteUrl: objectId ? modelAdmin.getDeleteUrl(objectId) : "",
+      csrf_token: csrfToken,
+      csrfToken,
+    });
 
-  const saveContinue = modelAdmin.saveContinue
-    ? `<input type="submit" name="_continue" value="Save and continue editing" class="admin-btn admin-btn-default">`
-    : "";
+    return new Response(html, {
+      status: 500,
+      headers: { "Content-Type": "text/html; charset=utf-8" },
+    });
+  }
 
-  const saveAsNew = !isAdd && modelAdmin.saveAsNew
-    ? `<input type="submit" name="_saveasnew" value="Save as new" class="admin-btn admin-btn-default">`
-    : "";
+  // Determine redirect target based on _continue / _saveasnew / _save
+  const savedId = result.id ?? objectId;
+  let redirectUrl = listUrl;
+  if (
+    (isSaveContinue || (isSaveAsNew && modelAdmin.saveContinue)) &&
+    savedId !== undefined &&
+    savedId !== null
+  ) {
+    redirectUrl = modelAdmin.getDetailUrl(String(savedId));
+  }
 
-  const enctype = hasFileFields ? ` enctype="multipart/form-data"` : "";
-
-  return `
-  ${breadcrumbs}
-  <div class="admin-changeform">
-    <div class="admin-content-title">
-      <h1>${escapeHtml(title)}</h1>
-    </div>
-
-    ${globalErrorHtml}
-
-    <form method="post" action="${
-    escapeHtml(formAction)
-  }" id="changeform"${enctype}>
-      ${csrfToken ? csrfInputHtml(csrfToken) : ""}
-      <div class="admin-form-fields">
-        ${formHtml}
-      </div>
-
-      <div class="admin-submit-row">
-        <input type="submit" name="_save" value="Save" class="admin-btn admin-btn-primary admin-save-btn">
-        ${saveContinue}
-        ${saveAsNew}
-        ${deleteBtn}
-      </div>
-    </form>
-  </div>`;
+  return new Response(null, {
+    status: 302,
+    headers: { Location: redirectUrl, "HX-Redirect": redirectUrl },
+  });
 }

@@ -281,14 +281,16 @@ Replace stubs and unwired surfaces with real Django/DRF behavior:
    - [x] Add `Http404`, `getObjectOr404()` / `getListOr404()`, DB-level
          pagination in `ListView`, and foundational `Form`/`ModelForm` + editing
          CBVs (`FormView`, `CreateView`, `UpdateView`, `DeleteView`).
-4. **Admin (`@alexi/core/admin`)**
-   - Provide default `admin.site` singleton + `admin.ts` autodiscovery.
-   - Wire `ModelAdmin` hooks (`getQueryset`, `getSearchResults`,
-     `getFilteredQueryset`, `getOrderedQueryset`, `paginate`, `validateForm`,
-     `has*Permission`, `fieldsets`, `readonlyFields`, `saveAsNew`,
-     `saveContinue`, custom `actions`, `saveModel`/`deleteModel`).
-   - Render admin using `@alexi/core/views` templates and authenticate using
-     `@alexi/core/auth` (vendor HTMX locally instead of unpinned `unpkg.com`).
+4. **Admin (`@alexi/core/admin`)** _(Complete)_
+   - [x] Provide default `admin.site` singleton + `admin.ts` autodiscovery.
+   - [x] Wire `ModelAdmin` hooks (`getQueryset`, `getSearchResults`,
+         `getFilteredQueryset`, `getOrderedQueryset`, `paginate`,
+         `validateForm`, `has*Permission`, `fieldsets`, `readonlyFields`,
+         `saveAsNew`, `saveContinue`, custom `actions`,
+         `saveModel`/`deleteModel`).
+   - [x] Render admin using `@alexi/core/views` templates and authenticate using
+         `@alexi/core/auth` (vendor HTMX locally instead of unpinned
+         `unpkg.com`).
 
 ---
 

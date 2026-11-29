@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="auto">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}{{ title }}{% endblock %} | {{ siteTitle }}</title>
+    <!-- Restore saved theme before first paint to avoid flash -->
+    <script>
+      (function () {
+        var t = localStorage.getItem("adminTheme");
+        if (t === "dark" || t === "light") {
+          document.documentElement.setAttribute("data-theme", t);
+        }
+      })();
+    </script>
+    <link rel="stylesheet" href="{{ urlPrefix }}/static/css/admin.css">
+    <script src="{{ urlPrefix }}/static/js/htmx.min.js" defer></script>
+    <script src="{{ urlPrefix }}/static/js/admin.js" defer></script>
+    {% block extrahead %}{% endblock %}
+  </head>
+  <body hx-boost="true">
+    <div class="admin-layout">
+      <!-- Header -->
+      <header class="admin-header">
+        <div class="admin-header-brand">
+          <a href="{{ urlPrefix }}/"
+            class="admin-header-title">{{ siteTitle }}</a>
+        </div>
+        <nav class="admin-header-nav">
+          <button
+            class="admin-theme-toggle"
+            title="Toggle color theme"
+            aria-label="Toggle color theme"
+            onclick="window.adminTheme && window.adminTheme.toggle()"
+          >
+            &#9680;
+          </button>
+          {% if userEmail %}
+            <span class="admin-header-link">{{ userEmail }}</span>
+            <form
+              method="post"
+              action="{{ urlPrefix }}/logout/"
+              class="admin-logout-form"
+              style="display: inline"
+              hx-boost="false"
+            >
+              {% csrf_token %}
+              <button
+                type="submit"
+                class="admin-header-link admin-logout-btn"
+                style="background: none; border: none; cursor: pointer; font: inherit; padding: 0"
+              >
+                Log out
+              </button>
+            </form>
+          {% else %}
+            <a href="{{ urlPrefix }}/login/" class="admin-header-link">Log in</a>
+          {% endif %}
+        </nav>
+      </header>
+
+      <div class="admin-main">
+        <!-- Sidebar -->
+        <nav class="admin-sidebar" aria-label="Admin navigation">
+          <div class="admin-sidebar-nav">
+            {% if navItems %}
+              <div class="admin-sidebar-section">
+                <div class="admin-sidebar-section-title">Navigation</div>
+                {% for item in navItems %}
+                  <a
+                    href="{{ item.url }}"
+                    class="admin-sidebar-item{% if item.active %} active{% endif %}"
+                  >{{ item.name }}</a>
+                {% endfor %}
+              </div>
+            {% endif %}
+          </div>
+        </nav>
+
+        <!-- Content -->
+        <div class="admin-content-wrapper">
+          <main class="admin-content" id="main-content">
+            {% if messages %}
+              {% for m in messages %}
+                <div
+                  class="admin-alert admin-alert-{{ m.level }}"
+                  role="alert"
+                >
+                  {{ m.text }}
+                </div>
+              {% endfor %}
+            {% endif %}
+            {% block content %}{% endblock %}
+          </main>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>

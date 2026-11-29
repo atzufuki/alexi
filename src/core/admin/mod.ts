@@ -32,11 +32,40 @@
  */
 
 // =============================================================================
-// Core Classes
+// Core Classes & Default Singleton
 // =============================================================================
 
-export { AdminSite, register } from "./site.ts";
+import { AdminSite, register, site } from "./site.ts";
+import { ModelAdmin } from "./model_admin.ts";
+import { autodiscover, resetAutodiscover } from "./autodiscover.ts";
+
+export { AdminSite, register, site } from "./site.ts";
 export { ModelAdmin } from "./model_admin.ts";
+export type { AdminActionFn, PaginationResult } from "./model_admin.ts";
+export { autodiscover, resetAutodiscover } from "./autodiscover.ts";
+export type { AutodiscoverOptions } from "./autodiscover.ts";
+
+/**
+ * Django-style `admin` namespace providing `admin.site`, `admin.autodiscover()`,
+ * `admin.register`, `admin.AdminSite`, and `admin.ModelAdmin`.
+ *
+ * @example
+ * ```ts
+ * import { admin, ModelAdmin } from "@alexi/core/admin";
+ * import { Article } from "./models.ts";
+ *
+ * admin.site.register(Article, class ArticleAdmin extends ModelAdmin {
+ *   listDisplay = ["id", "title"];
+ * });
+ * ```
+ */
+export const admin = {
+  site,
+  autodiscover,
+  register,
+  AdminSite,
+  ModelAdmin,
+} as const;
 
 // =============================================================================
 // App Configuration
@@ -45,15 +74,16 @@ export { ModelAdmin } from "./model_admin.ts";
 import type { AppConfig } from "../apps/mod.ts";
 
 /**
- * App configuration for `@alexi/admin`.
+ * App configuration for `@alexi/core/admin`.
  *
  * Add to `INSTALLED_APPS` in your project settings to enable the auto-generated
- * admin panel. Also requires `@alexi/auth` to be installed.
+ * admin panel and automatic `admin.ts` discovery across installed apps.
+ * Also requires `@alexi/core/auth` to be installed.
  *
  * @example
  * ```ts
- * import { AdminConfig } from "@alexi/admin";
- * import { AuthConfig } from "@alexi/auth";
+ * import { AdminConfig } from "@alexi/core/admin";
+ * import { AuthConfig } from "@alexi/core/auth";
  *
  * export const INSTALLED_APPS = [AuthConfig, AdminConfig];
  * ```
@@ -64,6 +94,9 @@ export const AdminConfig: AppConfig = {
   name: "alexi_admin",
   verboseName: "Alexi Admin",
   appPath: new URL("./", import.meta.url).href,
+  async ready(): Promise<void> {
+    await autodiscover();
+  },
 };
 
 // =============================================================================

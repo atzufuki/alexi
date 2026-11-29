@@ -73,6 +73,20 @@ export class AdminSite {
   private _urlPatterns: Map<string, string> | null = null;
 
   /**
+   * Monotonic counter incremented on every register/unregister/clear so
+   * `AdminRouter` / `site.urls` rebuilds its URL table whenever registrations
+   * change (including via `autodiscover()`).
+   */
+  private _registryVersion = 0;
+
+  /**
+   * Current registry mutation counter.
+   */
+  get registryVersion(): number {
+    return this._registryVersion;
+  }
+
+  /**
    * Creates a new AdminSite with the given options.
    *
    * @param options - Site configuration options.
@@ -119,6 +133,7 @@ export class AdminSite {
 
     // Invalidate URL patterns cache
     this._urlPatterns = null;
+    this._registryVersion++;
   }
 
   /**
@@ -129,6 +144,16 @@ export class AdminSite {
   unregister(model: ModelClass): void {
     this._registry.delete(model);
     this._urlPatterns = null;
+    this._registryVersion++;
+  }
+
+  /**
+   * Remove all registered models from this admin site (useful in tests).
+   */
+  clear(): void {
+    this._registry.clear();
+    this._urlPatterns = null;
+    this._registryVersion++;
   }
 
   /**
@@ -374,17 +399,40 @@ export class AdminSite {
 }
 
 // =============================================================================
+// Default AdminSite Singleton
+// =============================================================================
+
+/**
+ * Default global `AdminSite` singleton (mirrors Django's `admin.site`).
+ *
+ * Models registered in app `admin.ts` modules discovered by `autodiscover()`
+ * register onto this singleton by default.
+ *
+ * @example
+ * ```ts
+ * import { admin, ModelAdmin } from "@alexi/core/admin";
+ * import { Article } from "./models.ts";
+ *
+ * admin.site.register(Article, class ArticleAdmin extends ModelAdmin {
+ *   listDisplay = ["id", "title"];
+ * });
+ * ```
+ */
+export const site: AdminSite = new AdminSite();
+
+// =============================================================================
 // Register Decorator
 // =============================================================================
 
 /**
  * Decorator to register a ModelAdmin with an AdminSite.
  *
+ * When `adminSite` is omitted, registers with the default {@link site}
+ * singleton (mirroring Django's `@admin.register(Model)`).
+ *
  * @example
  * ```typescript
- * const site = new AdminSite();
- *
- * @register(Article, site)
+ * @register(Article)
  * class ArticleAdmin extends ModelAdmin {
  *   listDisplay = ["title", "createdAt"];
  * }
@@ -392,9 +440,9 @@ export class AdminSite {
  */
 export function register(
   model: ModelClass,
-  site: AdminSite,
+  adminSite: AdminSite = site,
 ): (target: ModelAdminClass) => void {
   return (target: ModelAdminClass) => {
-    site.register(model, target);
+    adminSite.register(model, target);
   };
 }
