@@ -74,16 +74,27 @@ function getFieldOptions(field: unknown): Record<string, unknown> {
     return {};
   }
   const fieldObj = field as Record<string, unknown>;
+  const opts =
+    (fieldObj.options && typeof fieldObj.options === "object"
+      ? fieldObj.options
+      : {}) as Record<string, unknown>;
   return {
-    maxLength: fieldObj._maxLength ?? fieldObj.maxLength,
-    primaryKey: fieldObj._primaryKey ?? fieldObj.primaryKey,
-    null: fieldObj._null ?? fieldObj.null,
-    blank: fieldObj._blank ?? fieldObj.blank,
-    default: fieldObj._default ?? fieldObj.default,
-    unique: fieldObj._unique ?? fieldObj.unique,
-    dbIndex: fieldObj._dbIndex ?? fieldObj.dbIndex,
-    precision: fieldObj._precision ?? fieldObj.precision,
-    scale: fieldObj._scale ?? fieldObj.scale,
+    maxLength: fieldObj.maxLength ?? opts.maxLength ?? fieldObj._maxLength,
+    primaryKey: opts.primaryKey ?? fieldObj._primaryKey ?? fieldObj.primaryKey,
+    null: opts.null ?? fieldObj._null ?? fieldObj.null,
+    blank: opts.blank ?? fieldObj._blank ?? fieldObj.blank,
+    default: opts.default ?? fieldObj._default ?? fieldObj.default,
+    unique: opts.unique ?? fieldObj._unique ?? fieldObj.unique,
+    dbIndex: opts.dbIndex ?? fieldObj._dbIndex ?? fieldObj.dbIndex,
+    dbColumn: opts.dbColumn ?? fieldObj._dbColumn ?? fieldObj.dbColumn,
+    precision: fieldObj.maxDigits ?? opts.maxDigits ?? fieldObj._precision ??
+      fieldObj.precision,
+    scale: fieldObj.decimalPlaces ?? opts.decimalPlaces ?? fieldObj._scale ??
+      fieldObj.scale,
+    relatedModel: fieldObj.relatedModel ?? opts.relatedModel ??
+      fieldObj._relatedModel,
+    onDelete: fieldObj.onDelete ?? opts.onDelete ?? fieldObj._onDelete,
+    toField: fieldObj.toField ?? opts.toField ?? fieldObj._toField,
   };
 }
 
@@ -424,8 +435,12 @@ export class PostgresMigrationSchemaEditor implements IBackendSchemaEditor {
     fieldType: string,
     field: unknown,
   ): string | null {
+    if (fieldType === "ManyToManyField") {
+      return null;
+    }
+
     const options = getFieldOptions(field);
-    let columnName = fieldName;
+    let columnName = (options.dbColumn as string | undefined) ?? fieldName;
     let sqlType = FIELD_TYPE_MAP[fieldType];
 
     if (!sqlType) {
@@ -434,7 +449,8 @@ export class PostgresMigrationSchemaEditor implements IBackendSchemaEditor {
 
     // Handle ForeignKey column naming
     if (fieldType === "ForeignKey" || fieldType === "OneToOneField") {
-      columnName = `${fieldName}_id`;
+      columnName = (options.dbColumn as string | undefined) ??
+        `${fieldName}_id`;
       sqlType = "INTEGER";
       if (fieldType === "OneToOneField") {
         sqlType += " UNIQUE";
@@ -461,12 +477,21 @@ export class PostgresMigrationSchemaEditor implements IBackendSchemaEditor {
     // Build column definition
     const parts: string[] = [this.quote(columnName), sqlType];
 
+    // PRIMARY KEY (for non-AutoField primary keys like UUIDField, CharField)
+    if (options.primaryKey && !sqlType.includes("PRIMARY KEY")) {
+      parts.push("PRIMARY KEY");
+    }
+
     // Add constraints
     if (options.null === false && !options.primaryKey) {
       parts.push("NOT NULL");
     }
 
-    if (options.unique && !fieldType.includes("AutoField")) {
+    if (
+      options.unique && !options.primaryKey &&
+      !fieldType.includes("AutoField") &&
+      !sqlType.includes("UNIQUE")
+    ) {
       parts.push("UNIQUE");
     }
 

@@ -90,6 +90,25 @@ export interface ParsedFilter {
   negated: boolean;
 }
 
+/**
+ * Connector types for combining Q objects
+ */
+export type QConnector = "AND" | "OR";
+
+/**
+ * Resolved Q object tree for query compilation
+ */
+export interface ResolvedQ {
+  /** Parsed filter conditions at this level (combined with AND before node negation) */
+  conditions: ParsedFilter[];
+  /** Connector for combining children */
+  connector: QConnector;
+  /** Whether this node is negated */
+  negated: boolean;
+  /** Child Q trees */
+  children: ResolvedQ[];
+}
+
 // ============================================================================
 // Ordering
 // ============================================================================
@@ -206,8 +225,10 @@ export type Annotations = Record<string, Aggregation>;
 export interface QueryState<T extends Model> {
   /** Model class being queried */
   model: new () => T;
-  /** Filter conditions */
+  /** Flat AND filter conditions */
   filters: ParsedFilter[];
+  /** Compound Q expression trees (ANDed together with `filters`) */
+  qFilters?: ResolvedQ[];
   /** Ordering specifications */
   ordering: ParsedOrdering[];
   /** Fields to select (empty = all) */
@@ -239,6 +260,7 @@ export function createQueryState<T extends Model>(
   return {
     model,
     filters: [],
+    qFilters: [],
     ordering: [],
     selectFields: [],
     deferFields: [],
@@ -261,6 +283,7 @@ export function cloneQueryState<T extends Model>(
   return {
     model: state.model,
     filters: [...state.filters],
+    qFilters: state.qFilters ? [...state.qFilters] : [],
     ordering: [...state.ordering],
     selectFields: [...state.selectFields],
     deferFields: [...state.deferFields],

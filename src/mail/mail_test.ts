@@ -468,3 +468,217 @@ Deno.test("BaseEmailBackend: Symbol.asyncDispose calls close()", async () => {
   await backend[Symbol.asyncDispose]();
   assertEquals(closeCalled, true);
 });
+
+// =============================================================================
+// Phase 1b Regression Tests (Issue #463)
+// =============================================================================
+
+Deno.test("EmailMessage: message() strips Bcc header from MIME output while keeping recipients()", () => {
+  const msg = new EmailMessage({
+    subject: "Confidential",
+    body: "Hello",
+    fromEmail: "sender@example.com",
+    to: ["to@example.com"],
+    cc: ["cc@example.com"],
+    bcc: ["secret@example.com"],
+    headers: {
+      Bcc: "leaked-extra@example.com",
+      bcc: "leaked-lower@example.com",
+      "X-Custom": "kept",
+    },
+  });
+
+  // Envelope recipients MUST still contain bcc
+  assertEquals(msg.recipients(), [
+    "to@example.com",
+    "cc@example.com",
+    "secret@example.com",
+  ]);
+
+  const raw = msg.message();
+  assertStringIncludes(raw, "To: to@example.com");
+  assertStringIncludes(raw, "Cc: cc@example.com");
+  assertStringIncludes(raw, "X-Custom: kept");
+  assertEquals(
+    raw.toLowerCase().includes("bcc:"),
+    false,
+    `Bcc header must NOT appear in emitted MIME headers:\n${raw}`,
+  );
+  assertEquals(raw.includes("secret@example.com"), false);
+  assertEquals(raw.includes("leaked-extra@example.com"), false);
+  assertEquals(raw.includes("leaked-lower@example.com"), false);
+});
+
+Deno.test("EmailMessage: message() base64-encodes UTF-8 string attachments without throwing", () => {
+  const utf8Content = "Hei maailma — tämä on testi 🎉 日本語";
+  const msg = new EmailMessage({
+    subject: "UTF-8 attachment",
+    body: "See attached.",
+    fromEmail: "f@example.com",
+    to: ["t@example.com"],
+  });
+  msg.attach("notes.txt", utf8Content, "text/plain");
+
+  const raw = msg.message();
+  assertStringIncludes(raw, "Content-Transfer-Encoding: base64");
+
+  // Extract base64 payload from the attachment part and verify round-trip decode
+  const match = raw.match(
+    /Content-Disposition: attachment; filename="notes\.txt"\r\n\r\n([\s\S]+?)\r\n--/,
+  );
+  assertEquals(Boolean(match), true);
+  const b64 = match![1].replace(/\r?\n/g, "");
+  const decodedBytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  const decodedText = new TextDecoder().decode(decodedBytes);
+  assertEquals(decodedText, utf8Content);
+});
+
+Deno.test("EmailMessage: message() base64-encodes large binary Uint8Array attachments (>100KB) without stack overflow", () => {
+  const size = 100 * 1024; // 100 KiB — exceeds JS argument stack limit for spread
+  const binary = new Uint8Array(size);
+  for (let i = 0; i < size; i++) {
+    binary[i] = i & 0xff;
+  }
+
+  const msg = new EmailMessage({
+    subject: "Large binary",
+    body: "Attached binary.",
+    fromEmail: "f@example.com",
+    to: ["t@example.com"],
+  });
+  msg.attach("blob.bin", binary, "application/octet-stream");
+
+  const raw = msg.message();
+  const match = raw.match(
+    /Content-Disposition: attachment; filename="blob\.bin"\r\n\r\n([\s\S]+?)\r\n--/,
+  );
+  assertEquals(Boolean(match), true);
+  const b64 = match![1].replace(/\r?\n/g, "");
+  const decoded = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  assertEquals(decoded.length, binary.length);
+  assertEquals(decoded[0], binary[0]);
+  assertEquals(decoded[size - 1], binary[size - 1]);
+});
+
+Deno.test("SmtpEmailBackend: sendMessages() auto-closes socket (no leak) and delivers Bcc via RCPT TO only", async () => {
+  const { SmtpEmailBackend } = await import("./backends/smtp.ts");
+
+  const listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+  const { port } = listener.addr as Deno.NetAddr;
+
+  const receivedCommands: string[] = [];
+  let receivedData = "";
+  let quitReceived = false;
+
+  const serverDone = (async () => {
+    const conn = await listener.accept();
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+    const reader = conn.readable.getReader();
+    const writer = conn.writable.getWriter();
+
+    const write = async (s: string) => {
+      await writer.write(enc.encode(s));
+    };
+
+    try {
+      await write("220 mock.smtp ESMTP\r\n");
+      let buf = "";
+      let inData = false;
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value);
+
+        while (true) {
+          if (inData) {
+            const endIdx = buf.indexOf("\r\n.\r\n");
+            if (endIdx === -1) break;
+            receivedData = buf.slice(0, endIdx);
+            buf = buf.slice(endIdx + 5);
+            inData = false;
+            await write("250 OK\r\n");
+            continue;
+          }
+
+          const nl = buf.indexOf("\r\n");
+          if (nl === -1) break;
+          const line = buf.slice(0, nl);
+          buf = buf.slice(nl + 2);
+          receivedCommands.push(line);
+
+          if (line.startsWith("EHLO")) {
+            await write("250 mock.smtp\r\n");
+          } else if (
+            line.startsWith("MAIL FROM") || line.startsWith("RCPT TO")
+          ) {
+            await write("250 OK\r\n");
+          } else if (line === "DATA") {
+            inData = true;
+            await write("354 End data with <CR><LF>.<CR><LF>\r\n");
+          } else if (line === "QUIT") {
+            quitReceived = true;
+            await write("221 Bye\r\n");
+            return;
+          } else {
+            await write("250 OK\r\n");
+          }
+        }
+      }
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // ignore
+      }
+      try {
+        writer.releaseLock();
+      } catch {
+        // ignore
+      }
+      try {
+        conn.close();
+      } catch {
+        // ignore
+      }
+    }
+  })();
+
+  try {
+    const backend = new SmtpEmailBackend({
+      host: "127.0.0.1",
+      port,
+      useTls: false,
+      useSsl: false,
+    });
+
+    const msg = new EmailMessage({
+      subject: "SMTP Test",
+      body: "Hello SMTP",
+      fromEmail: "from@example.com",
+      to: ["to@example.com"],
+      bcc: ["bcc-secret@example.com"],
+    });
+
+    // Do NOT call open() manually — sendMessages() must open and close socket
+    const sent = await backend.sendMessages([msg]);
+    assertEquals(sent, 1);
+
+    await serverDone;
+
+    // Socket was cleanly closed with QUIT (proves _openedByUs bug is fixed)
+    assertEquals(quitReceived, true);
+
+    // BCC was delivered in SMTP envelope (RCPT TO)
+    assertEquals(
+      receivedCommands.includes("RCPT TO:<bcc-secret@example.com>"),
+      true,
+    );
+    // BCC was NOT leaked in DATA MIME headers
+    assertEquals(receivedData.toLowerCase().includes("bcc:"), false);
+    assertEquals(receivedData.includes("bcc-secret@example.com"), false);
+  } finally {
+    listener.close();
+  }
+});

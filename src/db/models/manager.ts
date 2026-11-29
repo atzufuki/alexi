@@ -9,12 +9,14 @@
 
 import { Model, ModelRegistry } from "./model.ts";
 import { QuerySet } from "../query/queryset.ts";
+import type { Q } from "../query/q.ts";
 import type { DatabaseBackend } from "../backends/backend.ts";
 import type { FilterConditions, OrderByField } from "../query/types.ts";
 import { getBackend, getBackendByName, isInitialized } from "../setup.ts";
 
 export { Model } from "./model.ts";
 export { QuerySet } from "../query/queryset.ts";
+export type { Q } from "../query/q.ts";
 export type { DatabaseBackend } from "../backends/backend.ts";
 export type { FilterConditions, OrderByField } from "../query/types.ts";
 
@@ -205,27 +207,28 @@ export class Manager<T extends Model> {
   }
 
   /**
-   * Return a QuerySet filtered by the given conditions
+   * Return a QuerySet filtered by the given conditions or Q expression
    *
    * @example
    * ```ts
    * Article.objects.filter({ title__contains: 'TypeScript' })
-   * Article.objects.filter({ createdAt__gte: new Date('2024-01-01') })
+   * Article.objects.filter(new Q({ status: 'draft' }).or(new Q({ featured: true })))
    * ```
    */
-  filter(conditions: FilterConditions<T>): QuerySet<T> {
+  filter(conditions: FilterConditions<T> | Q<T>): QuerySet<T> {
     return this.all().filter(conditions);
   }
 
   /**
-   * Return a QuerySet excluding objects matching the given conditions
+   * Return a QuerySet excluding objects matching the given conditions or Q expression
    *
    * @example
    * ```ts
    * Article.objects.exclude({ status: 'draft' })
+   * Article.objects.exclude(new Q({ status: 'draft' }).or(new Q({ status: 'archived' })))
    * ```
    */
-  exclude(conditions: FilterConditions<T>): QuerySet<T> {
+  exclude(conditions: FilterConditions<T> | Q<T>): QuerySet<T> {
     return this.all().exclude(conditions);
   }
 
@@ -285,7 +288,7 @@ export class Manager<T extends Model> {
    * const article = await Article.objects.get({ slug: 'my-article' });
    * ```
    */
-  async get(conditions: FilterConditions<T>): Promise<T> {
+  async get(conditions: FilterConditions<T> | Q<T>): Promise<T> {
     return this.all().get(conditions);
   }
 
@@ -349,6 +352,9 @@ export class Manager<T extends Model> {
 
     // Insert into database
     const savedData = await backend.insert(instance);
+
+    // Assign _backend BEFORE fromDB() so ForeignKey fields receive it
+    (instance as unknown as { _backend: DatabaseBackend })._backend = backend;
 
     // Update instance with saved data (including auto-generated ID)
     instance.fromDB(savedData);
@@ -517,6 +523,8 @@ export class Manager<T extends Model> {
     const savedDataArray = await backend.bulkInsert(instances);
 
     for (let i = 0; i < instances.length; i++) {
+      (instances[i] as unknown as { _backend: DatabaseBackend })._backend =
+        backend;
       instances[i].fromDB(savedDataArray[i]);
     }
 
@@ -549,7 +557,7 @@ export class Manager<T extends Model> {
    *
    * @returns Number of objects deleted
    */
-  async bulkDelete(conditions?: FilterConditions<T>): Promise<number> {
+  async bulkDelete(conditions?: FilterConditions<T> | Q<T>): Promise<number> {
     let qs = this.all();
     if (conditions) {
       qs = qs.filter(conditions);

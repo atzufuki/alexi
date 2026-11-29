@@ -73,6 +73,24 @@ export interface ModelOperationOptions {
    * ```
    */
   updateFields?: string[];
+
+  /**
+   * Force an `INSERT` operation even if the instance already has a primary key
+   * or was previously persisted.
+   *
+   * Mirrors Django's `Model.save(force_insert=True)`.
+   * Cannot be combined with `forceUpdate` or `updateFields`.
+   */
+  forceInsert?: boolean;
+
+  /**
+   * Force an `UPDATE` operation even if the instance was not hydrated from the
+   * database (`_persisted === false`). Requires a non-null primary key.
+   *
+   * Mirrors Django's `Model.save(force_update=True)`.
+   * Cannot be combined with `forceInsert`.
+   */
+  forceUpdate?: boolean;
 }
 
 // ============================================================================
@@ -854,22 +872,52 @@ export abstract class Model {
   async save(options?: ModelOperationOptions): Promise<this> {
     this._ensureFieldsInitialized();
 
+    const forceInsert = options?.forceInsert === true;
+    const forceUpdate = options?.forceUpdate === true;
+    const hasUpdateFields = Boolean(
+      options?.updateFields && options.updateFields.length > 0,
+    );
+
+    if (forceInsert && forceUpdate) {
+      throw new Error("Cannot specify both forceInsert and forceUpdate");
+    }
+    if (forceInsert && hasUpdateFields) {
+      throw new Error("Cannot forceInsert when updateFields is specified");
+    }
+
     // Validate file fields before persisting
     this._validateFileFields();
 
     const backend = this._resolveBackend(options?.using);
     const pk = this.pk;
+    const hasPk = pk !== null && pk !== undefined;
 
-    if (pk === null || pk === undefined) {
-      // Create new record
+    if (forceInsert) {
       const savedData = await backend.insert(this);
+      this._backend = backend;
       this.fromDB(savedData);
-    } else if (options?.updateFields && options.updateFields.length > 0) {
-      // Partial update — only write the listed fields
-      await backend.partialUpdate(this, options.updateFields);
+    } else if (forceUpdate || hasUpdateFields) {
+      if (!hasPk) {
+        throw new Error(
+          "Cannot update an unsaved model instance without a primary key",
+        );
+      }
+      if (hasUpdateFields) {
+        await backend.partialUpdate(this, options!.updateFields!);
+      } else {
+        await backend.update(this);
+      }
+      this._backend = backend;
+      this._persisted = true;
+    } else if (!this._persisted || !hasPk) {
+      // Create new record (handles auto-generated PKs AND pre-set / UUID PKs)
+      const savedData = await backend.insert(this);
+      this._backend = backend;
+      this.fromDB(savedData);
     } else {
-      // Full update
+      // Full update on an already-persisted instance
       await backend.update(this);
+      this._backend = backend;
     }
 
     this.clearDirty();
@@ -900,6 +948,7 @@ export abstract class Model {
 
     const backend = this._resolveBackend(options?.using);
     await backend.delete(this);
+    this._persisted = false;
   }
 
   /**
@@ -998,6 +1047,7 @@ export abstract class Model {
       throw new Error(`${this.constructor.name} with pk=${pk} does not exist`);
     }
 
+    this._backend = backend;
     this.fromDB(data);
     this.clearDirty();
     return this;

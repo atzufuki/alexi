@@ -312,6 +312,30 @@ Deno.test({
       },
     );
 
+    await t.step(
+      "project/http.ts auto-bootstraps settings for deno serve",
+      async () => {
+        const content = await Deno.readTextFile(
+          `${project.path}/project/http.ts`,
+        );
+        assertEquals(
+          content.includes("getHttpApplication"),
+          true,
+          "project/http.ts should call getHttpApplication",
+        );
+        assertEquals(
+          content.includes("ALEXI_SETTINGS_MODULE"),
+          true,
+          "project/http.ts should respect ALEXI_SETTINGS_MODULE",
+        );
+        assertEquals(
+          content.includes("./settings.ts"),
+          true,
+          "project/http.ts should fall back to ./settings.ts for zero-config deno serve",
+        );
+      },
+    );
+
     await t.step("http.ts is NOT generated at project root", async () => {
       const fullPath = `${project.path}/http.ts`;
       try {

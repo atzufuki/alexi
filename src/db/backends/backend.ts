@@ -15,6 +15,7 @@ import type {
   LookupType,
   ParsedFilter,
   QueryState,
+  ResolvedQ,
 } from "../query/types.ts";
 
 export { Model } from "../models/model.ts";
@@ -24,6 +25,7 @@ export type {
   LookupType,
   ParsedFilter,
   QueryState,
+  ResolvedQ,
 } from "../query/types.ts";
 
 // ============================================================================
@@ -400,6 +402,31 @@ export abstract class DatabaseBackend {
   // ============================================================================
 
   /**
+   * Get the database column name of the model's primary key field.
+   * Defaults to `"id"` if the model declares no explicit primary key field.
+   */
+  protected getPrimaryKeyColumn<T extends Model>(instance: T): string {
+    const pkField = instance.getPrimaryKeyField();
+    return pkField?.getColumnName() ?? "id";
+  }
+
+  /**
+   * Map a model field name to its database column name (e.g. ForeignKey
+   * `"author"` → `"author_id"`, or custom `dbColumn`).
+   */
+  protected resolveFieldColumnName<T extends Model>(
+    instance: T,
+    fieldName: string,
+  ): string {
+    const modelFields = instance.getFields();
+    const field = modelFields[fieldName];
+    if (field) {
+      return field.getColumnName();
+    }
+    return fieldName;
+  }
+
+  /**
    * Apply filter conditions to check if a record matches
    * Used by NoSQL backends that filter in memory
    */
@@ -424,6 +451,84 @@ export abstract class DatabaseBackend {
     }
 
     return true;
+  }
+
+  /**
+   * Recursively evaluate a ResolvedQ expression tree against a record.
+   * Used by NoSQL backends that filter in memory.
+   */
+  protected matchesResolvedQ(
+    record: Record<string, unknown>,
+    node: ResolvedQ,
+  ): boolean {
+    const results: boolean[] = [];
+
+    if (node.conditions.length > 0) {
+      results.push(this.matchesFilters(record, node.conditions));
+    }
+
+    for (const child of node.children) {
+      if (child.conditions.length === 0 && child.children.length === 0) {
+        continue;
+      }
+      results.push(this.matchesResolvedQ(record, child));
+    }
+
+    if (results.length === 0) {
+      return true;
+    }
+
+    const matched = node.connector === "OR"
+      ? results.some(Boolean)
+      : results.every(Boolean);
+
+    return node.negated ? !matched : matched;
+  }
+
+  /**
+   * Check whether a record matches both flat AND filters and compound Q trees.
+   */
+  protected matchesQueryFilters(
+    record: Record<string, unknown>,
+    filters: ParsedFilter[],
+    qFilters?: ResolvedQ[],
+  ): boolean {
+    if (!this.matchesFilters(record, filters)) {
+      return false;
+    }
+    if (qFilters && qFilters.length > 0) {
+      for (const node of qFilters) {
+        if (!this.matchesResolvedQ(record, node)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Recursively resolve nested FK lookups inside ResolvedQ trees.
+   */
+  protected async resolveNestedQFilters<T extends Model>(
+    modelClass: new () => T,
+    qFilters: ResolvedQ[],
+  ): Promise<ResolvedQ[]> {
+    const resolved: ResolvedQ[] = [];
+    for (const node of qFilters) {
+      const conditions = node.conditions.length > 0
+        ? await this.resolveNestedFilters(modelClass, node.conditions)
+        : [];
+      const children = node.children.length > 0
+        ? await this.resolveNestedQFilters(modelClass, node.children)
+        : [];
+      resolved.push({
+        conditions,
+        connector: node.connector,
+        negated: node.negated,
+        children,
+      });
+    }
+    return resolved;
   }
 
   /**
@@ -688,8 +793,7 @@ export abstract class DatabaseBackend {
     const records = await this.executeSimpleFilter(tableName, [filter]);
 
     // Extract primary keys
-    const pkField = instance.getPrimaryKeyField();
-    const pkName = pkField?.name ?? "id";
+    const pkName = this.getPrimaryKeyColumn(instance);
 
     return records.map((r) => r[pkName]);
   }
@@ -734,8 +838,7 @@ export abstract class DatabaseBackend {
 
     const records = await this.executeSimpleFilter(tableName, filters);
 
-    const pkField = instance.getPrimaryKeyField();
-    const pkName = pkField?.name ?? "id";
+    const pkName = this.getPrimaryKeyColumn(instance);
 
     return records.map((r) => r[pkName]);
   }
@@ -864,18 +967,22 @@ export abstract class DatabaseBackend {
   }
 
   /**
-   * Sort records by ordering specifications
+   * Sort records by ordering specifications (optionally reversed)
    */
   protected sortRecords(
     records: Record<string, unknown>[],
     ordering: { field: string; direction: "ASC" | "DESC" }[],
+    reversed = false,
   ): Record<string, unknown>[] {
     if (ordering.length === 0) {
-      return records;
+      return reversed ? [...records].reverse() : records;
     }
 
     return [...records].sort((a, b) => {
       for (const { field, direction } of ordering) {
+        const effectiveDirection = reversed
+          ? (direction === "ASC" ? "DESC" : "ASC")
+          : direction;
         const aValue = this.getNestedValue(a, field);
         const bValue = this.getNestedValue(b, field);
 
@@ -896,12 +1003,40 @@ export abstract class DatabaseBackend {
         }
 
         if (comparison !== 0) {
-          return direction === "DESC" ? -comparison : comparison;
+          return effectiveDirection === "DESC" ? -comparison : comparison;
         }
       }
 
       return 0;
     });
+  }
+
+  /**
+   * Deduplicate records according to `distinctFields` (used by NoSQL backends).
+   */
+  protected applyDistinct(
+    records: Record<string, unknown>[],
+    distinctFields: string[],
+  ): Record<string, unknown>[] {
+    if (distinctFields.length === 0) {
+      return records;
+    }
+
+    const seen = new Set<string>();
+    const result: Record<string, unknown>[] = [];
+    const allFields = distinctFields.length === 1 && distinctFields[0] === "*";
+
+    for (const record of records) {
+      const key = allFields
+        ? JSON.stringify(record)
+        : JSON.stringify(distinctFields.map((f) => record[f]));
+      if (!seen.has(key)) {
+        seen.add(key);
+        result.push(record);
+      }
+    }
+
+    return result;
   }
 
   /**

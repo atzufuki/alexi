@@ -235,52 +235,90 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
    * ```
    */
   filter(conditions: FilterConditions<T> | Q<T>): QuerySet<T> {
+    const { filters, qFilters } = this._resolveConditions(conditions);
+
     // If we have fetched data, apply in-memory filtering
     if (this._isFetched && this._cache !== null) {
-      const filters = this._parseConditions(conditions);
-      const filteredCache = this._applyInMemoryFilters(this._cache, filters);
+      const filteredCache = this._applyInMemoryFilters(
+        this._cache,
+        filters,
+        qFilters,
+      );
       return QuerySet._fromState(
         cloneQueryState(this._state),
         this._backend,
         filteredCache,
         true,
+        this._isEmpty,
       );
     }
 
     // Otherwise, add to query state for database execution
     return this._clone((state) => {
-      const filters = this._parseConditions(conditions);
       state.filters.push(...filters);
+      if (qFilters.length > 0) {
+        state.qFilters = [...(state.qFilters ?? []), ...qFilters];
+      }
     });
   }
 
   /**
    * Exclude objects matching the given conditions
    *
+   * Multi-field plain objects follow Django / De Morgan semantics:
+   * `exclude({ a: 1, b: 2 })` excludes rows where `a = 1 AND b = 2`,
+   * which is equivalent to `NOT (a = 1 AND b = 2)`.
+   *
    * @example
    * ```ts
    * qs.exclude({ status: 'draft' })
+   * qs.exclude({ status: 'draft', views__lt: 10 })
+   * qs.exclude(new Q({ status: 'draft' }).or(new Q({ status: 'archived' })))
    * ```
    */
   exclude(conditions: FilterConditions<T> | Q<T>): QuerySet<T> {
-    return this._clone((state) => {
-      const filters = this._parseConditions(conditions);
-      // Mark all filters as negated
-      for (const filter of filters) {
-        filter.negated = true;
-      }
-      state.filters.push(...filters);
-    });
+    const qObj = conditions instanceof Q
+      ? conditions.not()
+      : new Q<T>(conditions).not();
+    return this.filter(qObj);
   }
 
   /**
-   * Parse filter conditions into ParsedFilter objects
+   * Resolve filter conditions (plain object or Q tree) into flat AND filters
+   * and/or compound ResolvedQ trees with ForeignKey column translation applied.
    */
-  private _parseConditions(
+  private _resolveConditions(
     conditions: FilterConditions<T> | Q<T>,
-  ): ParsedFilter[] {
+  ): { filters: ParsedFilter[]; qFilters: ResolvedQ[] } {
     if (conditions instanceof Q) {
-      return conditions.toParsedFilters();
+      if (conditions.isEmpty) {
+        return { filters: [], qFilters: [] };
+      }
+
+      const resolved = conditions.resolve((field) =>
+        this._getColumnNameForField(field)
+      );
+
+      // Simple leaf node without children can be flattened into state.filters
+      // unless it's a negated multi-condition group (which requires NOT (a AND b)).
+      if (resolved.children.length === 0) {
+        if (resolved.conditions.length === 0) {
+          return { filters: [], qFilters: [] };
+        }
+        if (!resolved.negated) {
+          return { filters: resolved.conditions, qFilters: [] };
+        }
+        if (resolved.conditions.length === 1) {
+          return {
+            filters: [{ ...resolved.conditions[0], negated: true }],
+            qFilters: [],
+          };
+        }
+        // Negated multi-condition group: keep as ResolvedQ so NOT (a AND b) is preserved
+        return { filters: [], qFilters: [resolved] };
+      }
+
+      return { filters: [], qFilters: [resolved] };
     }
 
     const filters: ParsedFilter[] = [];
@@ -290,7 +328,7 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
       filters.push(parsed);
     }
 
-    return filters;
+    return { filters, qFilters: [] };
   }
 
   /**
@@ -350,9 +388,14 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
   }
 
   /**
-   * Apply filters to an in-memory array of model instances
+   * Apply filters (flat AND filters + compound Q trees) to an in-memory array
+   * of model instances
    */
-  private _applyInMemoryFilters(items: T[], filters: ParsedFilter[]): T[] {
+  private _applyInMemoryFilters(
+    items: T[],
+    filters: ParsedFilter[],
+    qFilters: ResolvedQ[] = [],
+  ): T[] {
     return items.filter((item) => {
       for (const filter of filters) {
         const matches = this._matchesFilter(item, filter);
@@ -360,8 +403,49 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
           return false;
         }
       }
+      for (const qNode of qFilters) {
+        if (!this._matchesResolvedQ(item, qNode)) {
+          return false;
+        }
+      }
       return true;
     });
+  }
+
+  /**
+   * Recursively evaluate a ResolvedQ expression tree against an in-memory instance
+   */
+  private _matchesResolvedQ(item: T, node: ResolvedQ): boolean {
+    const results: boolean[] = [];
+
+    if (node.conditions.length > 0) {
+      let ownMatches = true;
+      for (const filter of node.conditions) {
+        const matches = this._matchesFilter(item, filter);
+        if (filter.negated ? matches : !matches) {
+          ownMatches = false;
+          break;
+        }
+      }
+      results.push(ownMatches);
+    }
+
+    for (const child of node.children) {
+      if (child.conditions.length === 0 && child.children.length === 0) {
+        continue;
+      }
+      results.push(this._matchesResolvedQ(item, child));
+    }
+
+    if (results.length === 0) {
+      return true;
+    }
+
+    const matched = node.connector === "OR"
+      ? results.some(Boolean)
+      : results.every(Boolean);
+
+    return node.negated ? !matched : matched;
   }
 
   /**
@@ -531,6 +615,7 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
   orderBy(...fields: OrderByField<T>[]): QuerySet<T> {
     return this._clone((state) => {
       state.ordering = fields.map((field) => this._parseOrdering(field));
+      state.reversed = false;
     });
   }
 
@@ -554,13 +639,21 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
    * Reverse the ordering of the QuerySet
    */
   reverse(): QuerySet<T> {
+    if (this._isFetched && this._cache !== null) {
+      const newState = cloneQueryState(this._state);
+      newState.reversed = !newState.reversed;
+      return QuerySet._fromState(
+        newState,
+        this._backend,
+        [...this._cache].reverse(),
+        true,
+        this._isEmpty,
+      );
+    }
+
     return this._clone((state) => {
+      // Only toggle `reversed`; query builders / backends apply the flip once.
       state.reversed = !state.reversed;
-      // Also reverse existing orderings
-      state.ordering = state.ordering.map((o) => ({
-        field: o.field,
-        direction: o.direction === "ASC" ? "DESC" : "ASC",
-      }));
     });
   }
 
@@ -637,7 +730,7 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
    */
   distinct(...fields: (keyof T | string)[]): QuerySet<T> {
     return this._clone((state) => {
-      state.distinctFields = fields as string[];
+      state.distinctFields = fields.length > 0 ? (fields as string[]) : ["*"];
     });
   }
 
@@ -889,12 +982,26 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
     const relatedModelClass = firstField.getRelatedModel();
     if (!relatedModelClass) return;
 
+    // Determine the target column on the related model (usually its PK column)
+    const sampleRelated = new relatedModelClass();
+    const relatedPkCol = sampleRelated.getPrimaryKeyField()?.getColumnName() ??
+      "id";
+    const lookupCol = firstField.toField && firstField.toField !== "id"
+      ? firstField.toField
+      : relatedPkCol;
+
     // Fetch all related objects in one query
     const relatedData = await backend.execute({
       model: relatedModelClass,
       filters: [
-        { field: "id", lookup: "in", value: Array.from(ids), negated: false },
+        {
+          field: lookupCol,
+          lookup: "in",
+          value: Array.from(ids),
+          negated: false,
+        },
       ],
+      qFilters: [],
       ordering: [],
       limit: null,
       offset: null,
@@ -915,10 +1022,11 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
     const relatedInstances: Model[] = [];
     for (const data of relatedData) {
       const relatedInstance = new relatedModelClass();
-      // deno-lint-ignore no-explicit-any
-      (relatedInstance as any).fromDB(data);
+      // Assign _backend BEFORE fromDB() so ForeignKey fields receive it
       // deno-lint-ignore no-explicit-any
       (relatedInstance as any)._backend = backend;
+      // deno-lint-ignore no-explicit-any
+      (relatedInstance as any).fromDB(data);
       const pk = relatedInstance.pk;
       if (pk !== null && pk !== undefined) {
         relatedMap.set(String(pk), relatedInstance);
@@ -975,7 +1083,7 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
    * @throws DoesNotExist if no object matches
    * @throws MultipleObjectsReturned if more than one object matches
    */
-  async get(conditions?: FilterConditions<T>): Promise<T> {
+  async get(conditions?: FilterConditions<T> | Q<T>): Promise<T> {
     let qs: QuerySet<T> = this;
 
     if (conditions) {
@@ -1287,9 +1395,12 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
    */
   private _hydrate(data: Record<string, unknown>): T {
     const instance = new this._state.model();
+    const backend = this._backend ??
+      (isInitialized() ? getBackend() : undefined);
+    // Assign _backend BEFORE fromDB() so ForeignKey fields receive the backend
+    // reference for lazy .fetch() calls.
+    (instance as unknown as { _backend?: DatabaseBackend })._backend = backend;
     instance.fromDB(data);
-    (instance as unknown as { _backend: DatabaseBackend })._backend = this
-      ._backend!;
     return instance;
   }
 

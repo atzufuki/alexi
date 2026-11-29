@@ -15,6 +15,7 @@ import type {
   ParsedFilter,
   ParsedOrdering,
   QueryState,
+  ResolvedQ,
 } from "../../query/types.ts";
 import { LOOKUP_OPERATORS } from "./types.ts";
 
@@ -39,12 +40,22 @@ export class PostgresQueryBuilder<T extends Model> {
   }
 
   /**
-   * Get table name from model metadata
+   * Get table name from model metadata, unified with `Model.getTableName()`.
    */
   private getTableName(model: new () => T): string {
-    const instance = new model();
-    const meta = (model as unknown as { meta?: { dbTable?: string } }).meta;
-    return meta?.dbTable ?? instance.constructor.name.toLowerCase();
+    const modelClass = model as unknown as typeof Model;
+    if (typeof modelClass.getTableName === "function") {
+      return modelClass.getTableName();
+    }
+    return new model().getTableName();
+  }
+
+  /**
+   * Get the primary key column name for the queried model.
+   */
+  private getPrimaryKeyColumn(): string {
+    const instance = new this.state.model();
+    return instance.getPrimaryKeyField()?.getColumnName() ?? "id";
   }
 
   /**
@@ -201,18 +212,29 @@ export class PostgresQueryBuilder<T extends Model> {
         const field = (instance as Record<string, unknown>)[part];
 
         if (field && typeof field === "object" && "relatedModel" in field) {
-          const relatedModelName =
-            (field as { relatedModel: string }).relatedModel;
-          const relatedModel = registry.get(relatedModelName);
+          const relatedRef =
+            (field as { relatedModel: string | (new () => Model) })
+              .relatedModel;
+          const relatedModel = typeof relatedRef === "string"
+            ? registry.get(relatedRef)
+            : relatedRef;
 
           if (relatedModel) {
             const relatedTable = this.getRelatedTableName(relatedModel);
             const joinAlias = `${currentAlias}_${part}`;
-            const fkColumn = `${part}_id`;
+            const colFn = (field as unknown as {
+              getColumnName?: () => string;
+            }).getColumnName;
+            const fkColumn = typeof colFn === "function"
+              ? colFn.call(field)
+              : `${part}_id`;
+            const relatedPkCol = new relatedModel()
+              .getPrimaryKeyField()
+              ?.getColumnName() ?? "id";
 
             joins.push(
               `LEFT JOIN "${this.schema}"."${relatedTable}" AS "${joinAlias}" ` +
-                `ON "${currentAlias}"."${fkColumn}" = "${joinAlias}"."id"`,
+                `ON "${currentAlias}"."${fkColumn}" = "${joinAlias}"."${relatedPkCol}"`,
             );
 
             currentModel = relatedModel as new () => T;
@@ -226,25 +248,78 @@ export class PostgresQueryBuilder<T extends Model> {
   }
 
   /**
-   * Get table name from a model class
+   * Get table name from a model class, unified with `Model.getTableName()`.
    */
   private getRelatedTableName(model: new () => Model): string {
-    const meta = (model as unknown as { meta?: { dbTable?: string } }).meta;
-    return meta?.dbTable ?? model.name.toLowerCase();
+    const modelClass = model as unknown as typeof Model;
+    if (typeof modelClass.getTableName === "function") {
+      return modelClass.getTableName();
+    }
+    return new model().getTableName();
   }
 
   /**
-   * Build WHERE clause from filters
+   * Build WHERE clause from filters and compound Q trees
    */
   private buildWhere(): string | null {
-    if (this.state.filters.length === 0) {
+    const parts: string[] = [];
+
+    for (const filter of this.state.filters) {
+      parts.push(this.buildCondition(filter));
+    }
+
+    if (this.state.qFilters && this.state.qFilters.length > 0) {
+      for (const qNode of this.state.qFilters) {
+        const sql = this.buildResolvedQ(qNode);
+        if (sql) {
+          parts.push(sql);
+        }
+      }
+    }
+
+    return parts.length > 0 ? parts.join(" AND ") : null;
+  }
+
+  /**
+   * Recursively compile a ResolvedQ expression tree into SQL.
+   */
+  private buildResolvedQ(node: ResolvedQ): string | null {
+    if (node.children.length === 0) {
+      if (node.conditions.length === 0) {
+        return null;
+      }
+      const conds = node.conditions.map((f) => this.buildCondition(f));
+      if (conds.length === 1) {
+        return node.negated ? `NOT (${conds[0]})` : conds[0];
+      }
+      const joined = conds.join(" AND ");
+      return node.negated ? `NOT (${joined})` : `(${joined})`;
+    }
+
+    const parts: string[] = [];
+
+    if (node.conditions.length > 0) {
+      const conds = node.conditions.map((f) => this.buildCondition(f));
+      parts.push(conds.length === 1 ? conds[0] : `(${conds.join(" AND ")})`);
+    }
+
+    for (const child of node.children) {
+      const childSql = this.buildResolvedQ(child);
+      if (childSql) {
+        parts.push(childSql);
+      }
+    }
+
+    if (parts.length === 0) {
       return null;
     }
 
-    const conditions = this.state.filters.map((filter) =>
-      this.buildCondition(filter)
-    );
-    return conditions.join(" AND ");
+    if (parts.length === 1) {
+      return node.negated ? `NOT (${parts[0]})` : parts[0];
+    }
+
+    const joined = parts.join(` ${node.connector} `);
+    return node.negated ? `NOT (${joined})` : `(${joined})`;
   }
 
   /**
@@ -377,6 +452,9 @@ export class PostgresQueryBuilder<T extends Model> {
     let ordering = this.state.ordering;
 
     if (ordering.length === 0) {
+      if (this.state.reversed) {
+        return `${this.quote(this.getPrimaryKeyColumn())} DESC`;
+      }
       return null;
     }
 

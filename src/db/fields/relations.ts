@@ -57,9 +57,11 @@ export interface RelatedQuerySetLike<T> extends AsyncIterable<T> {
   /** Use a named backend or backend-like object for subsequent operations. */
   using(backend: string | object): RelatedQuerySetLike<T>;
   /** Apply additional filter conditions to the related queryset. */
-  filter(filters: Record<string, unknown>): RelatedQuerySetLike<T>;
+  // deno-lint-ignore no-explicit-any
+  filter(filters: Record<string, unknown> | any): RelatedQuerySetLike<T>;
   /** Exclude objects matching the provided conditions. */
-  exclude(filters: Record<string, unknown>): RelatedQuerySetLike<T>;
+  // deno-lint-ignore no-explicit-any
+  exclude(filters: Record<string, unknown> | any): RelatedQuerySetLike<T>;
   /** Return the first related object, if any. */
   first(): Promise<T | null>;
   /** Return the last related object, if any. */
@@ -343,10 +345,11 @@ export class ForeignKey<T> extends Field<T> {
     const data = await backend.getById(modelClass, this._foreignKeyId);
     if (data) {
       const instance = new modelClass();
-      // deno-lint-ignore no-explicit-any
-      (instance as any).fromDB(data);
+      // Assign _backend BEFORE fromDB() so nested ForeignKey fields receive it
       // deno-lint-ignore no-explicit-any
       (instance as any)._backend = backend;
+      // deno-lint-ignore no-explicit-any
+      (instance as any).fromDB(data);
       this._relatedInstance = instance;
       this._isLoaded = true;
       return instance;
@@ -998,7 +1001,8 @@ export class RelatedManager<T extends Model = Model> {
    * const filtered = await role.roleCompetences.filter({ level: 3 }).fetch();
    * ```
    */
-  filter(filters: Record<string, unknown>): RelatedQuerySetLike<T> {
+  // deno-lint-ignore no-explicit-any
+  filter(filters: Record<string, unknown> | any): RelatedQuerySetLike<T> {
     return this.all().filter(filters);
   }
 
@@ -1008,7 +1012,8 @@ export class RelatedManager<T extends Model = Model> {
    * @param filters - Exclusion conditions
    * @returns Filtered QuerySet
    */
-  exclude(filters: Record<string, unknown>): RelatedQuerySetLike<T> {
+  // deno-lint-ignore no-explicit-any
+  exclude(filters: Record<string, unknown> | any): RelatedQuerySetLike<T> {
     return this.all().exclude(filters);
   }
 

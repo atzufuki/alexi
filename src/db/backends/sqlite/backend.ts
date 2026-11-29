@@ -346,11 +346,14 @@ export class SQLiteBackend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
+    const pkCol = this.getPrimaryKeyColumn(instance);
     const data = this.prepareData(instance.toDB());
 
-    // Omit null/undefined id to let SQLite AUTOINCREMENT assign it.
-    if (data.id === null || data.id === undefined) {
-      delete data.id;
+    // Omit null/undefined PK to let SQLite AUTOINCREMENT assign it.
+    const explicitPk = data[pkCol];
+    const hasExplicitPk = explicitPk !== null && explicitPk !== undefined;
+    if (!hasExplicitPk) {
+      delete data[pkCol];
     }
 
     const compiled = SQLiteQueryBuilder.buildInsert(tableName, data);
@@ -361,14 +364,24 @@ export class SQLiteBackend extends DatabaseBackend {
 
     this.db.exec(compiled.sql!, compiled.params);
 
-    // Retrieve the auto-generated row id.
-    const lastId = this.db.lastInsertRowId;
-    const rows: Record<string, unknown>[] = this.db.prepare(
-      `SELECT * FROM "${tableName}" WHERE rowid = ?`,
-    ).all(lastId);
+    // Retrieve the inserted row (by explicit PK if provided, else by rowid).
+    let rows: Record<string, unknown>[];
+    let fallback: Record<string, unknown>;
+    if (hasExplicitPk) {
+      rows = this.db.prepare(
+        `SELECT * FROM "${tableName}" WHERE "${pkCol}" = ?`,
+      ).all(explicitPk);
+      fallback = { ...data };
+    } else {
+      const lastId = this.db.lastInsertRowId;
+      rows = this.db.prepare(
+        `SELECT * FROM "${tableName}" WHERE rowid = ?`,
+      ).all(lastId);
+      fallback = { ...data, [pkCol]: lastId };
+    }
 
     return this.processRow(
-      rows[0] ?? { ...data, id: lastId },
+      rows[0] ?? fallback,
       instance.constructor as new () => T,
     );
   }
@@ -380,16 +393,22 @@ export class SQLiteBackend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
+    const pkCol = this.getPrimaryKeyColumn(instance);
     const data = this.prepareData(instance.toDB());
-    const id = data.id;
+    const id = data[pkCol];
 
     if (id === null || id === undefined) {
       throw new Error("Cannot update a record without an ID");
     }
 
-    delete data.id;
+    delete data[pkCol];
 
-    const compiled = SQLiteQueryBuilder.buildUpdate(tableName, id, data);
+    const compiled = SQLiteQueryBuilder.buildUpdate(
+      tableName,
+      id,
+      data,
+      pkCol,
+    );
 
     if (this._debug) {
       console.log("[SQLiteBackend] Update:", compiled.sql, compiled.params);
@@ -412,24 +431,34 @@ export class SQLiteBackend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
+    const pkCol = this.getPrimaryKeyColumn(instance);
     const fullData = this.prepareData(instance.toDB());
-    const id = fullData.id;
+    const id = fullData[pkCol];
 
     if (id === null || id === undefined) {
       throw new Error("Cannot update a record without an ID");
     }
 
-    // Keep only the requested fields.
+    // Keep only the requested fields, mapping model field names to column names
+    // (e.g. ForeignKey "author" -> "author_id").
     const data: Record<string, unknown> = {};
-    for (const field of fields) {
-      if (field in fullData) {
-        data[field] = fullData[field];
+    for (const fieldName of fields) {
+      const colName = this.resolveFieldColumnName(instance, fieldName);
+      if (colName !== pkCol && colName in fullData) {
+        data[colName] = fullData[colName];
+      } else if (fieldName !== pkCol && fieldName in fullData) {
+        data[fieldName] = fullData[fieldName];
       }
     }
 
     if (Object.keys(data).length === 0) return;
 
-    const compiled = SQLiteQueryBuilder.buildUpdate(tableName, id, data);
+    const compiled = SQLiteQueryBuilder.buildUpdate(
+      tableName,
+      id,
+      data,
+      pkCol,
+    );
 
     if (this._debug) {
       console.log(
@@ -450,13 +479,14 @@ export class SQLiteBackend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
+    const pkCol = this.getPrimaryKeyColumn(instance);
     const id = instance.pk;
 
     if (id === null || id === undefined) {
       throw new Error("Cannot delete a record without an ID");
     }
 
-    const compiled = SQLiteQueryBuilder.buildDelete(tableName, id);
+    const compiled = SQLiteQueryBuilder.buildDelete(tableName, id, pkCol);
 
     if (this._debug) {
       console.log("[SQLiteBackend] Delete:", compiled.sql, compiled.params);
@@ -523,22 +553,35 @@ export class SQLiteBackend extends DatabaseBackend {
     try {
       for (const instance of instances) {
         const tableName = instance.getTableName();
+        const pkCol = this.getPrimaryKeyColumn(instance);
         const data = this.prepareData(instance.toDB());
 
-        if (data.id === null || data.id === undefined) {
-          delete data.id;
+        const explicitPk = data[pkCol];
+        const hasExplicitPk = explicitPk !== null && explicitPk !== undefined;
+        if (!hasExplicitPk) {
+          delete data[pkCol];
         }
 
         const compiled = SQLiteQueryBuilder.buildInsert(tableName, data);
         this.db.exec(compiled.sql!, compiled.params);
 
-        const lastId = this.db.lastInsertRowId;
-        const rows: Record<string, unknown>[] = this.db.prepare(
-          `SELECT * FROM "${tableName}" WHERE rowid = ?`,
-        ).all(lastId);
+        let rows: Record<string, unknown>[];
+        let fallback: Record<string, unknown>;
+        if (hasExplicitPk) {
+          rows = this.db.prepare(
+            `SELECT * FROM "${tableName}" WHERE "${pkCol}" = ?`,
+          ).all(explicitPk);
+          fallback = { ...data };
+        } else {
+          const lastId = this.db.lastInsertRowId;
+          rows = this.db.prepare(
+            `SELECT * FROM "${tableName}" WHERE rowid = ?`,
+          ).all(lastId);
+          fallback = { ...data, [pkCol]: lastId };
+        }
         results.push(
           this.processRow(
-            rows[0] ?? { ...data, id: lastId },
+            rows[0] ?? fallback,
             instance.constructor as new () => T,
           ),
         );
@@ -553,19 +596,20 @@ export class SQLiteBackend extends DatabaseBackend {
   }
 
   /**
-   * Update multiple model instances in a single transaction.
+   * Update multiple model instances in a single transaction, writing only
+   * the specified `fields`.
    *
    * @param instances - The model instances to update.
-   * @param _fields - (Unused in SQLite; all fields are updated.)
+   * @param fields - Model property names of the fields to update.
    * @returns The number of successfully updated records.
    */
   async bulkUpdate<T extends Model>(
     instances: T[],
-    _fields: string[],
+    fields: string[],
   ): Promise<number> {
     this.ensureConnected();
 
-    if (instances.length === 0) return 0;
+    if (instances.length === 0 || fields.length === 0) return 0;
 
     let count = 0;
 
@@ -573,12 +617,28 @@ export class SQLiteBackend extends DatabaseBackend {
     try {
       for (const instance of instances) {
         const tableName = instance.getTableName();
-        const data = this.prepareData(instance.toDB());
-        const id = data.id;
+        const pkCol = this.getPrimaryKeyColumn(instance);
+        const fullData = this.prepareData(instance.toDB());
+        const id = fullData[pkCol];
 
         if (id !== null && id !== undefined) {
-          delete data.id;
-          const compiled = SQLiteQueryBuilder.buildUpdate(tableName, id, data);
+          const updateData: Record<string, unknown> = {};
+          for (const fieldName of fields) {
+            const colName = this.resolveFieldColumnName(instance, fieldName);
+            if (colName !== pkCol && colName in fullData) {
+              updateData[colName] = fullData[colName];
+            } else if (fieldName !== pkCol && fieldName in fullData) {
+              updateData[fieldName] = fullData[fieldName];
+            }
+          }
+          if (Object.keys(updateData).length === 0) continue;
+
+          const compiled = SQLiteQueryBuilder.buildUpdate(
+            tableName,
+            id,
+            updateData,
+            pkCol,
+          );
           this.db.exec(compiled.sql!, compiled.params);
           count++;
         }
@@ -837,9 +897,10 @@ export class SQLiteBackend extends DatabaseBackend {
 
     const instance = new model();
     const tableName = instance.getTableName();
+    const pkCol = this.getPrimaryKeyColumn(instance);
 
     const rows: Record<string, unknown>[] = this.db.prepare(
-      `SELECT * FROM "${tableName}" WHERE id = ?`,
+      `SELECT * FROM "${tableName}" WHERE "${pkCol}" = ?`,
     ).all(id);
 
     await Promise.resolve();
@@ -861,9 +922,10 @@ export class SQLiteBackend extends DatabaseBackend {
 
     const instance = new model();
     const tableName = instance.getTableName();
+    const pkCol = this.getPrimaryKeyColumn(instance);
 
     const rows: Array<{ cnt: number }> = this.db.prepare(
-      `SELECT COUNT(*) AS cnt FROM "${tableName}" WHERE id = ?`,
+      `SELECT COUNT(*) AS cnt FROM "${tableName}" WHERE "${pkCol}" = ?`,
     ).all(id);
 
     await Promise.resolve();

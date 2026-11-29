@@ -8,10 +8,15 @@
  * @module @alexi/core/get_application_test
  */
 
-import { assertEquals } from "jsr:@std/assert@1";
+import {
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+} from "jsr:@std/assert@1";
 import { getStorage, isStorageInitialized, resetStorage } from "@alexi/storage";
 import { MemoryStorage } from "@alexi/storage/backends/memory";
-import { getWorkerApplication } from "./get_application.ts";
+import { getHttpApplication, getWorkerApplication } from "./get_application.ts";
+import { conf, isSettingsConfigured, resetSettings } from "./conf.ts";
 
 Deno.test({
   name: "getWorkerApplication: wires DEFAULT_FILE_STORAGE on startup",
@@ -43,5 +48,102 @@ Deno.test({
 
     // Cleanup
     resetStorage();
+  },
+});
+
+Deno.test({
+  name:
+    "getHttpApplication: bootstraps from ALEXI_SETTINGS_MODULE when conf is not configured",
+  async fn() {
+    const prevEnv = Deno.env.get("ALEXI_SETTINGS_MODULE");
+    const tmpDir = await Deno.makeTempDir();
+    const settingsPath = `${tmpDir}/settings.ts`;
+
+    await Deno.writeTextFile(
+      settingsPath,
+      `
+export const DEBUG = true;
+export const SECRET_KEY = "env-bootstrapped-secret";
+export const ROOT_URLCONF = [
+  {
+    pattern: "ping/",
+    view: () => new Response("pong"),
+  },
+];
+`,
+    );
+
+    resetSettings();
+    Deno.env.set("ALEXI_SETTINGS_MODULE", settingsPath);
+
+    try {
+      const app = await getHttpApplication();
+      assertEquals(isSettingsConfigured(), true);
+      assertEquals(conf.SECRET_KEY, "env-bootstrapped-secret");
+
+      const res = await app.handler(new Request("http://localhost/ping/"));
+      assertEquals(res.status, 200);
+      assertEquals(await res.text(), "pong");
+    } finally {
+      resetSettings();
+      if (prevEnv !== undefined) {
+        Deno.env.set("ALEXI_SETTINGS_MODULE", prevEnv);
+      } else {
+        Deno.env.delete("ALEXI_SETTINGS_MODULE");
+      }
+      await Deno.remove(tmpDir, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
+  name: "getHttpApplication: accepts explicit settings object directly",
+  async fn() {
+    resetSettings();
+
+    try {
+      const app = await getHttpApplication({
+        DEBUG: false,
+        SECRET_KEY: "explicit-secret",
+        ROOT_URLCONF: [
+          {
+            pattern: "health/",
+            view: () => new Response("ok"),
+          },
+        ],
+      });
+
+      assertEquals(isSettingsConfigured(), true);
+      assertEquals(conf.SECRET_KEY, "explicit-secret");
+
+      const res = await app.handler(new Request("http://localhost/health/"));
+      assertEquals(res.status, 200);
+      assertEquals(await res.text(), "ok");
+    } finally {
+      resetSettings();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "getHttpApplication: throws actionable error when unconfigured and ALEXI_SETTINGS_MODULE is unset",
+  async fn() {
+    const prevEnv = Deno.env.get("ALEXI_SETTINGS_MODULE");
+    resetSettings();
+    Deno.env.delete("ALEXI_SETTINGS_MODULE");
+
+    try {
+      const err = await assertRejects(
+        () => getHttpApplication(),
+        Error,
+      );
+      assertStringIncludes(err.message, "ALEXI_SETTINGS_MODULE");
+    } finally {
+      resetSettings();
+      if (prevEnv !== undefined) {
+        Deno.env.set("ALEXI_SETTINGS_MODULE", prevEnv);
+      }
+    }
   },
 });

@@ -7,19 +7,26 @@
  */
 
 import type { Model } from "../models/model.ts";
-import type { FilterConditions, LookupType, ParsedFilter } from "./types.ts";
+import type {
+  FilterConditions,
+  LookupType,
+  ParsedFilter,
+  QConnector,
+  ResolvedQ,
+} from "./types.ts";
 
 export type { Model } from "../models/model.ts";
-export type { FilterConditions, LookupType, ParsedFilter } from "./types.ts";
+export type {
+  FilterConditions,
+  LookupType,
+  ParsedFilter,
+  QConnector,
+  ResolvedQ,
+} from "./types.ts";
 
 // ============================================================================
 // Q Object
 // ============================================================================
-
-/**
- * Connector types for combining Q objects
- */
-export type QConnector = "AND" | "OR";
 
 /**
  * Q object for building complex query conditions
@@ -253,14 +260,30 @@ export class Q<T extends Model = Model> {
 
   /**
    * Recursively resolve this Q object and its children into a tree structure
-   * for query compilation
+   * for query compilation.
+   *
+   * Own conditions are stored with `negated: false`; negation is represented
+   * at the tree node level via `ResolvedQ.negated` so compound conditions and
+   * child groups follow proper De Morgan semantics without double-negation.
+   *
+   * @param columnResolver Optional function to map field names to database
+   *   column names (e.g. translating ForeignKey fields `"author"` → `"author_id"`).
    */
-  resolve(): ResolvedQ {
+  resolve(columnResolver?: (field: string) => string): ResolvedQ {
+    const conditions: ParsedFilter[] = [];
+    for (const [key, value] of Object.entries(this._conditions)) {
+      const parsed = this._parseCondition(key, value);
+      if (columnResolver) {
+        parsed.field = columnResolver(parsed.field);
+      }
+      conditions.push(parsed);
+    }
+
     return {
-      conditions: this.toParsedFilters(),
+      conditions,
       connector: this._connector,
       negated: this._negated,
-      children: this._children.map((child) => child.resolve()),
+      children: this._children.map((child) => child.resolve(columnResolver)),
     };
   }
 
@@ -290,20 +313,6 @@ export class Q<T extends Model = Model> {
 
     return parts.join(" ") || "(empty)";
   }
-}
-
-/**
- * Resolved Q object structure for query compilation
- */
-export interface ResolvedQ {
-  /** Parsed filter conditions at this level */
-  conditions: ParsedFilter[];
-  /** Connector for combining children */
-  connector: QConnector;
-  /** Whether this level is negated */
-  negated: boolean;
-  /** Child Q objects */
-  children: ResolvedQ[];
 }
 
 // ============================================================================

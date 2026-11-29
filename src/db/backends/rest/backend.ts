@@ -994,8 +994,11 @@ export class RestBackend extends DatabaseBackend {
 
     const authHeaders = await this._getAuthHeadersForKey(modelClass.name);
 
-    // Check for special query handlers
-    const handler = this._findSpecialQueryHandler(endpoint, state.filters);
+    // Check for special query handlers (only when no compound Q filters exist)
+    const hasQFilters = Boolean(state.qFilters && state.qFilters.length > 0);
+    const handler = hasQFilters
+      ? null
+      : this._findSpecialQueryHandler(endpoint, state.filters);
     if (handler) {
       this._log(`[execute] Using special handler for ${endpoint}`);
       const customUrl = handler.getEndpoint(state.filters);
@@ -1057,7 +1060,12 @@ export class RestBackend extends DatabaseBackend {
 
     if (state.ordering.length > 0) {
       const orderingStr = state.ordering
-        .map((o) => (o.direction === "DESC" ? `-${o.field}` : o.field))
+        .map((o) => {
+          const isDesc = state.reversed
+            ? o.direction === "ASC"
+            : o.direction === "DESC";
+          return isDesc ? `-${o.field}` : o.field;
+        })
         .join(",");
       params.set("ordering", orderingStr);
     }
@@ -1298,10 +1306,13 @@ export class RestBackend extends DatabaseBackend {
    */
   async bulkUpdate<T extends Model>(
     instances: T[],
-    _fields: string[],
+    fields: string[],
   ): Promise<number> {
+    if (instances.length === 0 || fields.length === 0) {
+      return 0;
+    }
     for (const instance of instances) {
-      await this.update(instance);
+      await this.partialUpdate(instance, fields);
     }
     return instances.length;
   }
@@ -1473,6 +1484,11 @@ export class RestBackend extends DatabaseBackend {
 
   /** Get the primary key value from a model instance */
   private _getRecordId<T extends Model>(instance: T): unknown {
+    const pk = instance.pk;
+    if (pk !== null && pk !== undefined) {
+      return pk;
+    }
+
     const fields = instance as unknown as Record<string, { get(): unknown }>;
 
     if (fields.id && typeof fields.id.get === "function") {
@@ -1524,11 +1540,12 @@ export class RestBackend extends DatabaseBackend {
   private _detectPkFilter<T extends Model>(
     state: QueryState<T>,
   ): unknown | null {
-    // Only optimize for single exact filter on PK
+    // Only optimize for single exact, non-negated filter on PK without compound Q filters
+    if (state.qFilters && state.qFilters.length > 0) return null;
     if (state.filters.length !== 1) return null;
 
     const filter = state.filters[0];
-    if (filter.lookup !== "exact") return null;
+    if (filter.lookup !== "exact" || filter.negated) return null;
 
     // Get the PK field name from the model
     const modelClass = state.model;
@@ -1536,8 +1553,11 @@ export class RestBackend extends DatabaseBackend {
     const pkField = instance.getPrimaryKeyField();
     if (!pkField) return null;
 
-    // Check if the filter is on the PK field
-    if (filter.field === pkField.name) {
+    // Check if the filter is on the PK field or column name
+    if (
+      filter.field === pkField.name ||
+      filter.field === pkField.getColumnName()
+    ) {
       return filter.value;
     }
 

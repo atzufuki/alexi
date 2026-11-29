@@ -408,11 +408,13 @@ export function buildMimeMessage(msg: EmailMessage): string {
   push("From", msg.fromEmail);
   if (msg.to.length) push("To", msg.to.join(", "));
   if (msg.cc.length) push("Cc", msg.cc.join(", "));
-  if (msg.bcc.length) push("Bcc", msg.bcc.join(", "));
+  // Per RFC 5322 / Django: Bcc recipients are delivered via SMTP envelope
+  // (RCPT TO via msg.recipients()) and MUST NOT be emitted in MIME headers.
   if (msg.replyTo.length) push("Reply-To", msg.replyTo.join(", "));
   push("Date", new Date().toUTCString());
 
   for (const [k, v] of Object.entries(msg.extraHeaders)) {
+    if (k.toLowerCase() === "bcc") continue;
     push(k, v);
   }
 
@@ -451,9 +453,7 @@ export function buildMimeMessage(msg: EmailMessage): string {
 
     // Attachments
     for (const att of msg.attachments) {
-      const encoded = typeof att.content === "string"
-        ? btoa(att.content)
-        : btoa(String.fromCharCode(...att.content));
+      const encoded = encodeBase64(att.content);
       bodyParts.push(
         `--${boundary}\r\n` +
           `Content-Type: ${att.mimetype}; name="${att.filename}"\r\n` +
@@ -515,6 +515,32 @@ function _getDefaultFromEmail(): string {
   }
 }
 
+const _textEncoder = new TextEncoder();
+
+/**
+ * Safely Base64-encode a UTF-8 string or arbitrarily large binary `Uint8Array`.
+ *
+ * - Strings are encoded as UTF-8 bytes first (avoiding `btoa`'s Latin-1 crash
+ *   on non-ASCII characters).
+ * - Binary buffers are converted in 32 KiB chunks (avoiding `RangeError` from
+ *   spreading large arrays into `String.fromCharCode`).
+ * - Output is line-wrapped at 76 characters per RFC 2045 §6.8 when longer.
+ */
+function encodeBase64(data: string | Uint8Array, wrapLines = true): string {
+  const bytes = typeof data === "string" ? _textEncoder.encode(data) : data;
+  const chunkSize = 0x8000; // 32 KiB — well below JS call-stack argument limit
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    parts.push(String.fromCharCode(...chunk));
+  }
+  const b64 = btoa(parts.join(""));
+  if (!wrapLines || b64.length <= 76) {
+    return b64;
+  }
+  return b64.replace(/.{1,76}/g, "$&\r\n").trimEnd();
+}
+
 /**
  * RFC 2047 encoded-word encoding for non-ASCII header values.
  * ASCII-safe values are returned unchanged.
@@ -526,7 +552,7 @@ function encodeHeader(value: string): string {
   // If value is pure ASCII, no encoding needed.
   // deno-lint-ignore no-control-regex
   if (/^[\x00-\x7F]*$/.test(value)) return value;
-  const encoded = btoa(unescape(encodeURIComponent(value)));
+  const encoded = encodeBase64(value, false);
   return `=?utf-8?B?${encoded}?=`;
 }
 

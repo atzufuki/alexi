@@ -33,22 +33,34 @@ function getFieldType(field: unknown): string | null {
 
 /**
  * Get common field options from a field instance.
+ *
+ * Reads from `field.options` (the canonical Field API) as well as direct
+ * subclass properties (`maxLength`, `maxDigits`, `decimalPlaces`,
+ * `relatedModel`, `onDelete`, `toField`), falling back to legacy `_`-prefixed
+ * properties for backwards compatibility.
  */
 function getFieldOptions(field: unknown): Record<string, unknown> {
   if (!field || typeof field !== "object") return {};
   const f = field as Record<string, unknown>;
+  const opts =
+    (f.options && typeof f.options === "object" ? f.options : {}) as Record<
+      string,
+      unknown
+    >;
   return {
-    maxLength: f._maxLength ?? f.maxLength,
-    primaryKey: f._primaryKey ?? f.primaryKey,
-    null: f._null ?? f.null,
-    blank: f._blank ?? f.blank,
-    default: f._default ?? f.default,
-    unique: f._unique ?? f.unique,
-    dbIndex: f._dbIndex ?? f.dbIndex,
-    precision: f._precision ?? f.precision,
-    scale: f._scale ?? f.scale,
-    relatedModel: f._relatedModel ?? f.relatedModel,
-    onDelete: f._onDelete ?? f.onDelete,
+    maxLength: f.maxLength ?? opts.maxLength ?? f._maxLength,
+    primaryKey: opts.primaryKey ?? f._primaryKey ?? f.primaryKey,
+    null: opts.null ?? f._null ?? f.null,
+    blank: opts.blank ?? f._blank ?? f.blank,
+    default: opts.default ?? f._default ?? f.default,
+    unique: opts.unique ?? f._unique ?? f.unique,
+    dbIndex: opts.dbIndex ?? f._dbIndex ?? f.dbIndex,
+    dbColumn: opts.dbColumn ?? f._dbColumn ?? f.dbColumn,
+    precision: f.maxDigits ?? opts.maxDigits ?? f._precision ?? f.precision,
+    scale: f.decimalPlaces ?? opts.decimalPlaces ?? f._scale ?? f.scale,
+    relatedModel: f.relatedModel ?? opts.relatedModel ?? f._relatedModel,
+    onDelete: f.onDelete ?? opts.onDelete ?? f._onDelete,
+    toField: f.toField ?? opts.toField ?? f._toField,
   };
 }
 
@@ -139,8 +151,12 @@ export class SQLiteSchemaEditor implements SchemaEditor {
     fieldType: string,
     field: unknown,
   ): string | null {
+    if (fieldType === "ManyToManyField") {
+      return null;
+    }
+
     const options = getFieldOptions(field);
-    let columnName = fieldName;
+    let columnName = (options.dbColumn as string | undefined) ?? fieldName;
     let sqlType = FIELD_TYPE_MAP[fieldType];
 
     if (!sqlType) {
@@ -152,17 +168,21 @@ export class SQLiteSchemaEditor implements SchemaEditor {
 
     // ForeignKey and OneToOneField columns are stored as `fieldName_id INTEGER`.
     if (fieldType === "ForeignKey" || fieldType === "OneToOneField") {
-      columnName = `${fieldName}_id`;
+      columnName = (options.dbColumn as string | undefined) ??
+        `${fieldName}_id`;
       sqlType = fieldType === "OneToOneField" ? "INTEGER UNIQUE" : "INTEGER";
 
       // Inline REFERENCES constraint
-      const opts = options;
-      if (opts.relatedModel) {
-        const refTable = this.getRelatedTableName(opts.relatedModel as string);
-        const onDelete = this.mapOnDelete(opts.onDelete as string);
-        sqlType += ` REFERENCES ${
-          this.quote(refTable)
-        }("id") ON DELETE ${onDelete}`;
+      if (options.relatedModel) {
+        const refTable = this.getRelatedTableName(options.relatedModel);
+        const refCol = this.getRelatedPkColumn(
+          options.relatedModel,
+          options.toField as string | undefined,
+        );
+        const onDelete = this.mapOnDelete(options.onDelete as string);
+        sqlType += ` REFERENCES ${this.quote(refTable)}(${
+          this.quote(refCol)
+        }) ON DELETE ${onDelete}`;
       }
     }
 
@@ -178,14 +198,20 @@ export class SQLiteSchemaEditor implements SchemaEditor {
 
     const parts: string[] = [this.quote(columnName), sqlType];
 
+    // PRIMARY KEY (for non-AutoField primary keys like UUIDField, CharField)
+    if (options.primaryKey && !sqlType.includes("PRIMARY KEY")) {
+      parts.push("PRIMARY KEY");
+    }
+
     // NOT NULL
     if (options.null === false && !options.primaryKey) {
       parts.push("NOT NULL");
     }
 
-    // UNIQUE (if not already in the type string)
+    // UNIQUE (if not already in the type string and not primaryKey)
     if (
-      options.unique && !fieldType.includes("AutoField") &&
+      options.unique && !options.primaryKey &&
+      !fieldType.includes("AutoField") &&
       !sqlType.includes("UNIQUE")
     ) {
       parts.push("UNIQUE");
@@ -239,13 +265,46 @@ export class SQLiteSchemaEditor implements SchemaEditor {
    *
    * @param modelName - The model class name string stored on the ForeignKey field.
    */
-  private getRelatedTableName(modelName: string): string {
+  private getRelatedTableName(relatedModel: unknown): string {
+    if (typeof relatedModel === "function") {
+      const modelClass = relatedModel as typeof Model;
+      if (typeof modelClass.getTableName === "function") {
+        return modelClass.getTableName();
+      }
+      return modelClass.name.toLowerCase() + "s";
+    }
+    const modelName = String(relatedModel);
     const modelClass = ModelRegistry.instance.get(modelName);
     if (modelClass) {
       return modelClass.getTableName();
     }
-    // Fallback: strip trailing "Model" suffix and lowercase.
-    return modelName.replace(/Model$/, "").toLowerCase();
+    // Fallback unified with Model.getTableName() default
+    return modelName.toLowerCase() + "s";
+  }
+
+  private getRelatedPkColumn(
+    relatedModel: unknown,
+    toField?: string,
+  ): string {
+    if (toField && toField !== "id") {
+      return toField;
+    }
+    // deno-lint-ignore no-explicit-any
+    let modelClass: (new () => Model) | undefined;
+    if (typeof relatedModel === "function") {
+      modelClass = relatedModel as new () => Model;
+    } else if (typeof relatedModel === "string") {
+      modelClass = ModelRegistry.instance.get(relatedModel);
+    }
+    if (modelClass) {
+      try {
+        const inst = new modelClass();
+        return inst.getPrimaryKeyField()?.getColumnName() ?? "id";
+      } catch {
+        // Fallback if model cannot be instantiated
+      }
+    }
+    return toField ?? "id";
   }
 
   /**

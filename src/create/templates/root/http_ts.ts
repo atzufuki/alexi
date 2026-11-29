@@ -16,22 +16,23 @@ export function generateHttpTs(name: string): string {
  * ${toPascalCase(name)} — HTTP Entry Point
  *
  * Production server entrypoint for Deno Deploy and \`deno serve\`.
- * Analogous to Django's wsgi.py — a thin shell that calls
- * getHttpApplication() and exports the result.
- *
- * Settings are loaded by the management command via --settings flag,
- * or configured via configureSettings() before this module is imported.
+ * Analogous to Django's wsgi.py — a thin shell that bootstraps settings
+ * (from \`ALEXI_SETTINGS_MODULE\`, pre-configured \`conf\`, or \`./settings.ts\`)
+ * and exports the Application returned by \`getHttpApplication()\`.
  *
  * Usage:
  *   deno serve -A --unstable-kv project/http.ts
- *   # or just deploy to Deno Deploy — it picks up the default export.
+ *   ALEXI_SETTINGS_MODULE=./project/production.ts deno serve -A --unstable-kv project/http.ts
+ *   # or deploy to Deno Deploy — it picks up the default export.
  *
  * @module http
  */
 
-import { getHttpApplication } from "@alexi/core";
+import { getHttpApplication, isSettingsConfigured } from "@alexi/core";
 
-export default await getHttpApplication();
+export default isSettingsConfigured() || Deno.env.get("ALEXI_SETTINGS_MODULE")
+  ? await getHttpApplication()
+  : await getHttpApplication(await import("./settings.ts"));
 `;
 }
 

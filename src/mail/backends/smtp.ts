@@ -99,8 +99,6 @@ export class SmtpEmailBackend extends BaseEmailBackend {
 
   /** Low-level SMTP session, open between {@link open} and {@link close}. */
   private _session: SmtpSession | null = null;
-  /** Whether the session was opened by this call (vs. already open). */
-  private _openedByUs = false;
 
   constructor(options: SmtpEmailBackendOptions = {}) {
     super({ failSilently: options.failSilently });
@@ -130,11 +128,10 @@ export class SmtpEmailBackend extends BaseEmailBackend {
       useSsl: this.useSsl,
       timeout: this.timeout,
     });
-    this._openedByUs = false;
   }
 
   /**
-   * Closes the SMTP session if it was opened by us.
+   * Closes the SMTP session if open.
    */
   override async close(): Promise<void> {
     if (this._session) {
@@ -146,16 +143,24 @@ export class SmtpEmailBackend extends BaseEmailBackend {
   /**
    * Sends a list of messages over a single SMTP connection.
    *
+   * If no session is open when called, opens a connection and always closes it
+   * in a `finally` block so sockets never leak. If the caller opened the
+   * session explicitly via {@link open}, the session is left open for reuse.
+   *
    * @param emailMessages - Messages to deliver.
    * @returns Number of successfully delivered messages.
    */
   override async sendMessages(emailMessages: EmailMessage[]): Promise<number> {
     if (!emailMessages.length) return 0;
 
-    const alreadyOpen = this._session !== null;
-    if (!alreadyOpen) {
-      this._openedByUs = true;
-      await this.open();
+    const openedByUs = this._session === null;
+    if (openedByUs) {
+      try {
+        await this.open();
+      } catch (err) {
+        if (this.failSilently) return 0;
+        throw err;
+      }
     }
 
     let sent = 0;
@@ -169,9 +174,8 @@ export class SmtpEmailBackend extends BaseEmailBackend {
         }
       }
     } finally {
-      if (!alreadyOpen && this._openedByUs) {
+      if (openedByUs) {
         await this.close();
-        this._openedByUs = false;
       }
     }
     return sent;
@@ -242,43 +246,63 @@ class SmtpSession {
     this.reader = this.conn.readable.getReader();
     this.writer = this.conn.writable.getWriter();
 
-    // Read server greeting
-    await this._readResponse(220);
-
-    // EHLO
-    await this._sendCmd(`EHLO alexi`);
-    let ehloResp = await this._readResponse(250);
-
-    // STARTTLS upgrade
-    if (useTls && !useSsl) {
-      if (!ehloResp.includes("STARTTLS")) {
-        throw new Error(
-          `SMTP server ${host}:${port} does not support STARTTLS.`,
-        );
-      }
-      await this._sendCmd("STARTTLS");
+    try {
+      // Read server greeting
       await this._readResponse(220);
 
-      // Release plain reader/writer before upgrading
-      this.reader.releaseLock();
-      this.writer.releaseLock();
-
-      this.conn = await Deno.startTls(this.conn as Deno.TcpConn, {
-        hostname: host,
-      });
-      this.reader = this.conn.readable.getReader();
-      this.writer = this.conn.writable.getWriter();
-
-      // Re-greet after TLS upgrade and capture the post-TLS capabilities.
-      // AUTH methods are commonly only advertised inside the TLS tunnel, so
-      // _authenticate() must receive this updated response, not the pre-upgrade one.
+      // EHLO
       await this._sendCmd(`EHLO alexi`);
-      ehloResp = await this._readResponse(250);
-    }
+      let ehloResp = await this._readResponse(250);
 
-    // AUTH
-    if (username) {
-      await this._authenticate(username, password, ehloResp);
+      // STARTTLS upgrade
+      if (useTls && !useSsl) {
+        if (!ehloResp.includes("STARTTLS")) {
+          throw new Error(
+            `SMTP server ${host}:${port} does not support STARTTLS.`,
+          );
+        }
+        await this._sendCmd("STARTTLS");
+        await this._readResponse(220);
+
+        // Release plain reader/writer before upgrading
+        this.reader.releaseLock();
+        this.writer.releaseLock();
+
+        this.conn = await Deno.startTls(this.conn as Deno.TcpConn, {
+          hostname: host,
+        });
+        this.reader = this.conn.readable.getReader();
+        this.writer = this.conn.writable.getWriter();
+
+        // Re-greet after TLS upgrade and capture the post-TLS capabilities.
+        // AUTH methods are commonly only advertised inside the TLS tunnel, so
+        // _authenticate() must receive this updated response, not the pre-upgrade one.
+        await this._sendCmd(`EHLO alexi`);
+        ehloResp = await this._readResponse(250);
+      }
+
+      // AUTH
+      if (username) {
+        await this._authenticate(username, password, ehloResp);
+      }
+    } catch (err) {
+      // Close the socket if handshake/STARTTLS/AUTH fails so it does not leak.
+      try {
+        this.reader.releaseLock();
+      } catch {
+        // Already released
+      }
+      try {
+        this.writer.releaseLock();
+      } catch {
+        // Already released
+      }
+      try {
+        this.conn.close();
+      } catch {
+        // Already closed
+      }
+      throw err;
     }
   }
 
