@@ -19,10 +19,16 @@ import {
   reset,
 } from "@alexi/db";
 import { DenoKVBackend } from "@alexi/db/backends/denokv";
+import { DefaultRouter } from "../routers/default_router.ts";
 import { Serializer } from "../serializers/serializer.ts";
 import type { SerializerClass } from "./model_viewset.ts";
 import type { ViewSetContext } from "./viewset.ts";
-import { ModelViewSet, parseRequestData } from "./model_viewset.ts";
+import {
+  GenericViewSet,
+  ModelViewSet,
+  parseRequestData,
+  ReadOnlyModelViewSet,
+} from "./model_viewset.ts";
 
 // =============================================================================
 // Test model
@@ -258,5 +264,145 @@ Deno.test({
 
     const data = await parseRequestData(request);
     assertEquals(data["body"], "No content-type");
+  },
+});
+
+// =============================================================================
+// ReadOnlyModelViewSet tests
+// =============================================================================
+
+Deno.test({
+  name:
+    "ReadOnlyModelViewSet: does not inherit write methods from ModelViewSet",
+  fn() {
+    class ReadOnlyNoteViewSet extends ReadOnlyModelViewSet {
+      override model = NoteModel as never;
+      override serializer_class: SerializerClass = NoteSerializer;
+    }
+
+    const viewset = new ReadOnlyNoteViewSet();
+
+    assertEquals(viewset instanceof ReadOnlyModelViewSet, true);
+    assertEquals(viewset instanceof GenericViewSet, true);
+    assertEquals(viewset instanceof ModelViewSet, false);
+
+    assertEquals(typeof viewset.list, "function");
+    assertEquals(typeof viewset.retrieve, "function");
+    assertEquals("create" in viewset, false);
+    assertEquals("update" in viewset, false);
+    assertEquals("partial_update" in viewset, false);
+    assertEquals("destroy" in viewset, false);
+  },
+});
+
+Deno.test({
+  name:
+    "ReadOnlyModelViewSet: serves GET/HEAD/OPTIONS and rejects POST/PUT/PATCH/DELETE with 405",
+  async fn() {
+    const backend = await makeBackend();
+    try {
+      const note = await NoteModel.objects.create({
+        body: "Read-only note",
+        authorId: 1,
+      });
+
+      class ReadOnlyNoteViewSet extends ReadOnlyModelViewSet {
+        override model = NoteModel as never;
+        override serializer_class: SerializerClass = NoteSerializer;
+      }
+
+      const router = new DefaultRouter();
+      router.register("notes", ReadOnlyNoteViewSet);
+
+      const listRoute = router.urls.find((u) => u.name === "readonlynote-list");
+      const detailRoute = router.urls.find(
+        (u) => u.name === "readonlynote-detail",
+      );
+      assertEquals(listRoute !== undefined, true);
+      assertEquals(detailRoute !== undefined, true);
+
+      // List route: GET, HEAD, OPTIONS succeed
+      const listGet = await listRoute!.view!(
+        new Request("http://localhost/notes/", { method: "GET" }),
+        {},
+      );
+      assertEquals(listGet.status, 200);
+      assertEquals((await listGet.json()).length, 1);
+
+      const listHead = await listRoute!.view!(
+        new Request("http://localhost/notes/", { method: "HEAD" }),
+        {},
+      );
+      assertEquals(listHead.status, 200);
+      assertEquals(await listHead.text(), "");
+
+      const listOptions = await listRoute!.view!(
+        new Request("http://localhost/notes/", { method: "OPTIONS" }),
+        {},
+      );
+      assertEquals(listOptions.status, 200);
+      assertEquals(listOptions.headers.get("Allow"), "GET, HEAD, OPTIONS");
+
+      // List route: write methods rejected with 405
+      for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+        const res = await listRoute!.view!(
+          new Request("http://localhost/notes/", {
+            method,
+            headers: { "Content-Type": "application/json" },
+            body: method === "DELETE"
+              ? undefined
+              : JSON.stringify({ body: "Should fail", authorId: 1 }),
+          }),
+          {},
+        );
+        assertEquals(res.status, 405, `Expected 405 for list ${method}`);
+        assertEquals(res.headers.get("Allow"), "GET, HEAD, OPTIONS");
+      }
+
+      // Detail route: GET, HEAD, OPTIONS succeed
+      const id = String(note.id.get());
+      const detailGet = await detailRoute!.view!(
+        new Request(`http://localhost/notes/${id}/`, { method: "GET" }),
+        { id },
+      );
+      assertEquals(detailGet.status, 200);
+
+      const detailHead = await detailRoute!.view!(
+        new Request(`http://localhost/notes/${id}/`, { method: "HEAD" }),
+        { id },
+      );
+      assertEquals(detailHead.status, 200);
+      assertEquals(await detailHead.text(), "");
+
+      const detailOptions = await detailRoute!.view!(
+        new Request(`http://localhost/notes/${id}/`, { method: "OPTIONS" }),
+        { id },
+      );
+      assertEquals(detailOptions.status, 200);
+      assertEquals(detailOptions.headers.get("Allow"), "GET, HEAD, OPTIONS");
+
+      // Detail route: write methods rejected with 405
+      for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+        const res = await detailRoute!.view!(
+          new Request(`http://localhost/notes/${id}/`, {
+            method,
+            headers: { "Content-Type": "application/json" },
+            body: method === "DELETE"
+              ? undefined
+              : JSON.stringify({ body: "Should fail", authorId: 1 }),
+          }),
+          { id },
+        );
+        assertEquals(res.status, 405, `Expected 405 for detail ${method}`);
+        assertEquals(res.headers.get("Allow"), "GET, HEAD, OPTIONS");
+      }
+
+      // Verify no records were created or deleted
+      const remaining = (await NoteModel.objects.all().fetch()).array();
+      assertEquals(remaining.length, 1);
+      assertEquals(remaining[0].body.get(), "Read-only note");
+    } finally {
+      await teardown(backend);
+    }
   },
 });

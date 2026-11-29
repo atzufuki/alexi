@@ -78,42 +78,21 @@ export type SerializerClass = new (options?: {
 }) => Serializer | ModelSerializer;
 
 // ============================================================================
-// ModelViewSet Class
+// GenericViewSet Class
 // ============================================================================
 
 /**
- * Full CRUD viewset backed by an Alexi ORM model.
+ * Base viewset for ORM-backed endpoints without any default CRUD actions.
  *
- * `ModelViewSet` provides default implementations for `list`, `create`,
- * `retrieve`, `update`, `partial_update`, and `destroy`. Subclasses typically
- * only need to set `model` and `serializer_class`, then optionally override
- * hooks such as {@link getQueryset}, {@link performCreate},
- * {@link performUpdate}, or {@link performDestroy}.
- *
- * @example
- * ```ts
- * import { AssetModel } from "@myapp/models";
- * import { AssetSerializer } from "./serializers.ts";
- *
- * class AssetViewSet extends ModelViewSet {
- *   model = AssetModel;
- *   serializer_class = AssetSerializer;
- *
- *   // Optional: customize queryset (async for user context filtering)
- *   override async getQueryset(context: ViewSetContext): Promise<QuerySet<AssetModel>> {
- *     const qs = await super.getQueryset(context);
- *     const unitId = new URL(context.request.url).searchParams.get("unit_id");
- *     if (unitId) {
- *       return qs.filter({ unitId });
- *     }
- *     return qs;
- *   }
- * }
- * ```
+ * Provides queryset lookup, filtering, pagination, and serialization helpers
+ * shared by {@link ReadOnlyModelViewSet} and {@link ModelViewSet}. Because
+ * `GenericViewSet` defines no action methods (`list`, `create`, `retrieve`,
+ * `update`, `partial_update`, `destroy`), subclasses only expose the actions
+ * they explicitly implement.
  *
  * @category ViewSets
  */
-export abstract class ModelViewSet extends ViewSet
+export abstract class GenericViewSet extends ViewSet
   implements FilterableViewSet {
   /**
    * ORM model class served by this viewset.
@@ -392,6 +371,13 @@ export abstract class ModelViewSet extends ViewSet
   // ==========================================================================
 
   /**
+   * Reset the cached paginator instance before a new list request.
+   */
+  resetPaginator(): void {
+    this._paginator = undefined;
+  }
+
+  /**
    * Get the paginator instance for the current request
    *
    * Returns null if pagination is disabled.
@@ -455,7 +441,45 @@ export abstract class ModelViewSet extends ViewSet
       view: this,
     });
   }
+}
 
+// ============================================================================
+// ModelViewSet Class
+// ============================================================================
+
+/**
+ * Full CRUD viewset backed by an Alexi ORM model.
+ *
+ * `ModelViewSet` provides default implementations for `list`, `create`,
+ * `retrieve`, `update`, `partial_update`, and `destroy`. Subclasses typically
+ * only need to set `model` and `serializer_class`, then optionally override
+ * hooks such as {@link getQueryset}, {@link performCreate},
+ * {@link performUpdate}, or {@link performDestroy}.
+ *
+ * @example
+ * ```ts
+ * import { AssetModel } from "@myapp/models";
+ * import { AssetSerializer } from "./serializers.ts";
+ *
+ * class AssetViewSet extends ModelViewSet {
+ *   model = AssetModel;
+ *   serializer_class = AssetSerializer;
+ *
+ *   // Optional: customize queryset (async for user context filtering)
+ *   override async getQueryset(context: ViewSetContext): Promise<QuerySet<AssetModel>> {
+ *     const qs = await super.getQueryset(context);
+ *     const unitId = new URL(context.request.url).searchParams.get("unit_id");
+ *     if (unitId) {
+ *       return qs.filter({ unitId });
+ *     }
+ *     return qs;
+ *   }
+ * }
+ * ```
+ *
+ * @category ViewSets
+ */
+export abstract class ModelViewSet extends GenericViewSet {
   // ==========================================================================
   // CRUD Actions
   // ==========================================================================
@@ -492,38 +516,7 @@ export abstract class ModelViewSet extends ViewSet
    * @returns JSON response containing either a plain list or paginated payload.
    */
   override async list(context: ViewSetContext): Promise<Response> {
-    // Reset paginator for each request
-    this._paginator = undefined;
-
-    const baseQueryset = await this.getQueryset(context);
-    const filteredQueryset = this.filterQueryset(baseQueryset, context);
-
-    // Apply pagination if configured
-    const paginatedQueryset = await this.paginateQueryset(
-      filteredQueryset,
-      context,
-    );
-
-    const qs = await paginatedQueryset.fetch();
-    const instances = qs.array();
-
-    const serializer = this.getSerializer({
-      instance: instances,
-      many: true,
-    });
-
-    // Use toRepresentation for async SerializerMethodField support
-    const data = await Promise.all(
-      instances.map((inst) => serializer.toRepresentation(inst)),
-    );
-
-    // Return paginated response if pagination is enabled
-    const paginatedResponse = await this.getPaginatedResponse(data, context);
-    if (paginatedResponse) {
-      return Response.json(paginatedResponse);
-    }
-
-    return Response.json(data);
+    return await ListModelMixin.list.call(this, context);
   }
 
   /**
@@ -602,18 +595,7 @@ export abstract class ModelViewSet extends ViewSet
    * object does not exist.
    */
   override async retrieve(context: ViewSetContext): Promise<Response> {
-    try {
-      const instance = await this.getObject(context);
-      const serializer = this.getSerializer({ instance });
-      // Use toRepresentation for async SerializerMethodField support
-      const data = await serializer.toRepresentation(instance);
-      return Response.json(data);
-    } catch (error) {
-      if (error instanceof NotFoundError) {
-        return Response.json({ error: error.message }, { status: 404 });
-      }
-      throw error;
-    }
+    return await RetrieveModelMixin.retrieve.call(this, context);
   }
 
   /**
@@ -830,19 +812,50 @@ export class NotFoundError extends Error {
  */
 export interface ListMixin {
   /** Handle a list request and return a collection response. */
-  list(this: ModelViewSet, context: ViewSetContext): Promise<Response>;
+  list(this: GenericViewSet, context: ViewSetContext): Promise<Response>;
 }
 
 /**
- * Reusable mixin object that forwards `list()` to {@link ModelViewSet}.
+ * Reusable mixin object providing `list()` for any {@link GenericViewSet}.
  *
  * Useful when composing custom viewset classes from behavior objects.
  *
  * @category ViewSets
  */
 export const ListModelMixin: ListMixin = {
-  async list(this: ModelViewSet, context: ViewSetContext): Promise<Response> {
-    return ModelViewSet.prototype.list.call(this, context);
+  async list(this: GenericViewSet, context: ViewSetContext): Promise<Response> {
+    // Reset paginator for each request
+    this.resetPaginator();
+
+    const baseQueryset = await this.getQueryset(context);
+    const filteredQueryset = this.filterQueryset(baseQueryset, context);
+
+    // Apply pagination if configured
+    const paginatedQueryset = await this.paginateQueryset(
+      filteredQueryset,
+      context,
+    );
+
+    const qs = await paginatedQueryset.fetch();
+    const instances = qs.array();
+
+    const serializer = this.getSerializer({
+      instance: instances,
+      many: true,
+    });
+
+    // Use toRepresentation for async SerializerMethodField support
+    const data = await Promise.all(
+      instances.map((inst) => serializer.toRepresentation(inst)),
+    );
+
+    // Return paginated response if pagination is enabled
+    const paginatedResponse = await this.getPaginatedResponse(data, context);
+    if (paginatedResponse) {
+      return Response.json(paginatedResponse);
+    }
+
+    return Response.json(data);
   },
 };
 
@@ -874,20 +887,31 @@ export const CreateModelMixin: CreateMixin = {
  */
 export interface RetrieveMixin {
   /** Handle a detail request and return one serialized resource. */
-  retrieve(this: ModelViewSet, context: ViewSetContext): Promise<Response>;
+  retrieve(this: GenericViewSet, context: ViewSetContext): Promise<Response>;
 }
 
 /**
- * Reusable mixin object that forwards `retrieve()` to {@link ModelViewSet}.
+ * Reusable mixin object providing `retrieve()` for any {@link GenericViewSet}.
  *
  * @category ViewSets
  */
 export const RetrieveModelMixin: RetrieveMixin = {
   async retrieve(
-    this: ModelViewSet,
+    this: GenericViewSet,
     context: ViewSetContext,
   ): Promise<Response> {
-    return ModelViewSet.prototype.retrieve.call(this, context);
+    try {
+      const instance = await this.getObject(context);
+      const serializer = this.getSerializer({ instance });
+      // Use toRepresentation for async SerializerMethodField support
+      const data = await serializer.toRepresentation(instance);
+      return Response.json(data);
+    } catch (error) {
+      if (error instanceof NotFoundError) {
+        return Response.json({ error: error.message }, { status: 404 });
+      }
+      throw error;
+    }
   },
 };
 
@@ -950,27 +974,25 @@ export const DestroyModelMixin: DestroyMixin = {
 /**
  * Read-only model viewset exposing only `list` and `retrieve`.
  *
+ * Extends {@link GenericViewSet} directly so write methods (`create`, `update`,
+ * `partial_update`, `destroy`) are never inherited or exposed by routers.
+ *
  * This is the Alexi equivalent of DRF's `ReadOnlyModelViewSet`.
  *
  * @category ViewSets
  */
-export abstract class ReadOnlyModelViewSet extends ModelViewSet {
-  // Only list and retrieve are enabled
+export abstract class ReadOnlyModelViewSet extends GenericViewSet {
   /**
-   * Return a collection response.
-   *
-   * This override intentionally exposes only the read-only list action.
+   * Return a collection response (GET / HEAD /).
    */
   override async list(context: ViewSetContext): Promise<Response> {
-    return super.list(context);
+    return await ListModelMixin.list.call(this, context);
   }
 
   /**
-   * Return a single resource response.
-   *
-   * This override intentionally exposes only the read-only retrieve action.
+   * Return a single resource response (GET / HEAD /:id/).
    */
   override async retrieve(context: ViewSetContext): Promise<Response> {
-    return super.retrieve(context);
+    return await RetrieveModelMixin.retrieve.call(this, context);
   }
 }

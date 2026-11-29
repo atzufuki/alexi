@@ -150,17 +150,19 @@ export class DefaultRouter {
         "function";
     };
 
-    // List route (GET /)
+    // List route (GET / HEAD /)
     // Create route (POST /)
     const listActions: Partial<Record<HttpMethod, string>> = {};
     if (hasAction("list")) {
       listActions.GET = "list";
+      listActions.HEAD = "list";
     }
     if (hasAction("create")) {
       listActions.POST = "create";
     }
 
     if (Object.keys(listActions).length > 0) {
+      listActions.OPTIONS = "options";
       patterns.push(
         path(
           `${prefix}${this.slash}`,
@@ -187,10 +189,11 @@ export class DefaultRouter {
       }
     }
 
-    // Detail routes (GET/PUT/PATCH/DELETE /:id/)
+    // Detail routes (GET / HEAD / PUT / PATCH / DELETE / OPTIONS /:id/)
     const detailActions: Partial<Record<HttpMethod, string>> = {};
     if (hasAction("retrieve")) {
       detailActions.GET = "retrieve";
+      detailActions.HEAD = "retrieve";
     }
     if (hasAction("update")) {
       detailActions.PUT = "update";
@@ -203,6 +206,7 @@ export class DefaultRouter {
     }
 
     if (Object.keys(detailActions).length > 0) {
+      detailActions.OPTIONS = "options";
       patterns.push(
         path(
           `${prefix}/:id${this.slash}`,

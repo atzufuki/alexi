@@ -265,6 +265,7 @@ export {
   EmailField,
   FieldValidationError,
   FloatField,
+  GenericViewSet,
   getActions,
   IntegerField,
   JSONField,

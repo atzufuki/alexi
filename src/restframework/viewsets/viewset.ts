@@ -107,6 +107,9 @@ export interface ViewSetContext {
   /** The API version determined by the versioning class (if any) */
   version?: string | null;
 
+  /** Allowed HTTP methods for the matched route */
+  allowedMethods?: string[];
+
   /** Additional context data */
   [key: string]: unknown;
 }
@@ -636,6 +639,8 @@ export class ViewSet {
       const method = request.method.toUpperCase() as HttpMethod;
       const actionName = actions[method];
 
+      const allowedMethods = Object.keys(actions);
+
       if (!actionName) {
         return new Response(
           JSON.stringify({ error: "Method not allowed" }),
@@ -643,7 +648,7 @@ export class ViewSet {
             status: 405,
             headers: {
               "Content-Type": "application/json",
-              "Allow": Object.keys(actions).join(", "),
+              "Allow": allowedMethods.join(", "),
             },
           },
         );
@@ -657,6 +662,7 @@ export class ViewSet {
         request,
         params,
         action: actionName,
+        allowedMethods,
       };
 
       // Initialize with context
@@ -683,7 +689,7 @@ export class ViewSet {
         );
       }
 
-      // Determine API version (before permissions)
+      // Determine API version (before authentication, permissions, and throttles)
       const versioningResponse = applyVersioning(
         viewset.getVersioning(),
         context,
@@ -692,16 +698,10 @@ export class ViewSet {
         return versioningResponse;
       }
 
-      // Check throttles before permissions
-      const throttleResponse = viewset.checkThrottles(context);
-      if (throttleResponse) {
-        return throttleResponse;
-      }
-
-      // Authenticate the request — populates context.user if credentials are present
+      // 1. Authenticate the request — populates context.user if credentials are present
       await viewset.performAuthentication(context);
 
-      // Check permissions before executing the action
+      // 2. Check permissions before throttles and executing the action
       try {
         await viewset.checkPermissions(context);
       } catch (error) {
@@ -718,6 +718,12 @@ export class ViewSet {
           );
         }
         throw error;
+      }
+
+      // 3. Check throttles after authentication & permissions (DRF order)
+      const throttleResponse = viewset.checkThrottles(context);
+      if (throttleResponse) {
+        return throttleResponse;
       }
 
       // Get the action method
@@ -737,17 +743,27 @@ export class ViewSet {
         const renderContext: RenderContext = {
           request,
           method: request.method.toUpperCase(),
-          allowedMethods: Object.keys(actions),
+          allowedMethods,
           statusCode: actionResponse.status,
           action: actionName,
           params,
         };
         // Re-render the response using the negotiated renderer
-        return await renderResponse(
+        const renderedResponse = await renderResponse(
           actionResponse,
           negotiated.renderer,
           renderContext,
         );
+        // HTTP HEAD responses must preserve status and headers with an empty body
+        if (method === "HEAD") {
+          await renderedResponse.body?.cancel();
+          return new Response(null, {
+            status: renderedResponse.status,
+            statusText: renderedResponse.statusText,
+            headers: renderedResponse.headers,
+          });
+        }
+        return renderedResponse;
       } catch (error) {
         // Re-throw permission errors to return proper status codes
         if (
@@ -775,6 +791,27 @@ export class ViewSet {
   static getBasename(): string {
     // Remove "ViewSet" suffix and convert to lowercase
     return this.name.replace(/ViewSet$/i, "").toLowerCase();
+  }
+
+  /**
+   * Handle HTTP OPTIONS requests by returning endpoint metadata and the Allow header.
+   */
+  async options(context: ViewSetContext): Promise<Response> {
+    const allowedMethods = context.allowedMethods ?? [];
+    const allowHeader = allowedMethods.join(", ");
+    return new Response(
+      JSON.stringify({
+        name: this.constructor.name,
+        allowed_methods: allowedMethods,
+      }),
+      {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          ...(allowHeader ? { "Allow": allowHeader } : {}),
+        },
+      },
+    );
   }
 
   // ==========================================================================

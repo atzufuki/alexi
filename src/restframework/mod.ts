@@ -109,9 +109,10 @@ export {
   // Mixins
   CreateModelMixin,
   DestroyModelMixin,
+  // ViewSet classes
+  GenericViewSet,
   getActions,
   ListModelMixin,
-  // ViewSet classes
   ModelViewSet,
   NotFoundError,
   parseRequestData,
