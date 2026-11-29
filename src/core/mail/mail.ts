@@ -9,14 +9,41 @@
  */
 
 import { BaseEmailBackend } from "./backends/base.ts";
+import { ConsoleEmailBackend } from "./backends/console.ts";
+import { DummyEmailBackend } from "./backends/dummy.ts";
+import { FileEmailBackend } from "./backends/file.ts";
+import { MemoryEmailBackend } from "./backends/memory.ts";
+import { SmtpEmailBackend } from "./backends/smtp.ts";
 import { EmailMessage, EmailMultiAlternatives } from "./message.ts";
+import {
+  _backendCache,
+  type EmailBackendConstructor,
+  registerBackend,
+} from "./registry.ts";
 import { configureMailSettings, getMailSetting } from "./settings.ts";
 
-export { configureMailSettings, getMailSetting };
+export { configureMailSettings, getMailSetting, registerBackend };
+export type { EmailBackendConstructor };
 
-// =============================================================================
-// Backend registry
-// =============================================================================
+// Ensure all built-in backends are available without bare side-effect imports.
+registerBackend("smtp", SmtpEmailBackend);
+registerBackend("console", ConsoleEmailBackend);
+registerBackend("file", FileEmailBackend);
+registerBackend("memory", MemoryEmailBackend);
+registerBackend("dummy", DummyEmailBackend);
+
+/**
+ * Valid values for `EMAIL_BACKEND` or the `backend` parameter of
+ * {@link getConnection}:
+ * - A built-in or registered backend key (`"smtp"`, `"console"`, `"file"`,
+ *   `"memory"`, `"dummy"`, or custom key)
+ * - A pre-constructed {@link BaseEmailBackend} instance
+ * - A {@link BaseEmailBackend} subclass constructor
+ */
+export type EmailBackendSpec =
+  | string
+  | BaseEmailBackend
+  | EmailBackendConstructor;
 
 // =============================================================================
 // getConnection
@@ -26,20 +53,21 @@ export { configureMailSettings, getMailSetting };
  * Returns an instance of an email backend.
  *
  * When `backend` is omitted, the value of the `EMAIL_BACKEND` setting is
- * used (defaulting to `"smtp"`). Pass a backend key (`"smtp"`, `"console"`,
- * `"file"`, `"memory"`, `"dummy"`) or a fully-qualified module specifier
- * to load a custom backend.
+ * used (defaulting to `"smtp"`). Built-in keys (`"smtp"`, `"console"`,
+ * `"file"`, `"memory"`, `"dummy"`) work out of the box without any bare
+ * side-effect imports. You may also pass a {@link BaseEmailBackend} instance
+ * or constructor class directly.
  *
  * Extra keyword arguments are forwarded to the backend constructor.
  *
- * @param backend - Backend key or module specifier.
+ * @param backend - Backend key, instance, or constructor class.
  * @param failSilently - Whether the backend should suppress send errors.
  * @param options - Additional options forwarded to the backend constructor.
  * @returns An instantiated {@link BaseEmailBackend}.
  *
  * @example Get the default connection
  * ```ts
- * import { getConnection } from "@alexi/mail";
+ * import { getConnection } from "@alexi/core/mail";
  *
  * const conn = getConnection();
  * await conn.sendMessages([msg1, msg2]);
@@ -49,67 +77,42 @@ export { configureMailSettings, getMailSetting };
  * @category Connection
  */
 export function getConnection(
-  backend?: string,
+  backend?: EmailBackendSpec,
   failSilently = false,
   options: Record<string, unknown> = {},
 ): BaseEmailBackend {
-  const key = backend ?? _getSetting("EMAIL_BACKEND", "smtp");
-  return _instantiateBackend(key, failSilently, options);
+  const spec = backend ??
+    _getSetting<EmailBackendSpec>("EMAIL_BACKEND", "smtp");
+  return _instantiateBackend(spec, failSilently, options);
 }
 
-// Synchronous backend instantiation cache to avoid async in getConnection.
-// Backends are instantiated lazily; first call per key loads the module.
-const _backendCache = new Map<
-  string,
-  new (...args: any[]) => BaseEmailBackend
->();
-
 function _instantiateBackend(
-  key: string,
+  spec: EmailBackendSpec,
   failSilently: boolean,
   options: Record<string, unknown>,
 ): BaseEmailBackend {
-  if (_backendCache.has(key)) {
-    const Cls = _backendCache.get(key)!;
+  // Pre-constructed backend instance
+  if (spec instanceof BaseEmailBackend) {
+    return spec;
+  }
+
+  // Backend class constructor
+  if (typeof spec === "function") {
+    return new spec({ failSilently, ...options });
+  }
+
+  // Registered backend key (all built-in backends are pre-registered)
+  if (_backendCache.has(spec)) {
+    const Cls = _backendCache.get(spec)!;
     return new Cls({ failSilently, ...options });
   }
 
-  // Resolve synchronously-registered backends via the BACKEND_MAP.
-  // For built-in backends we do a sync require-style trick: we pre-register
-  // classes via registerBackend() which is called in each backend module.
-  // If the class hasn't been registered yet we throw a helpful error.
   throw new Error(
-    `Email backend "${key}" is not registered. ` +
-      `Import the backend module before calling getConnection(), or call ` +
-      `registerBackend("${key}", YourBackendClass).`,
+    `Email backend "${spec}" is not registered. ` +
+      `Use a built-in key ("smtp", "console", "file", "memory", "dummy"), ` +
+      `pass a BaseEmailBackend instance/class, or call ` +
+      `registerBackend("${spec}", YourBackendClass).`,
   );
-}
-
-/**
- * Registers an email backend class under the given key so that
- * {@link getConnection} can instantiate it synchronously.
- *
- * Built-in backends register themselves automatically when their module is
- * imported. You only need to call this for custom backends.
- *
- * @param key - Unique backend identifier.
- * @param cls - Backend class (must extend {@link BaseEmailBackend}).
- *
- * @example Register a custom backend
- * ```ts
- * import { registerBackend } from "@alexi/mail";
- * import { MyBackend } from "./my_backend.ts";
- *
- * registerBackend("mybackend", MyBackend);
- * ```
- *
- * @category Connection
- */
-export function registerBackend(
-  key: string,
-  cls: new (...args: any[]) => BaseEmailBackend,
-): void {
-  _backendCache.set(key, cls);
 }
 
 // =============================================================================

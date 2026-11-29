@@ -4,12 +4,15 @@
  * Desktop application support using WebUI.
  * Wraps web applications in native desktop windows.
  *
- * @module alexi_webui
+ * @module @alexi/webui/config
  */
 
 import type { AppConfig } from "@alexi/core/apps";
 
-const config: AppConfig = {
+/**
+ * App configuration for `@alexi/webui`.
+ */
+export const WebuiConfig: AppConfig = {
   /**
    * App name. Must match the name in INSTALLED_APPS.
    */
@@ -23,4 +26,4 @@ const config: AppConfig = {
   appPath: new URL("./", import.meta.url).href,
 };
 
-export default config;
+export default WebuiConfig;

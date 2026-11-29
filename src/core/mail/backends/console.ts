@@ -15,7 +15,7 @@
 
 import { BaseEmailBackend } from "./base.ts";
 import type { EmailMessage } from "../message.ts";
-import { registerBackend } from "../mail.ts";
+import { registerBackend } from "../registry.ts";
 
 // =============================================================================
 // ConsoleEmailBackend

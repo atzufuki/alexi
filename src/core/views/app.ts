@@ -4,14 +4,17 @@
  * Provides view helper functions for common response patterns like
  * template rendering, redirects, and JSON responses.
  *
- * @module @alexi/views
+ * @module @alexi/core/views/config
  */
 
 import type { AppConfig } from "../apps/mod.ts";
 
-const config: AppConfig = {
+/**
+ * App configuration for `@alexi/core/views`.
+ */
+export const ViewsConfig: AppConfig = {
   name: "alexi_views",
   verboseName: "Alexi Views",
 };
 
-export default config;
+export default ViewsConfig;

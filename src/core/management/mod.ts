@@ -43,37 +43,21 @@ export type {
 } from "./application.ts";
 
 // =============================================================================
-// Configuration
+// Settings Utilities & Unified Configuration Loader (backed by @alexi/core/conf)
 // =============================================================================
 
 export {
   configure,
-  getLoadedApps,
   getSettings,
   getSettingsModuleName,
   getSettingsModulePath,
-  initializeDatabase,
   isConfigured,
   isDatabaseInitialized,
-  loadInstalledApps,
   loadSettings,
-  loadUrlPatterns,
   resetConfiguration,
-} from "./config.ts";
-export type {
-  AlexiSettings,
-  AppImportFn,
-  DatabaseConfig,
-  LoadedApp,
-  ServerConfig,
-  UrlImportFn,
-} from "./config.ts";
-
-// =============================================================================
-// Settings Utilities
-// =============================================================================
-
-export { resolveSettingsPath, toImportUrl } from "./settings_utils.ts";
+  resolveSettingsPath,
+  toImportUrl,
+} from "./settings_utils.ts";
 
 // =============================================================================
 // Base Command infrastructure

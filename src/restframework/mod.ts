@@ -45,6 +45,21 @@
  */
 
 // ============================================================================
+// App Configuration
+// ============================================================================
+
+import type { AppConfig } from "@alexi/core/apps";
+
+/**
+ * App configuration for `@alexi/restframework`.
+ */
+export const RestFrameworkConfig: AppConfig = {
+  name: "alexi_restframework",
+  verboseName: "Alexi REST Framework",
+  appPath: new URL("./", import.meta.url).href,
+};
+
+// ============================================================================
 // Serializers
 // ============================================================================
 

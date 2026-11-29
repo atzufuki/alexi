@@ -200,42 +200,44 @@ Restructure the monorepo to the target v2 package graph:
 
 ---
 
-### Phase 3 — Core Runtime, Settings, Apps & Middleware Alignment
+### Phase 3 — Core Runtime, Settings, Apps & Middleware Alignment _(Complete)_
 
 Align core runtime semantics with Django:
 
 1. **Unified Settings (`@alexi/core/conf`)**
-   - Eliminate `core/management/config.ts` duplicate registry; single lazy
-     `settings` proxy with `global_settings` defaults.
-   - Replace deprecated `DEFAULT_FILE_STORAGE` with Django 4.2+
-     `STORAGES = { default, staticfiles }`.
-   - Unify `staticfiles` storage onto `@alexi/core/storage`'s `Storage` base
-     class.
-   - Eliminate side-effect import requirement for `EMAIL_BACKEND` (accept
-     backend instance or lazy built-in loader).
+   - [x] Eliminate `core/management/config.ts` duplicate registry; single lazy
+         `settings` proxy with `global_settings` defaults.
+   - [x] Replace deprecated `DEFAULT_FILE_STORAGE` with Django 4.2+
+         `STORAGES = { default, staticfiles }`.
+   - [x] Unify `staticfiles` storage onto `@alexi/core/storage`'s `Storage` base
+         class.
+   - [x] Eliminate side-effect import requirement for `EMAIL_BACKEND` (accept
+         backend instance or lazy built-in loader).
 2. **Central `AppRegistry` (`@alexi/core/apps`)**
-   - Implement `apps.populate(INSTALLED_APPS)` with strict two-phase loading
-     (load all apps first, then run `await app.ready()` once with an
-     `apps.ready` idempotency guard).
-   - Remove deprecated `() => import(...)` `INSTALLED_APPS` inconsistencies in
-     `collectstatic` and `bundle`; standardize `AppConfig` exports everywhere.
+   - [x] Implement `apps.populate(INSTALLED_APPS)` with strict two-phase loading
+         (load all apps first, then run `await app.ready()` once with an
+         `apps.ready` idempotency guard).
+   - [x] Remove deprecated `() => import(...)` `INSTALLED_APPS` inconsistencies
+         in `collectstatic` and `bundle`; standardize `AppConfig` exports
+         everywhere.
 3. **Middleware & Request Lifecycle**
-   - Instantiate `BaseMiddleware` subclasses **once at startup**, wire
-     `processView` and `processException`, propagate `next(modifiedRequest)`.
-   - Unify `RequestContext` into a single `WeakMap<Request, RequestContext>` in
-     `@alexi/core/http` (delete duplicate `_auth_store.ts`, stop `loginRequired`
-     from clobbering ORM `request.user`).
-   - Add `SecurityMiddleware` (`ALLOWED_HOSTS`, security headers),
-     `CommonMiddleware` (`APPEND_SLASH`), and `handler404`/`handler500` support
-     with HTML/JSON content negotiation.
+   - [x] Instantiate `BaseMiddleware` subclasses **once at startup**, wire
+         `processView` and `processException`, propagate
+         `next(modifiedRequest)`.
+   - [x] Unify `RequestContext` into a single `WeakMap<Request, RequestContext>`
+         in `@alexi/core/http` (delete duplicate `_auth_store.ts`, stop
+         `loginRequired` from clobbering ORM `request.user`).
+   - [x] Add `SecurityMiddleware` (`ALLOWED_HOSTS`, security headers),
+         `CommonMiddleware` (`APPEND_SLASH`), and `handler404`/`handler500`
+         support with HTML/JSON content negotiation.
 4. **URLs (`@alexi/core/urls`)**
-   - Add Django path converters (`<int:id>`, `<slug:slug>`, `<uuid:pk>`,
-     `<path:rest>`), `rePath()`, `appName` namespaces, `reverse()` against
-     active `ROOT_URLCONF` (including lazy sub-trees), and fix `redirect()` to
-     return a proper HTTP 301/302 `Response`.
-   - Fix `ManagementUtility` CLI arg parsing, `resolveSettingsPath` `../` bug,
-     `STATICFILES_DIRS` serving in `runserver`, and `runserver` `DEBUG`
-     handling.
+   - [x] Add Django path converters (`<int:id>`, `<slug:slug>`, `<uuid:pk>`,
+         `<path:rest>`), `rePath()`, `appName` namespaces, `reverse()` against
+         active `ROOT_URLCONF` (including lazy sub-trees), and fix `redirect()`
+         to return a proper HTTP 301/302 `Response`.
+   - [x] Fix `ManagementUtility` CLI arg parsing, `resolveSettingsPath` `../`
+         bug, `STATICFILES_DIRS` serving in `runserver`, and `runserver` `DEBUG`
+         handling.
 
 ---
 

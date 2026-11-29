@@ -4,12 +4,15 @@
  * Mobile application support using Capacitor.
  * Wraps web applications in native iOS and Android containers.
  *
- * @module alexi_capacitor
+ * @module @alexi/capacitor/config
  */
 
 import type { AppConfig } from "@alexi/core/apps";
 
-const config: AppConfig = {
+/**
+ * App configuration for `@alexi/capacitor`.
+ */
+export const CapacitorAppConfig: AppConfig = {
   /**
    * App name. Must match the name in INSTALLED_APPS.
    */
@@ -23,4 +26,4 @@ const config: AppConfig = {
   appPath: new URL("./", import.meta.url).href,
 };
 
-export default config;
+export default CapacitorAppConfig;

@@ -16,7 +16,7 @@
 
 import { fromFileUrl, resolve, toFileUrl } from "@std/path";
 import { Application } from "./application.ts";
-import type { ApplicationOptions } from "./application.ts";
+import type { ApplicationOptions, ErrorHandler } from "./application.ts";
 import { conf, configureSettings, isSettingsConfigured } from "./conf.ts";
 import { setup } from "./setup.ts";
 import type { DatabasesConfig } from "./setup.ts";
@@ -26,14 +26,15 @@ import type { AppConfig, InstalledApp, TemplatesConfig } from "./apps/mod.ts";
 import { apps } from "./apps/mod.ts";
 import { registerStaticAppPath } from "./staticfiles/finders.ts";
 import { registerTemplateDir } from "./views/mod.ts";
-import { setStorage } from "./storage/mod.ts";
-import type { Storage } from "./storage/mod.ts";
+import { configureStorages, setStorage } from "./storage/mod.ts";
+import type { Storage, StoragesConfig } from "./storage/mod.ts";
 import { configureMailSettings } from "./mail/mod.ts";
+import type { EmailBackendSpec } from "./mail/mod.ts";
 
 export type { Middleware, MiddlewareClass } from "./middleware/mod.ts";
 export type { URLPattern } from "./urls/mod.ts";
 export type { AppConfig, InstalledApp, TemplatesConfig } from "./apps/mod.ts";
-export type { Storage } from "./storage/mod.ts";
+export type { Storage, StoragesConfig } from "./storage/mod.ts";
 
 // =============================================================================
 // Types
@@ -53,12 +54,18 @@ export interface GetApplicationSettings {
 
   /**
    * URL patterns — either an array directly, or a function that returns
-   * a module with a urlpatterns export (Django-style ROOT_URLCONF).
+   * a module with a `urlpatterns` export (and optional `handler404` /
+   * `handler500` exports), mirroring Django's `ROOT_URLCONF`.
    */
   ROOT_URLCONF?:
     | URLPattern[]
     | (() => Promise<
-      { urlpatterns?: URLPattern[]; default?: URLPattern[] }
+      {
+        urlpatterns?: URLPattern[];
+        default?: URLPattern[];
+        handler404?: ErrorHandler;
+        handler500?: ErrorHandler;
+      }
     >);
 
   /**
@@ -176,26 +183,86 @@ export interface GetApplicationSettings {
   DEFAULT_PORT?: number;
 
   /**
-   * Default file storage backend used for all file/image field uploads.
-   *
-   * Mirrors Django's `DEFAULT_FILE_STORAGE` setting.
-   * The provided backend instance is registered via `setStorage()` during
-   * application startup so that `getStorage()` is available everywhere in
-   * the running application.
+   * Django 4.2+ `STORAGES` configuration mapping storage aliases (`default`,
+   * `staticfiles`, etc.) to {@link Storage} backend instances or
+   * `{ BACKEND: Storage }` descriptors.
    *
    * @example
    * ```ts
-   * import { S3Storage } from "@alexi/storage/backends/s3";
+   * import { FileSystemStorage } from "@alexi/core/storage/backends/filesystem";
+   * import { StaticFilesStorage } from "@alexi/core/staticfiles";
    *
-   * export const DEFAULT_FILE_STORAGE = new S3Storage({
-   *   bucket: "my-bucket",
-   *   region: "us-east-1",
-   *   accessKeyId: Deno.env.get("AWS_ACCESS_KEY_ID")!,
-   *   secretAccessKey: Deno.env.get("AWS_SECRET_ACCESS_KEY")!,
-   * });
+   * export const STORAGES = {
+   *   default: { BACKEND: new FileSystemStorage({ location: "./media", baseUrl: "/media/" }) },
+   *   staticfiles: { BACKEND: new StaticFilesStorage({ location: "./static", baseUrl: "/static/" }) },
+   * };
    * ```
    */
+  STORAGES?: StoragesConfig;
+
+  /**
+   * Default file storage backend used for all file/image field uploads.
+   *
+   * @deprecated Use Django 4.2+ `STORAGES = { default: ... }` instead.
+   */
   DEFAULT_FILE_STORAGE?: Storage;
+
+  /**
+   * List of host/domain names that this Alexi site can serve.
+   * Mirrors Django's `ALLOWED_HOSTS`. Used by `SecurityMiddleware`.
+   */
+  ALLOWED_HOSTS?: string[];
+
+  /**
+   * When `true` (default), `CommonMiddleware` redirects URLs without a
+   * trailing slash to the slash-terminated URL if the latter matches a route.
+   * Mirrors Django's `APPEND_SLASH`.
+   *
+   * @default true
+   */
+  APPEND_SLASH?: boolean;
+
+  /** Static files URL prefix. Mirrors Django's `STATIC_URL`. @default "/static/" */
+  STATIC_URL?: string;
+
+  /** Collected static files root directory. Mirrors Django's `STATIC_ROOT`. @default "./static" */
+  STATIC_ROOT?: string;
+
+  /** Additional directories searched for static files. Mirrors Django's `STATICFILES_DIRS`. */
+  STATICFILES_DIRS?: string[];
+
+  /** Allowed CORS origins. */
+  CORS_ORIGINS?: string[];
+
+  /** Redirect all HTTP requests to HTTPS (`SecurityMiddleware`). @default false */
+  SECURE_SSL_REDIRECT?: boolean;
+
+  /** HTTP Strict Transport Security max-age in seconds (`SecurityMiddleware`). @default 0 */
+  SECURE_HSTS_SECONDS?: number;
+
+  /** Include subdomains in HSTS header (`SecurityMiddleware`). @default false */
+  SECURE_HSTS_INCLUDE_SUBDOMAINS?: boolean;
+
+  /** Include preload directive in HSTS header (`SecurityMiddleware`). @default false */
+  SECURE_HSTS_PRELOAD?: boolean;
+
+  /** Set `X-Content-Type-Options: nosniff` (`SecurityMiddleware`). @default true */
+  SECURE_CONTENT_TYPE_NOSNIFF?: boolean;
+
+  /** Value for `Referrer-Policy` header (`SecurityMiddleware`). @default "same-origin" */
+  SECURE_REFERRER_POLICY?: string | false;
+
+  /** Value for `X-Frame-Options` header (`SecurityMiddleware`). @default "DENY" */
+  X_FRAME_OPTIONS?: string | false;
+
+  /** Optional custom 404 handler (can also be exported as `handler404` from `ROOT_URLCONF`). */
+  HANDLER404?: ErrorHandler;
+
+  /** Optional custom 500 handler (can also be exported as `handler500` from `ROOT_URLCONF`). */
+  HANDLER500?: ErrorHandler;
+
+  /** Glob pattern used by the `test` management command. */
+  TEST_PATTERN?: string;
 
   /**
    * Absolute filesystem path to the directory that will hold user-uploaded files.
@@ -235,11 +302,11 @@ export interface GetApplicationSettings {
   // ---------------------------------------------------------------------------
 
   /**
-   * Email backend key or module specifier.
+   * Email backend key, pre-constructed backend instance, or backend class.
    *
    * Mirrors Django's `EMAIL_BACKEND` setting.
    * Built-in keys: `"smtp"` (default), `"console"`, `"file"`, `"memory"`,
-   * `"dummy"`.
+   * `"dummy"` — all work without bare side-effect imports.
    *
    * @default "smtp"
    *
@@ -248,7 +315,7 @@ export interface GetApplicationSettings {
    * export const EMAIL_BACKEND = "console"; // log emails to stdout in dev
    * ```
    */
-  EMAIL_BACKEND?: string;
+  EMAIL_BACKEND?: EmailBackendSpec;
 
   /**
    * Hostname of the outgoing mail server.
@@ -371,6 +438,11 @@ export interface GetApplicationSettings {
    * @default "/tmp/alexi-messages"
    */
   EMAIL_FILE_PATH?: string;
+
+  /**
+   * Custom application settings keys are preserved without stripping.
+   */
+  [key: string]: unknown;
 }
 
 // =============================================================================
@@ -535,16 +607,18 @@ async function _buildApplication(
     await setup({ DATABASES: settings.DATABASES });
   }
 
-  // 2. Initialise default file storage (if configured)
-  if (settings.DEFAULT_FILE_STORAGE) {
+  // 2. Initialise storage backends (Django 4.2+ STORAGES preferred; legacy DEFAULT_FILE_STORAGE fallback)
+  if (settings.STORAGES) {
+    configureStorages(settings.STORAGES);
+  } else if (settings.DEFAULT_FILE_STORAGE) {
     setStorage(settings.DEFAULT_FILE_STORAGE);
   }
 
-  // 3. Configure mail settings so @alexi/mail reads from the active settings
+  // 3. Configure mail settings so @alexi/core/mail reads from the active settings
   //    module automatically — no manual wiring needed in user settings files.
   configureMailSettings(settings);
 
-  // 4. Process INSTALLED_APPS and TEMPLATES
+  // 4. Process INSTALLED_APPS and TEMPLATES (strict two-phase startup)
   if (settings.INSTALLED_APPS || settings.TEMPLATES) {
     await _processInstalledApps(
       settings.INSTALLED_APPS ?? [],
@@ -552,8 +626,8 @@ async function _buildApplication(
     );
   }
 
-  // 5. Resolve URL patterns
-  const urls = await _resolveUrlPatterns(settings);
+  // 5. Resolve URL patterns and optional custom error handlers
+  const { urls, handler404, handler500 } = await _resolveUrlConf(settings);
 
   // 6. Build middleware
   const debug = settings.DEBUG ?? false;
@@ -564,22 +638,21 @@ async function _buildApplication(
     urls,
     middleware,
     debug,
+    handler404: handler404 ?? settings.HANDLER404,
+    handler500: handler500 ?? settings.HANDLER500,
   };
 
   return new Application(options);
 }
 
 /**
- * Process INSTALLED_APPS: resolve each entry, register it in the central
- * `apps` registry, register static/template dirs, and call `ready()`.
+ * Process INSTALLED_APPS using strict two-phase startup via `apps.populate()`:
  *
- * Accepts both plain {@link AppConfig} objects and async import factory
- * functions. For each resolved app:
- * 1. The app is registered in `@alexi/core/apps` (`apps.register(app)`) and
- *    its `appPath` (if present) is registered with `globalAppDirectoriesFinder`.
- * 2. When `TEMPLATES[0].APP_DIRS` is `true`, the app's `<appPath>/templates/`
- *    directory is registered with the global filesystem template loader.
- * 3. `app.ready()` is called (if defined).
+ * - Phase 1: Resolve and register ALL apps in `INSTALLED_APPS`, register each
+ *   app's `appPath` with `globalAppDirectoriesFinder`, and register template
+ *   directories when `TEMPLATES[0].APP_DIRS` is `true`.
+ * - Phase 2: Invoke `await app.ready()` once per app in registration order
+ *   (guarded by `apps.ready` so repeated calls never execute `ready()` twice).
  */
 async function _processInstalledApps(
   installedApps: InstalledApp[],
@@ -593,81 +666,75 @@ async function _processInstalledApps(
     registerTemplateDir(dir);
   }
 
-  for (const entry of installedApps) {
-    // Resolve entry to AppConfig
-    let app: AppConfig;
-    if (typeof entry === "function") {
-      const module = await (entry as () => Promise<
-        { default?: AppConfig; [key: string]: unknown }
-      >)();
-      const resolved = module.default as AppConfig | undefined;
-      if (!resolved) continue;
-      app = resolved;
-    } else {
-      app = entry as AppConfig;
-    }
-
-    const appPath = app.appPath;
-
-    // 1. Register app in central AppRegistry and staticfiles finder
-    apps.register(app);
-    if (appPath !== undefined) {
-      registerStaticAppPath(app.name, appPath);
-    }
-
-    // 2. Register template directory when APP_DIRS is true
-    if (appDirs && appPath) {
-      // Normalise: convert file:// URL to OS path and strip trailing slash
-      let resolvedPath = appPath;
-      if (appPath.startsWith("file://")) {
-        try {
-          // fromFileUrl handles Windows paths correctly (e.g. file:///C:/... → C:\...)
-          resolvedPath = fromFileUrl(appPath).replace(/[/\\]$/, "");
-        } catch {
-          // keep original
-        }
+  const registerAppDirs = (resolvedApps: AppConfig[]): void => {
+    for (const app of resolvedApps) {
+      const appPath = app.appPath;
+      if (appPath !== undefined) {
+        registerStaticAppPath(app.name, appPath);
       }
-      registerTemplateDir(`${resolvedPath}/templates`);
-    }
 
-    // 3. Call ready() hook
-    if (typeof app.ready === "function") {
-      await app.ready();
+      if (appDirs && appPath) {
+        let resolvedPath = appPath;
+        if (appPath.startsWith("file://")) {
+          try {
+            // fromFileUrl handles Windows paths correctly (e.g. file:///C:/... → C:\...)
+            resolvedPath = fromFileUrl(appPath).replace(/[/\\]$/, "");
+          } catch {
+            // keep original
+          }
+        }
+        registerTemplateDir(`${resolvedPath}/templates`);
+      }
     }
+  };
+
+  if (apps.ready) {
+    // Idempotent: do not re-run ready() hooks, just ensure template dirs for
+    // already-registered apps are wired if APP_DIRS was requested.
+    registerAppDirs(apps.getAppConfigs());
+    return;
   }
-  apps.markReady();
+
+  if (installedApps.length > 0) {
+    await apps.populate(installedApps, {
+      onAppsLoaded: registerAppDirs,
+    });
+  }
 }
 
 /**
- * Resolve URL patterns from settings.
- *
- * Supports three forms:
- * - ROOT_URLCONF as an import function (Django-style)
- * - ROOT_URLCONF as a direct URLPattern array
- * - No ROOT_URLCONF → empty patterns (useful for API-only setups)
+ * Resolve URL patterns and optional `handler404`/`handler500` from settings.
  */
-async function _resolveUrlPatterns(
+async function _resolveUrlConf(
   settings: GetApplicationSettings,
-): Promise<URLPattern[]> {
+): Promise<{
+  urls: URLPattern[];
+  handler404?: ErrorHandler;
+  handler500?: ErrorHandler;
+}> {
   const rootUrlConf = settings.ROOT_URLCONF;
 
   if (!rootUrlConf) {
-    return [];
+    return { urls: [] };
   }
 
   // Direct array of URL patterns
   if (Array.isArray(rootUrlConf)) {
-    return rootUrlConf;
+    return { urls: rootUrlConf };
   }
 
   // Import function (Django-style ROOT_URLCONF)
   if (typeof rootUrlConf === "function") {
     const module = await rootUrlConf();
     const patterns = module.urlpatterns ?? module.default ?? [];
-    return patterns as URLPattern[];
+    return {
+      urls: patterns as URLPattern[],
+      handler404: module.handler404,
+      handler500: module.handler500,
+    };
   }
 
-  return [];
+  return { urls: [] };
 }
 
 /**

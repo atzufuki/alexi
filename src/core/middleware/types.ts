@@ -113,7 +113,7 @@ export abstract class BaseMiddleware {
     view: (
       request: Request,
       params: Record<string, string>,
-    ) => Promise<Response>,
+    ) => Response | Promise<Response>,
     params: Record<string, string>,
   ): Promise<Response | null> | Response | null;
 

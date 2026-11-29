@@ -1,67 +1,73 @@
 /**
- * Redirect response utilities for SPA views
+ * HTTP Redirect utility for Alexi views.
  *
- * Provides Django-style redirect() function for view functions.
- * When a view returns a redirect response, the router should navigate
- * to the specified path using replace strategy (no history entry).
+ * Provides Django-style `redirect()` returning a standard Web Fetch `Response`
+ * with HTTP status `302` (Found, temporary — default) or `301` (Moved
+ * Permanently, when `{ permanent: true }`) and a `Location` header.
  *
- * @module @alexi/urls/redirect
+ * Supports both direct URLs/paths (`redirect("/login/")`,
+ * `redirect("https://example.com/")`) and named URL reversal against the
+ * active `ROOT_URLCONF` (`redirect("blog:detail", { id: 42 })`).
  *
- * @example Basic usage
- * ```ts
- * import { redirect, isRedirectResponse } from '@alexi/urls';
- *
- * // In a view function
- * export async function myProjects(ctx, params) {
- *   if (!isAuthenticated()) {
- *     return redirect('/auth/signin/');
- *   }
- *   // ... render the page
- * }
- *
- * // In the router (main.ts)
- * const view = await result.view(ctx, result.params);
- *
- * if (isRedirectResponse(view)) {
- *   navigate(view.path, { replace: true });
- *   return;
- * }
- *
- * root.replaceChildren(view);
- * ```
+ * @module @alexi/core/urls/redirect
  */
+
+import { getUrlConf, reverse } from "./resolver.ts";
+import type { URLPattern } from "./types.ts";
 
 // ============================================================================
 // Types
 // ============================================================================
 
 /**
- * Options for redirect response
+ * Options for {@link redirect}.
  */
 export interface RedirectOptions {
   /**
-   * If true, indicates a permanent redirect (HTTP 301).
-   * In SPA context, this is mainly for semantic purposes.
+   * When `true`, returns HTTP `301 Moved Permanently`.
+   * When `false` (default), returns HTTP `302 Found`.
    * @default false
    */
   permanent?: boolean;
+
+  /**
+   * Optional explicit URL patterns for reversing a named route when no global
+   * `ROOT_URLCONF` is active.
+   */
+  urlpatterns?: URLPattern[];
+
+  /**
+   * Optional additional HTTP headers to include on the redirect response.
+   */
+  headers?: HeadersInit;
 }
 
 /**
- * Redirect response type
- *
- * A special response object that indicates the router should navigate
- * to a different path instead of rendering a view.
+ * Type alias representing an HTTP redirect `Response`.
  */
-export interface RedirectResponse {
-  /** Internal marker to identify redirect responses */
-  readonly __redirect: true;
+export type RedirectResponse = Response;
 
-  /** The path to redirect to */
-  readonly path: string;
+// ============================================================================
+// Helpers
+// ============================================================================
 
-  /** Whether this is a permanent redirect */
-  readonly permanent: boolean;
+function _isRedirectOptions(value: unknown): value is RedirectOptions {
+  if (typeof value !== "object" || value === null) return false;
+  return (
+    "permanent" in value ||
+    "urlpatterns" in value ||
+    "headers" in value
+  );
+}
+
+function _looksLikeUrlOrPath(target: string): boolean {
+  return (
+    target === "" ||
+    target.startsWith("/") ||
+    target.startsWith("./") ||
+    target.startsWith("../") ||
+    /^(?:https?:\/\/|mailto:|tel:)/i.test(target)
+  );
 }
 
 // ============================================================================
@@ -69,92 +75,79 @@ export interface RedirectResponse {
 // ============================================================================
 
 /**
- * Create a redirect response
+ * Create a standard HTTP `302` (or `301` when `permanent: true`) redirect
+ * `Response`, mirroring `django.shortcuts.redirect()`.
  *
- * Returns a special object that the router can detect and use to navigate
- * to a different path. This is similar to Django's `redirect()` shortcut.
+ * - Direct path or URL: `redirect("/auth/signin/")`
+ * - Permanent redirect: `redirect("/new-page/", { permanent: true })`
+ * - Named route reversal: `redirect("blog:detail", { id: 42 })`
+ * - Named route with options: `redirect("blog:detail", { id: 42 }, { permanent: true })`
  *
- * @param path - The path to redirect to (e.g., '/auth/signin/')
- * @param options - Redirect options
- * @returns A RedirectResponse object
+ * Unlike `Response.redirect()`, relative paths (e.g. `"/login/"`) are fully
+ * supported without throwing `TypeError: Invalid URL`.
  *
- * @example Redirect to login
- * ```ts
- * import { redirect } from '@alexi/urls';
- *
- * export async function protectedView(ctx, params) {
- *   if (!isAuthenticated()) {
- *     return redirect('/auth/signin/');
- *   }
- *   // ... render protected content
- * }
- * ```
- *
- * @example Redirect after form submission
- * ```ts
- * export async function createItem(ctx, params) {
- *   const item = await createNewItem(ctx.data);
- *   return redirect(`/items/${item.id}/`);
- * }
- * ```
- *
- * @example Permanent redirect (for SEO purposes)
- * ```ts
- * export async function oldPage(ctx, params) {
- *   return redirect('/new-page/', { permanent: true });
- * }
- * ```
+ * @param to - Target URL/path or named route (e.g. `"blog:detail"`).
+ * @param paramsOrOptions - Route params for named reversal, or redirect options.
+ * @param options - Redirect options when passing route params as second argument.
+ * @returns An HTTP `302` or `301` `Response` with the `Location` header set.
  */
 export function redirect(
-  path: string,
+  to: string,
+  paramsOrOptions?: Record<string, string | number> | RedirectOptions,
   options?: RedirectOptions,
-): RedirectResponse {
-  return {
-    __redirect: true,
-    path,
-    permanent: options?.permanent ?? false,
-  };
+): Response {
+  let params: Record<string, string | number> | undefined;
+  let opts: RedirectOptions;
+
+  if (options !== undefined) {
+    params = paramsOrOptions as Record<string, string | number> | undefined;
+    opts = options;
+  } else if (_isRedirectOptions(paramsOrOptions)) {
+    opts = paramsOrOptions;
+  } else {
+    params = paramsOrOptions;
+    opts = {};
+  }
+
+  let location = to;
+
+  // Attempt named route reversal if `to` doesn't look like a URL/path
+  if (!_looksLikeUrlOrPath(to)) {
+    const patterns = opts.urlpatterns ?? getUrlConf();
+    if (patterns) {
+      try {
+        location = reverse(to, params ?? {}, patterns);
+      } catch (err) {
+        // If explicit params were passed, propagate the reversal error
+        if (params !== undefined && Object.keys(params).length > 0) {
+          throw err;
+        }
+        // Otherwise treat `to` as a literal relative path
+      }
+    }
+  }
+
+  const headers = new Headers(opts.headers);
+  headers.set("Location", location);
+
+  return new Response(null, {
+    status: opts.permanent ? 301 : 302,
+    headers,
+  });
 }
 
 /**
- * Check if a value is a redirect response
- *
- * Use this function in the router to detect redirect responses
- * and handle navigation appropriately.
+ * Check whether a value is an HTTP redirect `Response` (status 300–399 with a
+ * `Location` header).
  *
  * @param value - The value to check
- * @returns True if the value is a RedirectResponse
- *
- * @example Router usage
- * ```ts
- * import { resolve, isRedirectResponse } from '@alexi/urls';
- *
- * async function renderCurrentRoute(root: HTMLElement) {
- *   const result = resolve(path, urlpatterns);
- *
- *   if (!result) {
- *     root.replaceChildren(await render404(path));
- *     return;
- *   }
- *
- *   const view = await result.view(ctx, result.params);
- *
- *   // Check for redirect response
- *   if (isRedirectResponse(view)) {
- *     // Use replace to avoid back-button issues
- *     navigate(view.path, { replace: true });
- *     return;
- *   }
- *
- *   root.replaceChildren(view);
- * }
- * ```
+ * @returns `true` if `value` is a redirect `Response`
  */
-export function isRedirectResponse(value: unknown): value is RedirectResponse {
+export function isRedirectResponse(value: unknown): value is Response {
   return (
-    typeof value === "object" &&
-    value !== null &&
-    "__redirect" in value &&
-    (value as RedirectResponse).__redirect === true
+    value instanceof Response &&
+    value.status >= 300 &&
+    value.status < 400 &&
+    value.headers.has("Location")
   );
 }

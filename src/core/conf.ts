@@ -5,8 +5,9 @@
  *
  * `settings` is a global, lazily-loaded proxy that always reflects the
  * *active* settings module regardless of how the application was started.
- * It is populated by `getHttpApplication()` / `getWorkerApplication()` and can
- * be imported from any module without hardcoding the settings file path.
+ * It merges project settings on top of {@link globalSettings} defaults without
+ * stripping custom keys, and can be imported from any module without
+ * hardcoding the settings file path.
  *
  * @module @alexi/core/conf
  *
@@ -23,7 +24,10 @@
  */
 
 import type { GetApplicationSettings } from "./get_application.ts";
+import { createGlobalSettings, globalSettings } from "./global_settings.ts";
 import { setTemplateDebug } from "./views/mod.ts";
+
+export { createGlobalSettings, globalSettings } from "./global_settings.ts";
 
 // =============================================================================
 // Module-level global state
@@ -38,14 +42,29 @@ let _settings: GetApplicationSettings | null = null;
 /**
  * Configure the global settings registry.
  *
- * This is called automatically by `getHttpApplication()` and
- * `getWorkerApplication()`. You do not normally need to call this directly.
+ * Merges `settings` on top of {@link globalSettings} defaults while preserving
+ * every user-defined setting key (including custom application settings).
  *
- * @param settings - The settings object passed to `getWorkerApplication()`
+ * This is called automatically by `getHttpApplication()`,
+ * `getWorkerApplication()`, and management commands.
+ *
+ * @param settings - The settings object or module exports to activate.
  */
 export function configureSettings(settings: GetApplicationSettings): void {
-  _settings = settings;
-  setTemplateDebug(settings.DEBUG ?? false);
+  const merged: Record<string, unknown> = {
+    ...(createGlobalSettings() as Record<string, unknown>),
+  };
+
+  for (const [key, value] of Object.entries(settings)) {
+    if (value !== undefined) {
+      merged[key] = value;
+    } else if (!(key in merged)) {
+      merged[key] = undefined;
+    }
+  }
+
+  _settings = merged as GetApplicationSettings;
+  setTemplateDebug(Boolean(_settings.DEBUG));
 }
 
 /**
@@ -109,12 +128,12 @@ const _proxy: GetApplicationSettings = new Proxy(
  * import settings from "@alexi/core/conf";
  *
  * // In a view, middleware, or any module:
- * const debug = settings.DEBUG ?? false;
+ * const debug = settings.DEBUG;
  * const db = settings.DATABASES?.default;
  * ```
  *
- * @throws {Error} If accessed before `getHttpApplication()` or
- *   `getWorkerApplication()` has been called.
+ * @throws {Error} If accessed before `configureSettings()`,
+ *   `getHttpApplication()`, or `getWorkerApplication()` has been called.
  */
 export default _proxy;
 

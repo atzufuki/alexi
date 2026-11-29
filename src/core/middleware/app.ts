@@ -1,17 +1,20 @@
 /**
  * Alexi Middleware - Django-style middleware framework
  *
- * Provides ready-to-use middleware for common use cases like CORS,
- * logging, and error handling.
+ * Provides ready-to-use middleware for common use cases like security,
+ * common URL handling, CORS, CSRF, logging, and error handling.
  *
- * @module @alexi/middleware
+ * @module @alexi/core/middleware/config
  */
 
 import type { AppConfig } from "../apps/mod.ts";
 
-const config: AppConfig = {
+/**
+ * App configuration for `@alexi/core/middleware`.
+ */
+export const MiddlewareConfig: AppConfig = {
   name: "alexi_middleware",
   verboseName: "Alexi Middleware",
 };
 
-export default config;
+export default MiddlewareConfig;

@@ -30,9 +30,9 @@
  * @module
  */
 
+import { getRequestContext, setRequestContext } from "../http/mod.ts";
 import type { TokenPayload } from "./jwt.ts";
 import { decodeToken, verifyToken } from "./jwt.ts";
-import { _requestUserInstances, _requestUsers } from "./_auth_store.ts";
 
 // =============================================================================
 // Types
@@ -120,7 +120,7 @@ export interface AuthDecoratorOptions {
 export function getRequestUser(
   request: Request,
 ): AuthenticatedUser | undefined {
-  return _requestUsers.get(request);
+  return getRequestContext(request).user as AuthenticatedUser | undefined;
 }
 
 /**
@@ -161,32 +161,23 @@ export function getRequestUser(
 export function getRequestUserInstance<T = unknown>(
   request: Request,
 ): T | undefined {
-  return _requestUserInstances.get(request) as T | undefined;
+  return getRequestContext(request).userInstance as T | undefined;
 }
 
 /**
  * Wrap a view function so that it requires a valid JWT bearer token.
  *
- * Reads the token from the `Authorization: Bearer <token>` header and verifies
- * it using {@link verifyToken}.  On success the decoded user is stored on the
- * request (retrievable with {@link getRequestUser}) and the inner view is
- * called.  On failure a `401 Authentication required` JSON response is returned
+ * If {@link AuthenticationMiddleware} has already authenticated the request
+ * and attached a user (and optional ORM `userInstance`) to the unified
+ * {@link RequestContext}, that user is reused and `request.user` is **not**
+ * clobbered. Otherwise, the token from the `Authorization: Bearer <token>`
+ * header is verified using {@link verifyToken}.
+ *
+ * On failure a `401 Authentication required.` JSON response is returned
  * immediately.
  *
  * @param view - The view function to protect.
  * @returns A new view function that enforces authentication.
- *
- * @example
- * ```ts
- * import { loginRequired } from "@alexi/auth";
- *
- * export const profileView = loginRequired(async (request, params) => {
- *   return Response.json({ ok: true });
- * });
- *
- * // In urls.ts:
- * path("profile/", profileView);
- * ```
  *
  * @category Decorators
  */
@@ -199,15 +190,20 @@ export function loginRequired(
     request: Request,
     params: Record<string, string>,
   ): Promise<Response> {
-    const user = await _resolveUser(request, decodeOnly);
+    const existingCtx = getRequestContext(request);
+    const existingUser = existingCtx.user as AuthenticatedUser | undefined;
+    const user = existingUser ?? (await _resolveUser(request, decodeOnly));
     if (!user) {
       return Response.json(
         { detail: "Authentication required." },
         { status: 401 },
       );
     }
-    _requestUsers.set(request, user);
-    (request as unknown as Record<string, unknown>)["user"] = user;
+    setRequestContext(request, { user });
+    // Preserve an ORM user model instance attached by AuthenticationMiddleware
+    if (existingCtx.userInstance === undefined) {
+      (request as unknown as Record<string, unknown>)["user"] = user;
+    }
     return view(request, params);
   };
 }
@@ -219,6 +215,10 @@ export function loginRequired(
  * Currently supports the `"admin"` permission, which requires `user.isAdmin`
  * to be truthy.  Additional permission strings are reserved for future use.
  *
+ * Reuses any user already attached to the unified {@link RequestContext} by
+ * {@link AuthenticationMiddleware} and preserves any ORM `request.user`
+ * instance.
+ *
  * On authentication failure a `401` response is returned; on permission
  * failure a `403` response is returned.
  *
@@ -228,18 +228,6 @@ export function loginRequired(
  *   browser/Service Worker mode).
  * @returns A new view function that enforces authentication and the given
  *   permission.
- *
- * @example
- * ```ts
- * import { permissionRequired } from "@alexi/auth";
- *
- * export const dashboardView = permissionRequired("admin", async (request, params) => {
- *   return Response.json({ ok: true });
- * });
- *
- * // In urls.ts:
- * path("dashboard/", dashboardView);
- * ```
  *
  * @category Decorators
  */
@@ -253,7 +241,9 @@ export function permissionRequired(
     request: Request,
     params: Record<string, string>,
   ): Promise<Response> {
-    const user = await _resolveUser(request, decodeOnly);
+    const existingCtx = getRequestContext(request);
+    const existingUser = existingCtx.user as AuthenticatedUser | undefined;
+    const user = existingUser ?? (await _resolveUser(request, decodeOnly));
     if (!user) {
       return Response.json(
         { detail: "Authentication required." },
@@ -266,8 +256,11 @@ export function permissionRequired(
         { status: 403 },
       );
     }
-    _requestUsers.set(request, user);
-    (request as unknown as Record<string, unknown>)["user"] = user;
+    setRequestContext(request, { user });
+    // Preserve an ORM user model instance attached by AuthenticationMiddleware
+    if (existingCtx.userInstance === undefined) {
+      (request as unknown as Record<string, unknown>)["user"] = user;
+    }
     return view(request, params);
   };
 }

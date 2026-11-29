@@ -19,7 +19,8 @@ import type {
   CommandResult,
   IArgumentParser,
 } from "../../management/mod.ts";
-import type { AppConfig } from "../../apps/mod.ts";
+import { resolveAppConfig } from "../../apps/mod.ts";
+import type { AppConfig, InstalledApp } from "../../apps/mod.ts";
 import type { StaticFilesManifest } from "../finders.ts";
 
 // =============================================================================
@@ -249,31 +250,35 @@ export class CollectStaticCommand extends BaseCommand {
 
   /**
    * Load project settings from specified settings module.
-   * Collects import functions from INSTALLED_APPS and explicit STATICFILES_DIRS.
+   * Collects INSTALLED_APPS entries (both plain AppConfig objects and legacy
+   * import functions) and explicit STATICFILES_DIRS.
    */
   private async loadSettings(settingsName: string): Promise<
     {
-      importFunctions: AppImportFn[];
+      installedApps: InstalledApp[];
       staticfilesDirs: string[];
       staticRoot: string;
     } | null
   > {
     try {
       // Load deployment-specific settings (e.g., web.settings.ts, desktop.settings.ts)
-      const settingsPath = getSettingsModulePath(settingsName);
-      const absolutePath = settingsPath.startsWith("./")
-        ? `${this.projectRoot}/${settingsPath.slice(2)}`
-        : settingsPath;
-      const settingsUrl = toImportUrl(absolutePath);
+      const settingsPath = getSettingsModulePath(
+        settingsName,
+        this.projectRoot,
+      );
+      const settingsUrl = toImportUrl(settingsPath);
       const settings = await import(settingsUrl);
 
-      // Collect import functions from INSTALLED_APPS
-      const importFunctions: AppImportFn[] = [];
-      const installedApps = settings.INSTALLED_APPS ?? [];
+      // Collect both plain AppConfig objects and legacy import functions
+      const installedApps: InstalledApp[] = [];
+      const rawApps = settings.INSTALLED_APPS ?? [];
 
-      for (const app of installedApps) {
-        if (typeof app === "function") {
-          importFunctions.push(app as AppImportFn);
+      for (const app of rawApps) {
+        if (
+          typeof app === "function" ||
+          (app && typeof app === "object" && "name" in app)
+        ) {
+          installedApps.push(app as InstalledApp);
         }
       }
 
@@ -289,7 +294,7 @@ export class CollectStaticCommand extends BaseCommand {
       }
 
       return {
-        importFunctions,
+        installedApps,
         staticfilesDirs,
         staticRoot: settings.STATIC_ROOT ?? "./static",
       };
@@ -308,12 +313,12 @@ export class CollectStaticCommand extends BaseCommand {
 
   /**
    * Find all static directories to collect from, combining:
-   * 1. New-style: explicit `STATICFILES_DIRS` from project settings
+   * 1. Explicit `STATICFILES_DIRS` from project settings
    * 2. Convention-based auto-discovery: `<appPath>/static/` for each installed app
-   *    (still respects legacy `config.staticDir` and `file://` paths)
+   *    (supports both plain `AppConfig` objects and async import functions)
    */
   private async findAppsWithStatic(settings: {
-    importFunctions: AppImportFn[];
+    installedApps: InstalledApp[];
     staticfilesDirs: string[];
     staticRoot: string;
   }): Promise<
@@ -323,7 +328,7 @@ export class CollectStaticCommand extends BaseCommand {
       { name: string; path: string; staticDir: string; config?: AppConfig }
     > = [];
 
-    // --- New-style: explicit STATICFILES_DIRS ---
+    // --- Explicit STATICFILES_DIRS ---
     for (const dir of settings.staticfilesDirs) {
       const resolved = dir.startsWith("file://")
         ? (() => {
@@ -353,10 +358,9 @@ export class CollectStaticCommand extends BaseCommand {
     }
 
     // --- Convention-based: INSTALLED_APPS auto-discovery ---
-    for (const importFn of settings.importFunctions) {
+    for (const entry of settings.installedApps) {
       try {
-        const module = await importFn();
-        const config = module.default as AppConfig | undefined;
+        const config = await resolveAppConfig(entry);
 
         if (!config) {
           continue;

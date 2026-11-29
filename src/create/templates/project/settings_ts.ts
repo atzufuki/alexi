@@ -56,7 +56,11 @@ function _generateSettingsContent(name: string): string {
 
 import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
 import { DbConfig } from "@alexi/core/db";
-import { mediaFilesMiddleware, StaticfilesConfig } from "@alexi/core/staticfiles";
+import {
+  mediaFilesMiddleware,
+  StaticfilesConfig,
+  StaticFilesStorage,
+} from "@alexi/core/staticfiles";
 import { BundlerConfig } from "@alexi/bundler";
 import {
   AuthenticationMiddleware,
@@ -111,14 +115,25 @@ export const MEDIA_ROOT = "./uploads";
 export const MEDIA_URL = "/uploads/";
 
 /**
- * Default file storage backend.
- * Files are stored in MEDIA_ROOT and served at MEDIA_URL via MediaFilesMiddleware.
+ * Django 4.2+ STORAGES configuration.
+ * - \`default\`: user-uploaded media files (served at MEDIA_URL in dev).
+ * - \`staticfiles\`: collected static assets (STATIC_ROOT / STATIC_URL).
  * Swap for S3Storage or FirebaseStorage in production.
  */
-export const DEFAULT_FILE_STORAGE = new FileSystemStorage({
-  location: MEDIA_ROOT,
-  baseUrl: MEDIA_URL,
-});
+export const STORAGES = {
+  default: {
+    BACKEND: new FileSystemStorage({
+      location: MEDIA_ROOT,
+      baseUrl: MEDIA_URL,
+    }),
+  },
+  staticfiles: {
+    BACKEND: new StaticFilesStorage({
+      location: "./static",
+      baseUrl: "/static/",
+    }),
+  },
+};
 
 // =============================================================================
 // Installed Apps

@@ -12,7 +12,7 @@ import type {
   CommandResult,
   IArgumentParser,
 } from "../types.ts";
-import { configure } from "../config.ts";
+import { configure } from "../settings_utils.ts";
 import { MigrationExecutor, MigrationLoader } from "../../db/migrations/mod.ts";
 import {
   getBackend,

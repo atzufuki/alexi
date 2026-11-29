@@ -50,11 +50,9 @@ export {
   getSettingsModulePath,
   globalRegistry,
   HelpCommand,
-  initializeDatabase,
   isConfigured,
   isDatabaseInitialized,
   loadSettings,
-  loadUrlPatterns,
   ManagementUtility,
   registerCommand,
   resetConfiguration,
@@ -65,7 +63,6 @@ export {
 export { setup } from "./core/mod.ts";
 
 export type {
-  AlexiSettings as CoreSettings,
   ApplicationOptions,
   ArgumentConfig,
   ArgumentType,
@@ -73,7 +70,6 @@ export type {
   CommandMeta,
   CommandOptions,
   CommandResult,
-  DatabaseConfig as CoreDatabaseConfig,
   Handler,
   IArgumentParser,
   ICommand,
@@ -81,8 +77,8 @@ export type {
   IConsole,
   ManagementConfig,
   ParsedArguments,
+  RunServerConfig as ServerConfig,
   ServeOptions,
-  ServerConfig,
   TestConfig,
 } from "./core/management/mod.ts";
 
@@ -184,17 +180,29 @@ export type {
 
 export {
   clearRegistryCache,
+  getConverter,
+  getUrlConf,
   include,
+  isRedirectResponse,
   path,
   pathInclude,
+  redirect,
+  registerConverter,
+  rePath,
   resolve,
   reverse,
+  setUrlConf,
 } from "./core/urls/mod.ts";
 
 export type {
   CompiledPattern,
   CompiledSegment,
+  IncludedURLConf,
+  PathConverter,
+  RedirectOptions,
+  RedirectResponse,
   ResolveResult,
+  URLConfModule,
   URLPattern,
   URLPatternOptions,
   View,
@@ -207,6 +215,8 @@ export type {
 export {
   allowAllOriginsMiddleware,
   BadRequestError,
+  CommonMiddleware,
+  commonMiddleware,
   ConflictError,
   corsMiddleware,
   debugErrorHandler,
@@ -216,7 +226,10 @@ export {
   InternalServerError,
   loggingMiddleware,
   MethodNotAllowedError,
+  MiddlewareConfig,
   NotFoundError as HttpNotFoundError,
+  SecurityMiddleware,
+  securityMiddleware,
   simpleErrorHandler,
   simpleLoggingMiddleware,
   UnauthorizedError,
@@ -224,11 +237,13 @@ export {
 } from "./core/middleware/mod.ts";
 
 export type {
+  CommonOptions,
   CorsOptions,
   ErrorHandlerOptions,
   LoggingOptions,
   Middleware,
   NextFunction,
+  SecurityOptions,
 } from "./core/middleware/mod.ts";
 
 // =============================================================================

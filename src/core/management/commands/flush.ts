@@ -13,7 +13,7 @@ import type {
   CommandResult,
   IArgumentParser,
 } from "../types.ts";
-import { configure } from "../config.ts";
+import { configure } from "../settings_utils.ts";
 import { getBackend, getBackendByName } from "../../db/mod.ts";
 
 // =============================================================================

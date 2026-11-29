@@ -1,29 +1,21 @@
 /**
  * Alexi's Django-style file storage abstraction.
  *
- * `@alexi/storage` defines the `Storage` base class plus the global setup
- * helpers used by file-oriented features such as upload handling, file fields,
- * and generated download URLs. It gives applications a single storage API even
- * when the concrete backend changes between local testing and production.
+ * `@alexi/core/storage` defines the `Storage` base class plus the global
+ * `STORAGES` setup helpers (`configureStorages()`, `storages`, `setStorage()`,
+ * `getStorage()`) used by file-oriented features such as upload handling,
+ * file fields, static files, and generated download URLs.
  *
- * The root entrypoint is centered on `Storage`, `setStorage()`, and
- * `getStorage()`. Concrete implementations are exposed from backend subpaths,
- * including `@alexi/storage/backends/memory` for tests and
- * `@alexi/storage/backends/firebase` for Firebase Cloud Storage integrations.
- *
- * The abstraction itself is runtime-neutral, but individual backends may depend
- * on browser APIs, remote services, or server-side credentials.
- *
- * @module @alexi/storage
+ * @module @alexi/core/storage
  *
  * @example Configure and use a storage backend
  * ```ts
- * import { getStorage, setStorage } from "@alexi/storage";
- * import { MemoryStorage } from "@alexi/storage/backends/memory";
+ * import { configureStorages, getStorage } from "@alexi/core/storage";
+ * import { MemoryStorage } from "@alexi/core/storage/backends/memory";
  *
- * setStorage(new MemoryStorage());
+ * configureStorages({ default: new MemoryStorage() });
  *
- * const name = await getStorage().save("documents/hello.txt", "Hello");
+ * const name = await getStorage().save("documents/hello.txt", new Blob(["Hello"]));
  * const exists = await getStorage().exists(name);
  * ```
  */
@@ -38,15 +30,20 @@ export {
   SuspiciousFileOperation,
 } from "./storage.ts";
 
-// Setup functions
+// Setup functions & Django 4.2+ STORAGES support
 export {
+  configureStorages,
   getStorage,
+  getStorageAliases,
   isStorageInitialized,
   resetStorage,
   setStorage,
+  storages,
 } from "./setup.ts";
+export type { StorageEntry, StoragesConfig } from "./setup.ts";
 
 // Backends are exported from subpaths:
-// - @alexi/storage/backends/filesystem
-// - @alexi/storage/backends/firebase
-// - @alexi/storage/backends/memory
+// - @alexi/core/storage/backends/filesystem
+// - @alexi/core/storage/backends/firebase
+// - @alexi/core/storage/backends/memory
+// - @alexi/core/storage/backends/s3

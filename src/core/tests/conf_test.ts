@@ -9,7 +9,7 @@ import {
   isSettingsConfigured,
   resetSettings,
 } from "../conf.ts";
-import { resetConfiguration } from "../management/config.ts";
+import { resetConfiguration } from "../management/settings_utils.ts";
 
 Deno.test("conf: throws before configuration", () => {
   resetSettings();

@@ -53,11 +53,36 @@
  */
 
 // ============================================================================
+// App Configuration
+// ============================================================================
+
+export { MiddlewareConfig } from "./app.ts";
+
+// ============================================================================
 // Types
 // ============================================================================
 
 export { BaseMiddleware } from "./types.ts";
 export type { Middleware, MiddlewareClass, NextFunction } from "./types.ts";
+
+// ============================================================================
+// Security Middleware (ALLOWED_HOSTS + Security Headers)
+// ============================================================================
+
+export {
+  extractHost,
+  SecurityMiddleware,
+  securityMiddleware,
+  validateHost,
+} from "./security.ts";
+export type { SecurityOptions } from "./security.ts";
+
+// ============================================================================
+// Common Middleware (APPEND_SLASH)
+// ============================================================================
+
+export { CommonMiddleware, commonMiddleware } from "./common.ts";
+export type { CommonOptions } from "./common.ts";
 
 // ============================================================================
 // CORS Middleware
