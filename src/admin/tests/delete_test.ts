@@ -72,15 +72,18 @@ function makeGetRequest(path: string, token?: string): Request {
   return new Request(`http://localhost${path}`, { method: "GET", headers });
 }
 
+const TEST_CSRF_TOKEN = "test-csrf-token-delete";
+
 function makePostRequest(path: string, token?: string): Request {
   const headers: Record<string, string> = {
     "Content-Type": "application/x-www-form-urlencoded",
+    Cookie: `csrftoken=${TEST_CSRF_TOKEN}`,
   };
   if (token) headers["Authorization"] = `Bearer ${token}`;
   return new Request(`http://localhost${path}`, {
     method: "POST",
     headers,
-    body: "_delete=confirm",
+    body: `csrfmiddlewaretoken=${TEST_CSRF_TOKEN}&_delete=confirm`,
   });
 }
 

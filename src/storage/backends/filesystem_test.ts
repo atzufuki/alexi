@@ -4,7 +4,8 @@
 
 import { assertEquals, assertExists, assertRejects } from "jsr:@std/assert@1";
 import { join } from "jsr:@std/path@1";
-import { FileSystemStorage } from "./filesystem.ts";
+import { FileSystemStorage, safeJoin } from "./filesystem.ts";
+import { SuspiciousFileOperation } from "../storage.ts";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -269,6 +270,72 @@ Deno.test("FileSystemStorage: signedUrl falls back to public url", async () => {
     const signed = await storage.signedUrl("report.pdf");
     assertEquals(signed, "/files/report.pdf");
   } finally {
+    await cleanup(dir);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Path traversal protection (#462)
+// ---------------------------------------------------------------------------
+
+Deno.test("FileSystemStorage: blocks path traversal across all operations", async () => {
+  const { storage, dir } = await makeTempStorage();
+  const siblingSecret = join(dir, "..", `alexi_outside_${Date.now()}.txt`);
+  await Deno.writeTextFile(siblingSecret, "TOP_SECRET");
+  const siblingName = siblingSecret.split("/").pop()!;
+
+  try {
+    const traversalPayloads = [
+      `../${siblingName}`,
+      `sub/../../${siblingName}`,
+      `..\\${siblingName}`,
+      "a/b/../../../etc/passwd",
+      "file\0.txt",
+      "C:/Windows/System32/config",
+    ];
+
+    for (const payload of traversalPayloads) {
+      await assertRejects(
+        () => storage.open(payload),
+        SuspiciousFileOperation,
+      );
+      await assertRejects(
+        () => storage.save(payload, new Blob(["evil"])),
+        SuspiciousFileOperation,
+      );
+      await assertRejects(
+        () => storage.delete(payload),
+        SuspiciousFileOperation,
+      );
+      await assertRejects(
+        () => storage.exists(payload),
+        SuspiciousFileOperation,
+      );
+      await assertRejects(
+        () => storage.size(payload),
+        SuspiciousFileOperation,
+      );
+      await assertRejects(
+        () => storage.listdir(payload),
+        SuspiciousFileOperation,
+      );
+      await assertRejects(
+        () => storage.getMetadata(payload),
+        SuspiciousFileOperation,
+      );
+      await assertRejects(
+        () => storage.url(payload),
+        SuspiciousFileOperation,
+      );
+    }
+
+    // Confirm sibling file outside storage root was never modified or deleted
+    assertEquals(await Deno.readTextFile(siblingSecret), "TOP_SECRET");
+
+    // safeJoin allows valid nested paths and rejects escapes
+    assertEquals(safeJoin(dir, "docs/a.txt").startsWith(dir), true);
+  } finally {
+    await Deno.remove(siblingSecret).catch(() => {});
     await cleanup(dir);
   }
 });

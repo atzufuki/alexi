@@ -45,19 +45,26 @@
 export {
   // Loaders / Registry
   ChainTemplateLoader,
+  // HTML escaping / SafeString
+  escapeHtml,
   FilesystemTemplateLoader,
   globalChainLoader,
   globalFilesystemLoader,
+  isSafeString,
+  markSafe,
   MemoryTemplateLoader,
   // Registration helper
   registerTemplateDir,
   // Renderer
   render,
+  SafeString,
   // Errors
   TemplateNotFoundError,
   TemplateParseError,
   templateRegistry,
 } from "./engine/mod.ts";
+
+export { isTemplateDebug, setTemplateDebug } from "./debug.ts";
 
 export type {
   ASTNode,

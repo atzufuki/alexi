@@ -56,7 +56,7 @@ function _generateSettingsContent(name: string): string {
 
 import { DenoKVBackend } from "@alexi/db/backends/denokv";
 import { DbConfig } from "@alexi/db";
-import { StaticfilesConfig } from "@alexi/staticfiles";
+import { mediaFilesMiddleware, StaticfilesConfig } from "@alexi/staticfiles";
 import {
   AuthenticationMiddleware,
   AuthConfig,
@@ -103,17 +103,20 @@ export const DATABASES = {
 };
 
 // =============================================================================
-// File Storage
+// File Storage & Media
 // =============================================================================
+
+export const MEDIA_ROOT = "./uploads";
+export const MEDIA_URL = "/uploads/";
 
 /**
  * Default file storage backend.
- * Files are stored in ./uploads/ and served at /uploads/.
+ * Files are stored in MEDIA_ROOT and served at MEDIA_URL via MediaFilesMiddleware.
  * Swap for S3Storage or FirebaseStorage in production.
  */
 export const DEFAULT_FILE_STORAGE = new FileSystemStorage({
-  location: "./uploads",
-  baseUrl: "/uploads/",
+  location: MEDIA_ROOT,
+  baseUrl: MEDIA_URL,
 });
 
 // =============================================================================
@@ -228,6 +231,7 @@ export const CORS_ORIGINS = Deno.env.get("CORS_ORIGINS")?.split(",") ?? [
 export const MIDDLEWARE = [
   loggingMiddleware(),
   corsMiddleware({ origins: CORS_ORIGINS }),
+  mediaFilesMiddleware({ mediaRoot: MEDIA_ROOT, mediaUrl: MEDIA_URL }),
   AuthenticationMiddleware.configure({ userModel: UserModel }),
   errorHandlerMiddleware(),
 ];

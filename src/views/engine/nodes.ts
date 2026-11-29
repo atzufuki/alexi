@@ -19,7 +19,9 @@ export type ASTNode =
   | IfNode
   | ExtendsNode
   | IncludeNode
-  | CommentNode;
+  | CommentNode
+  | AutoescapeNode
+  | CsrfTokenNode;
 
 /** Raw text / HTML output */
 export interface TextNode {
@@ -27,11 +29,13 @@ export interface TextNode {
   content: string;
 }
 
-/** `{{ expression }}` — dot-notation path into context */
+/** `{{ expression }}` — dot-notation path into context with optional filters */
 export interface VariableNode {
   type: "variable";
   /** e.g. "user.profile.name" */
   path: string;
+  /** Optional filter chain (e.g. ["safe"], ["escape"]) */
+  filters?: string[];
 }
 
 /** `{% block name %}...{% endblock %}` */
@@ -78,4 +82,16 @@ export interface IncludeNode {
 /** `{# comment #}` — no output */
 export interface CommentNode {
   type: "comment";
+}
+
+/** `{% autoescape on|off %}...{% endautoescape %}` */
+export interface AutoescapeNode {
+  type: "autoescape";
+  enabled: boolean;
+  body: ASTNode[];
+}
+
+/** `{% csrf_token %}` — renders a hidden CSRF input field */
+export interface CsrfTokenNode {
+  type: "csrf_token";
 }

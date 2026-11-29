@@ -11,7 +11,10 @@ import {
   MediaFilesMiddleware,
   mediaFilesMiddleware,
   mediaServe,
+  StaticFilesMiddleware,
+  staticServe,
 } from "./middleware.ts";
+import { AppDirectoriesFinder, FileSystemFinder } from "./finders.ts";
 
 // =============================================================================
 // Helpers
@@ -241,5 +244,102 @@ Deno.test("mediaFilesMiddleware: factory returns MiddlewareClass", async () => {
     assertEquals(res.status, 200);
   } finally {
     await Deno.remove(tmpDir, { recursive: true });
+  }
+});
+
+// =============================================================================
+// Path Traversal Security Regression Tests (#462)
+// =============================================================================
+
+Deno.test("StaticFilesMiddleware & MediaFilesMiddleware: reject literal and percent-encoded path traversal", async () => {
+  const parentDir = await Deno.makeTempDir({ prefix: "alexi_trav_parent_" });
+  const rootDir = join(parentDir, "public");
+  await Deno.mkdir(rootDir, { recursive: true });
+  await Deno.writeTextFile(join(parentDir, "secret.txt"), "TOP_SECRET");
+  await Deno.writeTextFile(join(rootDir, "ok.txt"), "OK");
+
+  try {
+    const payloads = [
+      "../secret.txt",
+      "sub/../../secret.txt",
+      "%2e%2e/secret.txt",
+      "%2e%2e%2fsecret.txt",
+      "%2e%2e%5csecret.txt",
+      "..\\secret.txt",
+      "ok.txt%00.png",
+    ];
+
+    // staticServe (production STATIC_ROOT mode)
+    const serveStatic = staticServe({
+      installedApps: [],
+      appPaths: {},
+      staticRoot: rootDir,
+      debug: false,
+    });
+    for (const p of payloads) {
+      const res = await serveStatic(
+        new Request(`http://localhost/static/${p}`),
+        { path: p },
+      );
+      assertEquals(res.status, 404, `staticServe should reject ${p}`);
+    }
+
+    // StaticFilesMiddleware rejects traversal directly (does not fall through)
+    const staticMw = new StaticFilesMiddleware(nextLayer, {
+      installedApps: [],
+      appPaths: {},
+      staticRoot: rootDir,
+      debug: false,
+    });
+    const encStaticRes = await staticMw.call(
+      new Request("http://localhost/static/%2e%2e%2fsecret.txt"),
+    );
+    assertEquals(encStaticRes.status, 404);
+
+    const encBackslashStaticRes = await staticMw.call(
+      new Request("http://localhost/static/%2e%2e%5csecret.txt"),
+    );
+    assertEquals(encBackslashStaticRes.status, 404);
+
+    // mediaServe & MediaFilesMiddleware
+    for (const p of payloads) {
+      const res = await mediaServe(
+        rootDir,
+        p,
+        new Request(`http://localhost/media/${p}`),
+      );
+      assertEquals(res.status, 404, `mediaServe should reject ${p}`);
+    }
+
+    const mediaMw = new MediaFilesMiddleware(nextLayer, {
+      mediaRoot: rootDir,
+      mediaUrl: "/media/",
+    });
+    const encMediaRes = await mediaMw.call(
+      new Request("http://localhost/media/%2e%2e%2fsecret.txt"),
+    );
+    assertEquals(encMediaRes.status, 404);
+
+    const encBackslashMediaRes = await mediaMw.call(
+      new Request("http://localhost/media/%2e%2e%5csecret.txt"),
+    );
+    assertEquals(encBackslashMediaRes.status, 404);
+
+    // Finders also reject traversal
+    const fsFinder = new FileSystemFinder({
+      directories: [rootDir],
+      projectRoot: parentDir,
+    });
+    assertEquals(await fsFinder.find("../secret.txt"), null);
+    assertEquals((await fsFinder.find("ok.txt")) !== null, true);
+
+    const appFinder = new AppDirectoriesFinder({
+      installedApps: ["app"],
+      appPaths: { app: parentDir },
+      projectRoot: parentDir,
+    });
+    assertEquals(await appFinder.find("../secret.txt"), null);
+  } finally {
+    await Deno.remove(parentDir, { recursive: true });
   }
 });

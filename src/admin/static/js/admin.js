@@ -1,62 +1,56 @@
 /**
  * Alexi Admin JS
  *
- * Injects JWT Authorization header into every HTMX request.
- * Token is stored in localStorage under "adminToken".
+ * Authentication uses HttpOnly cookies (`adminToken`) — JWTs are never stored
+ * in localStorage.
  *
- * Also manages the color theme (light / dark / auto) via
- * data-theme on <html> and localStorage under "adminTheme".
+ * Injects the `X-CSRFToken` header from the `csrftoken` cookie on HTMX
+ * requests, handles `X-Admin-Redirect` after login/logout responses, and
+ * manages the color theme (light / dark / auto) via `data-theme` on `<html>`
+ * and `localStorage` under `"adminTheme"`.
  */
 (function () {
   // -------------------------------------------------------------------------
-  // Auth helpers
+  // CSRF & redirect helpers
   // -------------------------------------------------------------------------
 
-  var TOKEN_KEY = "adminToken";
+  function getCookie(name) {
+    var prefix = name + "=";
+    var parts = document.cookie ? document.cookie.split(";") : [];
+    for (var i = 0; i < parts.length; i++) {
+      var part = parts[i].trim();
+      if (part.indexOf(prefix) === 0) {
+        return part.slice(prefix.length);
+      }
+    }
+    return null;
+  }
 
-  // Inject Authorization header on every HTMX request
+  function isSafeRedirect(url) {
+    return (
+      typeof url === "string" &&
+      url.length > 0 &&
+      url.charAt(0) === "/" &&
+      url.charAt(1) !== "/" &&
+      url.charAt(1) !== "\\"
+    );
+  }
+
+  // Inject CSRF token header on every HTMX request
   document.body.addEventListener("htmx:configRequest", function (evt) {
-    var token = localStorage.getItem(TOKEN_KEY);
-    if (token) {
-      evt.detail.headers["Authorization"] = "Bearer " + token;
+    var csrfToken = getCookie("csrftoken");
+    if (csrfToken) {
+      evt.detail.headers["X-CSRFToken"] = csrfToken;
     }
   });
 
-  // Handle login/logout responses: store/clear token, then redirect.
-  // We use custom X-Admin-* headers instead of HX-Redirect because HTMX
-  // processes HX-Redirect synchronously before htmx:afterRequest fires,
-  // causing navigation before the token can be stored/cleared in localStorage.
+  // Handle login/logout redirects returned via X-Admin-Redirect
   document.body.addEventListener("htmx:afterRequest", function (evt) {
-    var token = evt.detail.xhr.getResponseHeader("X-Admin-Token");
-    if (token) {
-      try {
-        localStorage.setItem(TOKEN_KEY, token);
-      } catch (e) {}
-    }
-    var logout = evt.detail.xhr.getResponseHeader("X-Admin-Logout");
-    if (logout) {
-      try {
-        localStorage.removeItem(TOKEN_KEY);
-      } catch (e) {}
-    }
     var redirect = evt.detail.xhr.getResponseHeader("X-Admin-Redirect");
-    if (redirect) {
+    if (redirect && isSafeRedirect(redirect)) {
       window.location.href = redirect;
     }
   });
-
-  // Expose helpers for login/logout
-  window.adminAuth = {
-    setToken: function (token) {
-      localStorage.setItem(TOKEN_KEY, token);
-    },
-    removeToken: function () {
-      localStorage.removeItem(TOKEN_KEY);
-    },
-    getToken: function () {
-      return localStorage.getItem(TOKEN_KEY);
-    },
-  };
 
   // -------------------------------------------------------------------------
   // Theme management
@@ -77,7 +71,7 @@
     document.documentElement.setAttribute("data-theme", theme);
     try {
       localStorage.setItem(THEME_KEY, theme);
-    } catch (e) {}
+    } catch (_e) {}
     updateThemeIcon(theme);
   }
 
@@ -92,7 +86,7 @@
   var savedTheme = null;
   try {
     savedTheme = localStorage.getItem(THEME_KEY);
-  } catch (e) {}
+  } catch (_e) {}
   applyTheme(savedTheme || "auto");
 
   // Expose theme helpers globally

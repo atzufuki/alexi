@@ -30,8 +30,38 @@ const mockBackend = {} as DatabaseBackend;
 // Helpers
 // =============================================================================
 
-function makeSite(): AdminSite {
-  return new AdminSite({ urlPrefix: "/admin", title: "Test Admin" });
+function makeSite(urlPrefix = "/admin"): AdminSite {
+  return new AdminSite({ urlPrefix, title: "Test Admin" });
+}
+
+const TEST_CSRF_TOKEN = "test-csrf-token-login";
+
+function makeLoginPostRequest(
+  body: string,
+  urlPrefix = "/admin",
+): Request {
+  const fullBody = body
+    ? `csrfmiddlewaretoken=${TEST_CSRF_TOKEN}&${body}`
+    : `csrfmiddlewaretoken=${TEST_CSRF_TOKEN}`;
+  return new Request(`http://localhost${urlPrefix}/login/`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/x-www-form-urlencoded",
+      Cookie: `csrftoken=${TEST_CSRF_TOKEN}`,
+    },
+    body: fullBody,
+  });
+}
+
+function makeLogoutPostRequest(urlPrefix = "/admin"): Request {
+  return new Request(`http://localhost${urlPrefix}/logout/`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/x-www-form-urlencoded",
+      Cookie: `csrftoken=${TEST_CSRF_TOKEN}`,
+    },
+    body: `csrfmiddlewaretoken=${TEST_CSRF_TOKEN}`,
+  });
 }
 
 // =============================================================================
@@ -81,11 +111,9 @@ Deno.test("renderLoginPage: includes next hidden field when provided", async () 
 
 Deno.test("handleLoginPost: returns error when AUTH_USER_MODEL not configured", async () => {
   const site = makeSite();
-  const request = new Request("http://localhost/admin/login/", {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: "email=admin%40example.com&password=secret",
-  });
+  const request = makeLoginPostRequest(
+    "email=admin%40example.com&password=secret",
+  );
 
   const ctx: LoginViewContext = {
     request,
@@ -104,11 +132,7 @@ Deno.test("handleLoginPost: returns error when AUTH_USER_MODEL not configured", 
 
 Deno.test("handleLoginPost: returns error when fields are missing", async () => {
   const site = makeSite();
-  const request = new Request("http://localhost/admin/login/", {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: "email=admin%40example.com", // missing password
-  });
+  const request = makeLoginPostRequest("email=admin%40example.com");
 
   const ctx: LoginViewContext = {
     request,
@@ -128,11 +152,9 @@ Deno.test("handleLoginPost: returns error when fields are missing", async () => 
 Deno.test("handleLoginPost: returns config error when user model cannot be loaded", async () => {
   const site = makeSite();
 
-  const request = new Request("http://localhost/admin/login/", {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: "email=nobody%40example.com&password=wrong",
-  });
+  const request = makeLoginPostRequest(
+    "email=nobody%40example.com&password=wrong",
+  );
 
   const ctx: LoginViewContext = {
     request,
@@ -152,40 +174,49 @@ Deno.test("handleLoginPost: returns config error when user model cannot be loade
 });
 
 // =============================================================================
-// GET /admin/logout/ — handleLogout
+// POST /admin/logout/ — handleLogout
 // =============================================================================
 
-Deno.test("handleLogout: returns 200 HTML", () => {
+Deno.test("handleLogout: rejects GET with 405 Method Not Allowed", async () => {
   const site = makeSite();
-  const response = handleLogout(site);
+  const request = new Request("http://localhost/admin/logout/", {
+    method: "GET",
+  });
+  const response = await handleLogout(site, request);
 
-  assertEquals(response.status, 200);
-  assertEquals(
-    response.headers.get("content-type"),
-    "text/html; charset=utf-8",
-  );
+  assertEquals(response.status, 405);
+  assertEquals(response.headers.get("Allow"), "POST");
 });
 
-Deno.test("handleLogout: sets X-Admin-Logout header", () => {
+Deno.test("handleLogout: POST redirects to login page", async () => {
   const site = makeSite();
-  const response = handleLogout(site);
+  const response = await handleLogout(site, makeLogoutPostRequest());
+
+  assertEquals(response.status, 302);
+  assertEquals(response.headers.get("Location"), "/admin/login/");
+});
+
+Deno.test("handleLogout: sets X-Admin-Logout header", async () => {
+  const site = makeSite();
+  const response = await handleLogout(site, makeLogoutPostRequest());
 
   assertEquals(response.headers.get("X-Admin-Logout"), "true");
 });
 
-Deno.test("handleLogout: sets X-Admin-Redirect to login page", () => {
+Deno.test("handleLogout: sets X-Admin-Redirect to login page", async () => {
   const site = makeSite();
-  const response = handleLogout(site);
+  const response = await handleLogout(site, makeLogoutPostRequest());
 
   assertEquals(response.headers.get("X-Admin-Redirect"), "/admin/login/");
 });
 
-Deno.test("handleLogout: clears adminToken cookie", () => {
+Deno.test("handleLogout: clears adminToken cookie", async () => {
   const site = makeSite();
-  const response = handleLogout(site);
+  const response = await handleLogout(site, makeLogoutPostRequest());
 
   const cookie = response.headers.get("Set-Cookie") ?? "";
   assertStringIncludes(cookie, "adminToken=");
+  assertStringIncludes(cookie, "Path=/admin");
   assertStringIncludes(cookie, "Max-Age=0");
 });
 
@@ -270,11 +301,7 @@ function makeUserModelClass(
 
 Deno.test("handleLoginPost (model-class): missing fields shows error", async () => {
   const site = makeSite();
-  const request = new Request("http://localhost/admin/login/", {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: "email=admin%40example.com", // missing password
-  });
+  const request = makeLoginPostRequest("email=admin%40example.com");
 
   const UserModel = makeUserModelClass();
   const ctx: LoginViewContext = {
@@ -294,11 +321,9 @@ Deno.test("handleLoginPost (model-class): missing fields shows error", async () 
 
 Deno.test("handleLoginPost (model-class): user not found shows error", async () => {
   const site = makeSite();
-  const request = new Request("http://localhost/admin/login/", {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: "email=nobody%40example.com&password=secret",
-  });
+  const request = makeLoginPostRequest(
+    "email=nobody%40example.com&password=secret",
+  );
 
   // No user returned from objects.using().filter().first()
   const UserModel = makeUserModelClass({ user: null });
@@ -319,11 +344,9 @@ Deno.test("handleLoginPost (model-class): user not found shows error", async () 
 
 Deno.test("handleLoginPost (model-class): wrong password shows error", async () => {
   const site = makeSite();
-  const request = new Request("http://localhost/admin/login/", {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: "email=admin%40example.com&password=wrongpassword",
-  });
+  const request = makeLoginPostRequest(
+    "email=admin%40example.com&password=wrongpassword",
+  );
 
   const UserModel = makeUserModelClass({
     user: {
@@ -353,11 +376,9 @@ Deno.test("handleLoginPost (model-class): wrong password shows error", async () 
 
 Deno.test("handleLoginPost (model-class): inactive user shows error", async () => {
   const site = makeSite();
-  const request = new Request("http://localhost/admin/login/", {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: "email=inactive%40example.com&password=secret",
-  });
+  const request = makeLoginPostRequest(
+    "email=inactive%40example.com&password=secret",
+  );
 
   const UserModel = makeUserModelClass({
     user: {
@@ -387,11 +408,9 @@ Deno.test("handleLoginPost (model-class): inactive user shows error", async () =
 
 Deno.test("handleLoginPost (model-class): non-admin user shows error", async () => {
   const site = makeSite();
-  const request = new Request("http://localhost/admin/login/", {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: "email=regular%40example.com&password=secret",
-  });
+  const request = makeLoginPostRequest(
+    "email=regular%40example.com&password=secret",
+  );
 
   const UserModel = makeUserModelClass({
     user: {
@@ -419,13 +438,11 @@ Deno.test("handleLoginPost (model-class): non-admin user shows error", async () 
   assertStringIncludes(html, "permission");
 });
 
-Deno.test("handleLoginPost (model-class): successful login returns token headers", async () => {
+Deno.test("handleLoginPost (model-class): successful login sets HttpOnly cookie and does NOT emit X-Admin-Token", async () => {
   const site = makeSite();
-  const request = new Request("http://localhost/admin/login/", {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: "email=admin%40example.com&password=correctpassword",
-  });
+  const request = makeLoginPostRequest(
+    "email=admin%40example.com&password=correctpassword",
+  );
 
   const UserModel = makeUserModelClass({
     user: {
@@ -452,11 +469,14 @@ Deno.test("handleLoginPost (model-class): successful login returns token headers
   const response = await handleLoginPost(ctx);
 
   assertEquals(response.status, 200);
-  // Should set admin token and redirect
-  assertStringIncludes(
-    response.headers.get("X-Admin-Token") ?? "",
-    ".", // JWT has dots
-  );
+  // Must NOT expose JWT via X-Admin-Token header
+  assertEquals(response.headers.get("X-Admin-Token"), null);
+  // Must set HttpOnly SameSite=Strict cookie with site urlPrefix path
+  const setCookie = response.headers.get("Set-Cookie") ?? "";
+  assertStringIncludes(setCookie, "adminToken=");
+  assertStringIncludes(setCookie, "Path=/admin");
+  assertStringIncludes(setCookie, "HttpOnly");
+  assertStringIncludes(setCookie, "SameSite=Strict");
   assertStringIncludes(
     response.headers.get("X-Admin-Redirect") ?? "",
     "/admin",

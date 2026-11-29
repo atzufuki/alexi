@@ -23,6 +23,7 @@
  */
 
 import type { GetApplicationSettings } from "./get_application.ts";
+import { setTemplateDebug } from "@alexi/views";
 
 // =============================================================================
 // Module-level global state
@@ -44,6 +45,7 @@ let _settings: GetApplicationSettings | null = null;
  */
 export function configureSettings(settings: GetApplicationSettings): void {
   _settings = settings;
+  setTemplateDebug(settings.DEBUG ?? false);
 }
 
 /**
@@ -53,6 +55,7 @@ export function configureSettings(settings: GetApplicationSettings): void {
  */
 export function resetSettings(): void {
   _settings = null;
+  setTemplateDebug(null);
 }
 
 /**

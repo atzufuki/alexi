@@ -107,3 +107,30 @@ export {
 } from "./error.ts";
 
 export type { ErrorHandlerOptions } from "./error.ts";
+
+// ============================================================================
+// CSRF Middleware
+// ============================================================================
+
+export {
+  buildCsrfCookieHeader,
+  constantTimeEqual,
+  CSRF_COOKIE_NAME,
+  CSRF_FIELD_NAME,
+  CSRF_HEADER_NAME,
+  csrfExempt,
+  csrfInputHtml,
+  csrfMiddleware,
+  CsrfViewMiddleware,
+  generateCsrfToken,
+  getCsrfToken,
+  getCsrfTokenFromCookie,
+  isCsrfExempt,
+  verifyCsrfToken,
+} from "./csrf.ts";
+
+export type {
+  CsrfOptions,
+  CsrfVerifyOptions,
+  CsrfVerifyResult,
+} from "./csrf.ts";

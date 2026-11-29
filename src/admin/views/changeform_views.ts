@@ -22,8 +22,13 @@ import {
   getModelMeta,
   getWidgetForField,
 } from "../introspection.ts";
+import { csrfInputHtml } from "@alexi/middleware";
 import { baseTemplate } from "../templates/mpa/base.ts";
-import { verifyAdminToken } from "./auth_guard.ts";
+import {
+  enforceAdminCsrf,
+  prepareAdminCsrf,
+  requireAdminAuth,
+} from "./auth_guard.ts";
 import { getStorage, isStorageInitialized } from "@alexi/storage";
 
 // =============================================================================
@@ -602,17 +607,13 @@ export async function renderChangeForm(
     ? settings.MEDIA_URL
     : undefined;
 
-  // --- Auth guard ---
-  const authResult = await verifyAdminToken(request, settings);
-  if (!authResult.authenticated) {
-    const loginUrl = `${urlPrefix}/login/`;
-    return new Response(null, {
-      status: 302,
-      headers: { Location: loginUrl, "HX-Redirect": loginUrl },
-    });
+  // --- Auth guard (requires valid JWT + isAdmin === true) ---
+  const access = await requireAdminAuth(request, urlPrefix, settings);
+  if (!access.allowed) {
+    return access.response;
   }
 
-  const userEmail = authResult.email;
+  const userEmail = access.authResult.email;
 
   // --- Find model admin ---
   const modelAdmin = adminSite.getModelAdminByName(modelName);
@@ -702,6 +703,11 @@ export async function renderChangeForm(
       ? `Add ${meta.verboseName}`
       : `Change ${meta.verboseName}`;
 
+    const { csrfToken, csrfCookieHeader } = prepareAdminCsrf(
+      request,
+      urlPrefix,
+    );
+
     const content = buildPageContent({
       breadcrumbs,
       title,
@@ -713,6 +719,7 @@ export async function renderChangeForm(
       modelName,
       urlPrefix,
       hasFileFields,
+      csrfToken,
     });
 
     const html = baseTemplate({
@@ -722,11 +729,17 @@ export async function renderChangeForm(
       userEmail,
       navItems,
       content,
+      csrfToken,
     });
+
+    const headers = new Headers({ "Content-Type": "text/html; charset=utf-8" });
+    if (csrfCookieHeader) {
+      headers.append("Set-Cookie", csrfCookieHeader);
+    }
 
     return new Response(html, {
       status: 200,
-      headers: { "Content-Type": "text/html; charset=utf-8" },
+      headers,
     });
   }
 
@@ -736,6 +749,17 @@ export async function renderChangeForm(
 
   if (request.method === "POST") {
     const formData = await parseFormData(request);
+    const csrfVal = formData["csrfmiddlewaretoken"];
+    const csrfError = await enforceAdminCsrf(
+      request,
+      typeof csrfVal === "string" ? csrfVal : null,
+    );
+    if (csrfError) {
+      return csrfError;
+    }
+
+    const { csrfToken } = prepareAdminCsrf(request, urlPrefix);
+
     const validation = await validateFormData(
       editableFields,
       formData,
@@ -768,6 +792,7 @@ export async function renderChangeForm(
         urlPrefix,
         globalError: "Please correct the errors below.",
         hasFileFields,
+        csrfToken,
       });
 
       const html = baseTemplate({
@@ -777,6 +802,7 @@ export async function renderChangeForm(
         userEmail,
         navItems,
         content,
+        csrfToken,
       });
 
       return new Response(html, {
@@ -817,6 +843,7 @@ export async function renderChangeForm(
         urlPrefix,
         globalError: result.error ?? "An error occurred while saving.",
         hasFileFields,
+        csrfToken,
       });
 
       const html = baseTemplate({
@@ -826,6 +853,7 @@ export async function renderChangeForm(
         userEmail,
         navItems,
         content,
+        csrfToken,
       });
 
       return new Response(html, {
@@ -862,6 +890,8 @@ interface PageContentOptions {
   globalError?: string;
   /** Whether the form contains FileField or ImageField widgets */
   hasFileFields?: boolean;
+  /** CSRF token to embed as a hidden form input */
+  csrfToken?: string;
 }
 
 function buildPageContent(opts: PageContentOptions): string {
@@ -877,6 +907,7 @@ function buildPageContent(opts: PageContentOptions): string {
     urlPrefix,
     globalError,
     hasFileFields,
+    csrfToken,
   } = opts;
 
   const globalErrorHtml = globalError
@@ -911,6 +942,7 @@ function buildPageContent(opts: PageContentOptions): string {
     <form method="post" action="${
     escapeHtml(formAction)
   }" id="changeform"${enctype}>
+      ${csrfToken ? csrfInputHtml(csrfToken) : ""}
       <div class="admin-form-fields">
         ${formHtml}
       </div>

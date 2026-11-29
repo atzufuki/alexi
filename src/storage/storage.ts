@@ -8,6 +8,23 @@
  */
 
 // =============================================================================
+// Errors
+// =============================================================================
+
+/**
+ * Thrown when a storage path attempts directory traversal or references a
+ * location outside the configured storage root.
+ *
+ * Mirrors Django's `django.core.exceptions.SuspiciousFileOperation`.
+ */
+export class SuspiciousFileOperation extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SuspiciousFileOperation";
+  }
+}
+
+// =============================================================================
 // Types
 // =============================================================================
 
@@ -285,18 +302,51 @@ export abstract class Storage {
   }
 
   /**
-   * Normalize a path for storage
+   * Normalize and validate a path for storage.
+   *
+   * Rejects path traversal segments (`..`), null bytes, and drive-letter
+   * prefixes by throwing {@link SuspiciousFileOperation}.
    *
    * @param path - Path to normalize
-   * @returns Normalized path
+   * @returns Normalized relative path
+   * @throws {SuspiciousFileOperation} If the path attempts directory traversal
    */
   protected normalizePath(path: string): string {
-    // Remove leading/trailing slashes, normalize separators
-    return path
-      .replace(/\\/g, "/")
-      .replace(/\/+/g, "/")
-      .replace(/^\/+/, "")
-      .replace(/\/+$/, "");
+    if (path.includes("\0")) {
+      throw new SuspiciousFileOperation(
+        `Invalid storage path (null byte): "${path}"`,
+      );
+    }
+
+    const forward = path.replace(/\\/g, "/");
+
+    if (/^[A-Za-z]:/.test(forward)) {
+      throw new SuspiciousFileOperation(
+        `Invalid storage path (drive letter not allowed): "${path}"`,
+      );
+    }
+
+    const rawSegments = forward.split("/");
+    const cleanSegments: string[] = [];
+
+    for (const seg of rawSegments) {
+      if (seg === "..") {
+        throw new SuspiciousFileOperation(
+          `Detected path traversal attempt in storage path: "${path}"`,
+        );
+      }
+      if (seg === "" || seg === ".") {
+        continue;
+      }
+      if (/^[A-Za-z]:/.test(seg)) {
+        throw new SuspiciousFileOperation(
+          `Invalid storage path segment: "${path}"`,
+        );
+      }
+      cleanSegments.push(seg);
+    }
+
+    return cleanSegments.join("/");
   }
 
   /**

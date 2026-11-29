@@ -12,6 +12,43 @@
 import type { AdminSite } from "../site.ts";
 import type { DatabaseBackend } from "@alexi/db";
 import { loginTemplate } from "../templates/mpa/base.ts";
+import {
+  enforceAdminCsrf,
+  prepareAdminCsrf,
+  resolveAdminSecretKey,
+} from "./auth_guard.ts";
+
+// =============================================================================
+// Redirect Safety Helper
+// =============================================================================
+
+/**
+ * Validate that a redirect target URL is a safe relative path on the same
+ * origin.
+ *
+ * Blocks open-redirect payloads such as:
+ * - External URLs (`https://evil.com`)
+ * - Protocol-relative URLs (`//evil.com`, `///evil.com`)
+ * - Backslash-prefixed URLs (`/\evil.com`)
+ * - Control characters / CR / LF header injection
+ * - `javascript:` or other non-relative schemes
+ */
+export function isSafeRedirectUrl(url: string): boolean {
+  if (!url || !url.startsWith("/")) return false;
+  if (url.startsWith("//") || url.startsWith("/\\")) return false;
+  if (url.includes("\\")) return false;
+  for (let i = 0; i < url.length; i++) {
+    const code = url.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return false;
+  }
+
+  try {
+    const parsed = new URL(url, "http://localhost");
+    return parsed.origin === "http://localhost";
+  } catch {
+    return false;
+  }
+}
 
 // =============================================================================
 // Types
@@ -127,6 +164,7 @@ async function createAccessToken(
       userId,
       email,
       isAdmin,
+      tokenType: "access",
       iat: now,
       exp: now + 15 * 60, // 15 minutes
     },
@@ -210,26 +248,49 @@ function fieldValue(model: unknown, key: string): unknown {
 // GET /admin/login/
 // =============================================================================
 
+function normalizeAdminPrefix(rawPrefix: string): string {
+  let p = rawPrefix.replace(/\/$/, "");
+  if (!p.startsWith("/")) p = `/${p}`;
+  return p;
+}
+
 /**
  * Render the login page (GET).
  */
 export function renderLoginPage(
   adminSite: AdminSite,
-  options: { error?: string; next?: string } = {},
+  options: {
+    error?: string;
+    next?: string;
+    request?: Request;
+    csrfToken?: string;
+  } = {},
 ): Response {
+  const urlPrefix = normalizeAdminPrefix(adminSite.urlPrefix);
+  const safeNext = options.next && isSafeRedirectUrl(options.next)
+    ? options.next
+    : undefined;
+
+  const { csrfToken, csrfCookieHeader } = options.csrfToken
+    ? { csrfToken: options.csrfToken, csrfCookieHeader: undefined }
+    : prepareAdminCsrf(options.request, urlPrefix);
+
   const html = loginTemplate({
     siteTitle: adminSite.title,
-    urlPrefix: (() => {
-      const p = adminSite.urlPrefix.replace(/\/$/, "");
-      return p.startsWith("/") ? p : `/${p}`;
-    })(),
+    urlPrefix,
     error: options.error,
-    next: options.next,
+    next: safeNext,
+    csrfToken,
   });
+
+  const headers = new Headers({ "Content-Type": "text/html; charset=utf-8" });
+  if (csrfCookieHeader) {
+    headers.append("Set-Cookie", csrfCookieHeader);
+  }
 
   return new Response(html, {
     status: 200,
-    headers: { "Content-Type": "text/html; charset=utf-8" },
+    headers,
   });
 }
 
@@ -240,22 +301,19 @@ export function renderLoginPage(
 /**
  * Handle login form submission (POST).
  *
- * On success:
- *   - Returns HTML with an inline <script> that stores the token in localStorage
- *   - Sets HX-Redirect: /admin/ header so HTMX (or admin.js) redirects the page
- *
- * On failure:
- *   - Re-renders the login page with an error message
+ * Validates CSRF token first, verifies credentials and `isAdmin`, and sets
+ * an `HttpOnly; SameSite=Strict` `adminToken` cookie scoped to
+ * `AdminSite.urlPrefix`. Never exposes the JWT to JavaScript / `localStorage`.
  */
 export async function handleLoginPost(
   context: LoginViewContext,
 ): Promise<Response> {
   const { request, adminSite, backend, settings } = context;
-  let urlPrefix = adminSite.urlPrefix.replace(/\/$/, "");
-  if (!urlPrefix.startsWith("/")) urlPrefix = `/${urlPrefix}`;
+  const urlPrefix = normalizeAdminPrefix(adminSite.urlPrefix);
   let email = "";
   let password = "";
   let next = "";
+  let submittedCsrfToken: string | null = null;
 
   try {
     const contentType = request.headers.get("content-type") ?? "";
@@ -265,20 +323,35 @@ export async function handleLoginPost(
       email = params.get("email") ?? "";
       password = params.get("password") ?? "";
       next = params.get("next") ?? "";
+      submittedCsrfToken = params.get("csrfmiddlewaretoken");
     } else if (contentType.includes("multipart/form-data")) {
       const formData = await request.formData();
       email = (formData.get("email") as string) ?? "";
       password = (formData.get("password") as string) ?? "";
       next = (formData.get("next") as string) ?? "";
+      const csrfVal = formData.get("csrfmiddlewaretoken");
+      submittedCsrfToken = typeof csrfVal === "string" ? csrfVal : null;
     }
   } catch {
-    return renderLoginPage(adminSite, { error: "Invalid form submission." });
+    return renderLoginPage(adminSite, {
+      error: "Invalid form submission.",
+      request,
+    });
   }
+
+  // Enforce CSRF verification on login POST
+  const csrfError = await enforceAdminCsrf(request, submittedCsrfToken);
+  if (csrfError) {
+    return csrfError;
+  }
+
+  const safeNext = next && isSafeRedirectUrl(next) ? next : "";
 
   if (!email || !password) {
     return renderLoginPage(adminSite, {
       error: "Please enter both email and password.",
-      next,
+      next: safeNext,
+      request,
     });
   }
 
@@ -287,7 +360,8 @@ export async function handleLoginPost(
   if (!authUserModel) {
     return renderLoginPage(adminSite, {
       error: "Authentication is not configured (AUTH_USER_MODEL missing).",
-      next,
+      next: safeNext,
+      request,
     });
   }
 
@@ -297,7 +371,8 @@ export async function handleLoginPost(
     return renderLoginPage(adminSite, {
       error:
         "Authentication configuration error. Check AUTH_USER_MODEL exports.",
-      next,
+      next: safeNext,
+      request,
     });
   }
 
@@ -308,14 +383,16 @@ export async function handleLoginPost(
   } catch {
     return renderLoginPage(adminSite, {
       error: "An error occurred during authentication.",
-      next,
+      next: safeNext,
+      request,
     });
   }
 
   if (!user) {
     return renderLoginPage(adminSite, {
       error: "Invalid email or password.",
-      next,
+      next: safeNext,
+      request,
     });
   }
 
@@ -361,14 +438,16 @@ export async function handleLoginPost(
   } catch {
     return renderLoginPage(adminSite, {
       error: "An error occurred during authentication.",
-      next,
+      next: safeNext,
+      request,
     });
   }
 
   if (!passwordValid) {
     return renderLoginPage(adminSite, {
       error: "Invalid email or password.",
-      next,
+      next: safeNext,
+      request,
     });
   }
 
@@ -377,7 +456,8 @@ export async function handleLoginPost(
   if (!isActive) {
     return renderLoginPage(adminSite, {
       error: "This account is inactive.",
-      next,
+      next: safeNext,
+      request,
     });
   }
 
@@ -386,16 +466,15 @@ export async function handleLoginPost(
   if (!isAdmin) {
     return renderLoginPage(adminSite, {
       error: "You do not have permission to access the admin panel.",
-      next,
+      next: safeNext,
+      request,
     });
   }
 
   // Create JWT token
   const userId = fieldValue(user, "id");
   const userEmail = fieldValue(user, "email") as string;
-  const secretKey = (settings?.SECRET_KEY as string | undefined) ??
-    Deno.env.get("SECRET_KEY") ??
-    "";
+  const secretKey = resolveAdminSecretKey(settings);
 
   let token: string;
   try {
@@ -403,54 +482,74 @@ export async function handleLoginPost(
   } catch {
     return renderLoginPage(adminSite, {
       error: "Failed to create session token.",
-      next,
+      next: safeNext,
+      request,
     });
   }
 
-  // Determine redirect target
-  const redirectTo = next && next.startsWith("/") ? next : `${urlPrefix}/`;
+  // Determine redirect target (block protocol-relative and external URLs)
+  const redirectTo = safeNext || `${urlPrefix}/`;
+  const cookiePath = urlPrefix || "/";
 
-  // Return response with X-Admin-Token header (for admin.js to store in
-  // localStorage for HTMX requests) and Set-Cookie (for normal browser
-  // navigation, since window.location.href does not carry custom headers).
+  // Authenticate strictly via HttpOnly cookie — never mirror JWT to
+  // localStorage via X-Admin-Token.
   return new Response("", {
     status: 200,
     headers: {
       "Content-Type": "text/html; charset=utf-8",
-      "X-Admin-Token": token,
       "X-Admin-Redirect": redirectTo,
       "Set-Cookie":
-        `adminToken=${token}; Path=/admin; SameSite=Strict; HttpOnly`,
+        `adminToken=${token}; Path=${cookiePath}; SameSite=Strict; HttpOnly`,
     },
   });
 }
 
 // =============================================================================
-// GET|POST /admin/logout/
+// POST /admin/logout/
 // =============================================================================
 
 /**
- * Handle logout.
+ * Handle admin logout (POST only).
  *
- * Returns HTML that clears localStorage and redirects to the login page.
- * Also sets HX-Redirect for HTMX clients.
+ * Rejects non-POST methods with `405 Method Not Allowed`, validates CSRF on
+ * POST requests, clears the HttpOnly `adminToken` cookie using
+ * `AdminSite.urlPrefix` as the cookie `Path`, and redirects to the login page.
  */
-export function handleLogout(adminSite: AdminSite): Response {
-  let urlPrefix = adminSite.urlPrefix.replace(/\/$/, "");
-  if (!urlPrefix.startsWith("/")) urlPrefix = `/${urlPrefix}`;
-  const loginUrl = `${urlPrefix}/login/`;
+export async function handleLogout(
+  adminSite: AdminSite,
+  request?: Request,
+): Promise<Response> {
+  if (request && request.method !== "POST") {
+    return new Response("Method Not Allowed", {
+      status: 405,
+      headers: {
+        Allow: "POST",
+        "Content-Type": "text/plain; charset=utf-8",
+      },
+    });
+  }
 
-  // Return an empty response with X-Admin-Logout + X-Admin-Redirect headers.
-  // admin.js clears localStorage. Cookie is cleared via Set-Cookie Max-Age=0
-  // so normal browser navigation also loses the session.
+  if (request) {
+    const csrfError = await enforceAdminCsrf(request);
+    if (csrfError) {
+      return csrfError;
+    }
+  }
+
+  const urlPrefix = normalizeAdminPrefix(adminSite.urlPrefix);
+  const cookiePath = urlPrefix || "/";
+  const loginUrl = `${urlPrefix}/login/`;
+  const isHtmx = request?.headers.get("HX-Request") === "true";
+
   return new Response("", {
-    status: 200,
+    status: isHtmx ? 200 : 302,
     headers: {
       "Content-Type": "text/html; charset=utf-8",
+      Location: loginUrl,
       "X-Admin-Logout": "true",
       "X-Admin-Redirect": loginUrl,
       "Set-Cookie":
-        `adminToken=; Path=/admin; SameSite=Strict; HttpOnly; Max-Age=0`,
+        `adminToken=; Path=${cookiePath}; SameSite=Strict; HttpOnly; Max-Age=0`,
     },
   });
 }

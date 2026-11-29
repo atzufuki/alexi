@@ -10,6 +10,7 @@
  * @module alexi_http/static/middleware
  */
 
+import { resolve, SEPARATOR } from "@std/path";
 import { BaseMiddleware } from "@alexi/middleware";
 import type { MiddlewareClass, NextFunction } from "@alexi/middleware";
 import { StaticFileFinders } from "./finders.ts";
@@ -144,10 +145,10 @@ export function staticServe(
       }
     }
 
-    // Prevent path traversal
-    filePath = sanitizePath(filePath);
+    // Prevent path traversal (reject .. segments, null bytes, encoded traversal)
+    const cleanPath = safeRelativePath(filePath);
 
-    if (!filePath) {
+    if (!cleanPath) {
       return new Response("Not Found", { status: 404 });
     }
 
@@ -156,13 +157,13 @@ export function staticServe(
 
     if (debug) {
       // Development: use finders to locate file in app directories
-      const result = await finders.find(filePath);
+      const result = await finders.find(cleanPath);
       if (result) {
         absolutePath = result.path;
       }
     } else if (staticRoot) {
-      // Production: serve from STATIC_ROOT
-      absolutePath = `${staticRoot}/${filePath}`;
+      // Production: serve from STATIC_ROOT with containment check
+      absolutePath = safeJoin(staticRoot, cleanPath);
     }
 
     if (!absolutePath) {
@@ -178,7 +179,7 @@ export function staticServe(
     }
 
     // Determine content type
-    const contentType = getContentType(filePath);
+    const contentType = getContentType(cleanPath);
 
     // Determine cache control
     let cacheControl: string;
@@ -186,8 +187,8 @@ export function staticServe(
       cacheControl = devCacheControl;
     } else {
       // Chunks with hashes can be cached forever
-      const isImmutable = filePath.includes("/chunks/") ||
-        (filePath.includes("-") && filePath.match(/\.[a-f0-9]{8,}\./));
+      const isImmutable = cleanPath.includes("/chunks/") ||
+        (cleanPath.includes("-") && cleanPath.match(/\.[a-f0-9]{8,}\./));
       cacheControl = isImmutable ? prodImmutableCacheControl : prodCacheControl;
     }
 
@@ -282,6 +283,11 @@ export class StaticFilesMiddleware extends BaseMiddleware {
 
     if (!filePath) {
       return this.getResponse(request);
+    }
+
+    // Reject path traversal attempts directly without forwarding downstream
+    if (safeRelativePath(filePath) === null) {
+      return new Response("Not Found", { status: 404 });
     }
 
     const response = await this.serveStatic(request, { path: filePath });
@@ -396,8 +402,12 @@ export function serveBundleMiddleware(options: {
       return next();
     }
 
-    // Remove leading slash
-    const filePath = pathname.slice(1);
+    // Remove leading slash and validate against traversal
+    const rawFilePath = pathname.slice(1);
+    const filePath = safeRelativePath(rawFilePath);
+    if (!filePath) {
+      return new Response("Not Found", { status: 404 });
+    }
 
     // Try to find the file in each app's static directory
     for (const appName of installedApps) {
@@ -494,13 +504,15 @@ export async function mediaServe(
   request: Request,
   cacheControl = "private, no-cache",
 ): Promise<Response> {
-  const clean = sanitizePath(filePath);
-
+  const clean = safeRelativePath(filePath);
   if (!clean) {
     return new Response("Not Found", { status: 404 });
   }
 
-  const absolutePath = `${mediaRoot}/${clean}`;
+  const absolutePath = safeJoin(mediaRoot, clean);
+  if (!absolutePath) {
+    return new Response("Not Found", { status: 404 });
+  }
 
   let content: Uint8Array;
   try {
@@ -596,6 +608,11 @@ export class MediaFilesMiddleware extends BaseMiddleware {
       return this.getResponse(request);
     }
 
+    // Reject path traversal attempts directly without forwarding downstream
+    if (safeRelativePath(filePath) === null) {
+      return new Response("Not Found", { status: 404 });
+    }
+
     const response = await mediaServe(
       mediaRoot,
       filePath,
@@ -647,15 +664,62 @@ export function mediaFilesMiddleware(
 // =============================================================================
 
 /**
- * Sanitize a file path to prevent directory traversal
+ * Validate and normalize a URL-derived relative file path, returning `null` on
+ * any path traversal attempt (raw or percent-encoded `..`, backslashes, null
+ * bytes, or drive-letter prefixes).
  */
-function sanitizePath(path: string): string {
-  return path
-    .replace(/\\/g, "/") // Normalize backslashes
-    .replace(/\.{2,}/g, "") // Remove ..
-    .replace(/\/+/g, "/") // Collapse multiple slashes
-    .replace(/^\/+/, "") // Remove leading slashes
-    .replace(/^\.+/, ""); // Remove leading dots
+function safeRelativePath(rawPath: string): string | null {
+  if (!rawPath || rawPath.includes("\0")) return null;
+
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    return null;
+  }
+
+  if (decoded.includes("\0")) return null;
+
+  for (const candidate of [rawPath, decoded]) {
+    const forward = candidate.replace(/\\/g, "/");
+    if (/^[A-Za-z]:/.test(forward)) return null;
+    for (const seg of forward.split("/")) {
+      if (seg === ".." || /^[A-Za-z]:/.test(seg)) {
+        return null;
+      }
+    }
+  }
+
+  const cleanSegments = decoded
+    .replace(/\\/g, "/")
+    .split("/")
+    .filter((seg) => seg !== "" && seg !== ".");
+
+  if (cleanSegments.length === 0) return null;
+  return cleanSegments.join("/");
+}
+
+/**
+ * Safely join `rootDir` and a validated relative path, ensuring the resulting
+ * path is strictly contained within `rootDir`.
+ *
+ * Returns `null` if the path escapes `rootDir` or equals `rootDir` itself.
+ */
+function safeJoin(rootDir: string, relativePath: string): string | null {
+  const clean = safeRelativePath(relativePath);
+  if (!clean) return null;
+
+  const resolvedRoot = resolve(rootDir);
+  const resolvedTarget = resolve(resolvedRoot, clean);
+  const prefix = resolvedRoot.endsWith(SEPARATOR)
+    ? resolvedRoot
+    : `${resolvedRoot}${SEPARATOR}`;
+
+  if (resolvedTarget === resolvedRoot || !resolvedTarget.startsWith(prefix)) {
+    return null;
+  }
+
+  return resolvedTarget;
 }
 
 /**

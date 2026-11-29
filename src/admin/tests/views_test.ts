@@ -102,6 +102,8 @@ function makeValidToken(): string {
   });
 }
 
+const TEST_CSRF_TOKEN = "test-csrf-token-views";
+
 function makeRequest(
   path: string,
   options: {
@@ -109,13 +111,19 @@ function makeRequest(
     token?: string;
     body?: string;
     contentType?: string;
+    skipCsrf?: boolean;
   } = {},
 ): Request {
+  const method = options.method ?? "GET";
   const headers: Record<string, string> = {};
   if (options.token) headers["Authorization"] = `Bearer ${options.token}`;
   if (options.contentType) headers["Content-Type"] = options.contentType;
+  if (method !== "GET" && method !== "HEAD" && !options.skipCsrf) {
+    headers["Cookie"] = `csrftoken=${TEST_CSRF_TOKEN}`;
+    headers["X-CSRFToken"] = TEST_CSRF_TOKEN;
+  }
   return new Request(`http://localhost${path}`, {
-    method: options.method ?? "GET",
+    method,
     headers,
     body: options.body,
   });
@@ -184,7 +192,8 @@ Deno.test({
         "application/javascript; charset=utf-8",
       );
       const text = await res.text();
-      assertStringIncludes(text, "adminToken");
+      assertStringIncludes(text, "X-CSRFToken");
+      assertEquals(text.includes("X-Admin-Token"), false);
     } finally {
       await teardownBackend(backend);
     }
@@ -306,18 +315,37 @@ Deno.test({
 // =============================================================================
 
 Deno.test({
-  name: "GET /admin/logout/ → 200 with X-Admin-Redirect to login",
+  name: "GET /admin/logout/ → 405 Method Not Allowed",
   async fn() {
     const backend = await makeBackend();
     try {
       const { router } = makeSiteAndRouter(backend);
       const token = makeValidToken();
       const req = makeRequest("/admin/logout/", { token });
+      const res = await router.handle(req);
+      assertEquals(res.status, 405);
+      assertEquals(res.headers.get("Allow"), "POST");
+    } finally {
+      await teardownBackend(backend);
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "POST /admin/logout/ → 302 with X-Admin-Redirect to login and clears cookie",
+  async fn() {
+    const backend = await makeBackend();
+    try {
+      const { router } = makeSiteAndRouter(backend);
+      const token = makeValidToken();
+      const req = makeRequest("/admin/logout/", { method: "POST", token });
       const originalKey = Deno.env.get("SECRET_KEY");
       if (originalKey) Deno.env.delete("SECRET_KEY");
       try {
         const res = await router.handle(req);
-        assertEquals(res.status, 200);
+        assertEquals(res.status, 302);
+        assertEquals(res.headers.get("Location"), "/admin/login/");
         assertEquals(res.headers.get("X-Admin-Redirect"), "/admin/login/");
         assertEquals(res.headers.get("X-Admin-Logout"), "true");
         const cookie = res.headers.get("Set-Cookie") ?? "";

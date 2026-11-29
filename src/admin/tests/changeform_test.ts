@@ -86,6 +86,8 @@ function makeGetRequest(path: string, token?: string): Request {
   return new Request(`http://localhost${path}`, { method: "GET", headers });
 }
 
+const TEST_CSRF_TOKEN = "test-csrf-token-changeform";
+
 function makePostRequest(
   path: string,
   data: Record<string, string>,
@@ -93,9 +95,13 @@ function makePostRequest(
 ): Request {
   const headers: Record<string, string> = {
     "Content-Type": "application/x-www-form-urlencoded",
+    Cookie: `csrftoken=${TEST_CSRF_TOKEN}`,
   };
   if (token) headers["Authorization"] = `Bearer ${token}`;
-  const body = new URLSearchParams(data).toString();
+  const body = new URLSearchParams({
+    csrfmiddlewaretoken: TEST_CSRF_TOKEN,
+    ...data,
+  }).toString();
   return new Request(`http://localhost${path}`, {
     method: "POST",
     headers,

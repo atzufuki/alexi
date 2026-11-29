@@ -294,6 +294,24 @@ function humanize(str: string): string {
   return result;
 }
 
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#x27;");
+}
+
+function isSafeFileUrl(url: string): boolean {
+  const trimmed = url.trim().toLowerCase();
+  return !(
+    trimmed.startsWith("javascript:") ||
+    trimmed.startsWith("vbscript:") ||
+    trimmed.startsWith("data:")
+  );
+}
+
 /**
  * Get the display value for a field.
  *
@@ -333,13 +351,17 @@ export function getDisplayValue(
     }
   }
 
-  // Handle FileField / ImageField — render as link or thumbnail
+  // Handle FileField / ImageField — render as safely escaped link or thumbnail
   if (fieldInfo.type === "FileField" || fieldInfo.type === "ImageField") {
-    const path = String(value);
-    if (fieldInfo.type === "ImageField") {
-      return `<img src="${path}" alt="${path}" style="max-height:40px;max-width:100px;vertical-align:middle;"> <a href="${path}" target="_blank" rel="noopener">${path}</a>`;
+    const rawPath = String(value);
+    const escapedPath = escapeHtml(rawPath);
+    if (!isSafeFileUrl(rawPath)) {
+      return escapedPath;
     }
-    return `<a href="${path}" target="_blank" rel="noopener">${path}</a>`;
+    if (fieldInfo.type === "ImageField") {
+      return `<img src="${escapedPath}" alt="${escapedPath}" style="max-height:40px;max-width:100px;vertical-align:middle;"> <a href="${escapedPath}" target="_blank" rel="noopener">${escapedPath}</a>`;
+    }
+    return `<a href="${escapedPath}" target="_blank" rel="noopener">${escapedPath}</a>`;
   }
 
   // Default: convert to string

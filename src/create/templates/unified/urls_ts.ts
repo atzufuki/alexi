@@ -25,7 +25,6 @@ import {
   PostPublishView,
   PostDeleteView,
   healthView,
-  uploadsView,
 } from "@${name}/views.ts";
 import { adminSite } from "@${name}/admin.ts";
 
@@ -51,8 +50,6 @@ export const urlpatterns = [
   path("posts/:id/delete/", PostDeleteView.as_view()),
   path("api/", include(apiPatterns)),
   path("admin/", include(adminSite.urls)),
-  // Serve uploaded files at /uploads/<path>
-  path("uploads/:path", uploadsView),
 ];
 `;
 }

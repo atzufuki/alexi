@@ -11,8 +11,30 @@
  * @module alexi_staticfiles/finders
  */
 
-import { fromFileUrl } from "@std/path";
+import { fromFileUrl, resolve, SEPARATOR } from "@std/path";
 import { onAppRegistered } from "@alexi/types";
+
+function safeJoinFinder(baseDir: string, relPath: string): string | null {
+  if (!relPath || relPath.includes("\0")) return null;
+  const forward = relPath.replace(/\\/g, "/");
+  if (/^[A-Za-z]:/.test(forward)) return null;
+  const segments = forward.split("/");
+  if (segments.some((s) => s === ".." || /^[A-Za-z]:/.test(s))) return null;
+
+  const clean = segments.filter((s) => s !== "" && s !== ".").join("/");
+  if (!clean) return null;
+
+  const resolvedBase = resolve(baseDir);
+  const resolvedTarget = resolve(resolvedBase, clean);
+  const prefix = resolvedBase.endsWith(SEPARATOR)
+    ? resolvedBase
+    : `${resolvedBase}${SEPARATOR}`;
+
+  if (resolvedTarget === resolvedBase || !resolvedTarget.startsWith(prefix)) {
+    return null;
+  }
+  return resolvedTarget;
+}
 
 // =============================================================================
 // Types
@@ -206,15 +228,15 @@ export class AppDirectoriesFinder implements StaticFileFinder {
       const manifest = await this.readManifest(staticDir);
       if (urlPath in manifest) {
         const hashedPath = manifest[urlPath];
-        const filePath = `${staticDir}/${hashedPath}`;
-        if (await this.fileExists(filePath)) {
+        const filePath = safeJoinFinder(staticDir, hashedPath);
+        if (filePath && await this.fileExists(filePath)) {
           return { path: filePath, source: appName };
         }
       }
 
-      // Fallback: direct filesystem lookup
-      const filePath = `${staticDir}/${urlPath}`;
-      if (await this.fileExists(filePath)) {
+      // Fallback: direct filesystem lookup (contained within staticDir)
+      const filePath = safeJoinFinder(staticDir, urlPath);
+      if (filePath && await this.fileExists(filePath)) {
         return { path: filePath, source: appName };
       }
     }
@@ -347,9 +369,9 @@ export class FileSystemFinder implements StaticFileFinder {
   async find(urlPath: string): Promise<FinderResult | null> {
     for (const dir of this.directories) {
       const baseDir = this.resolvePath(dir);
-      const filePath = `${baseDir}/${urlPath}`;
+      const filePath = safeJoinFinder(baseDir, urlPath);
 
-      if (await this.fileExists(filePath)) {
+      if (filePath && await this.fileExists(filePath)) {
         return {
           path: filePath,
           source: dir,

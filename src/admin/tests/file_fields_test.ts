@@ -153,7 +153,9 @@ Deno.test({
       site.register(DocumentModel, ModelAdmin);
 
       const token = makeValidToken();
+      const csrfToken = "test-csrf-file-upload";
       const formData = new FormData();
+      formData.append("csrfmiddlewaretoken", csrfToken);
       formData.append("title", "My Doc");
       const file = new File(["file contents"], "report.pdf", {
         type: "application/pdf",
@@ -164,7 +166,10 @@ Deno.test({
         "http://localhost/admin/documentmodel/add/",
         {
           method: "POST",
-          headers: { Authorization: `Bearer ${token}` },
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Cookie: `csrftoken=${csrfToken}`,
+          },
           body: formData,
         },
       );
@@ -197,7 +202,9 @@ Deno.test({
       site.register(DocumentModel, ModelAdmin);
 
       const token = makeValidToken();
+      const csrfToken = "test-csrf-optional-file";
       const formData = new FormData();
+      formData.append("csrfmiddlewaretoken", csrfToken);
       formData.append("title", "No File");
       // attachment and cover are optional (null=true, blank=true) — omit them
 
@@ -205,7 +212,10 @@ Deno.test({
         "http://localhost/admin/documentmodel/add/",
         {
           method: "POST",
-          headers: { Authorization: `Bearer ${token}` },
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Cookie: `csrftoken=${csrfToken}`,
+          },
           body: formData,
         },
       );

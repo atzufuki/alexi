@@ -10,6 +10,7 @@
     "./backends/s3": "./backends/s3.ts"
   },
   "imports": {
-    "@alexi/types": "jsr:@alexi/types@0.53.6"
+    "@alexi/types": "jsr:@alexi/types@0.53.6",
+    "@std/path": "jsr:@std/path@1"
   }
 }
