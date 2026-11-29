@@ -168,12 +168,38 @@ export type APIViewConstructor<T extends APIView = APIView> =
   };
 
 /**
+ * Static methods added by {@link ViewSetMixin}.
+ */
+export interface ViewSetMixinStatic {
+  /**
+   * Create a URL-mountable view function binding HTTP methods to ViewSet
+   * action names (e.g. `{ GET: "list", POST: "create" }`).
+   */
+  asView(actions?: Partial<Record<HttpMethod, ActionType>>): View;
+  /**
+   * Derive the default URL basename from the ViewSet class name.
+   */
+  getBasename(): string;
+}
+
+/**
+ * Constructor type returned by {@link ViewSetMixin}.
+ */
+export type ViewSetMixinConstructor<TBase extends APIViewConstructor> =
+  // deno-lint-ignore no-explicit-any
+  & (abstract new (...args: any[]) => InstanceType<TBase>)
+  & Omit<TBase, "asView" | "getBasename">
+  & ViewSetMixinStatic;
+
+/**
  * Mixin that adds ViewSet action-mapping dispatch (`asView(actions)`) and
  * basename derivation (`getBasename()`) to any {@link APIView} subclass.
  *
  * Mirrors DRF's `rest_framework.viewsets.ViewSetMixin`.
  */
-export function ViewSetMixin<TBase extends APIViewConstructor>(Base: TBase) {
+export function ViewSetMixin<TBase extends APIViewConstructor>(
+  Base: TBase,
+): ViewSetMixinConstructor<TBase> {
   abstract class ViewSetMixinClass extends Base {
     /**
      * Create a URL-mountable view function binding HTTP methods to ViewSet
@@ -223,12 +249,16 @@ export function ViewSetMixin<TBase extends APIViewConstructor>(Base: TBase) {
     }
   }
 
-  return ViewSetMixinClass;
+  return ViewSetMixinClass as unknown as ViewSetMixinConstructor<TBase>;
 }
 
 // ============================================================================
 // Base ViewSet Class
 // ============================================================================
+
+const ViewSetBase: ViewSetMixinConstructor<typeof APIView> = ViewSetMixin(
+  APIView,
+);
 
 /**
  * Base ViewSet class.
@@ -247,7 +277,7 @@ export function ViewSetMixin<TBase extends APIViewConstructor>(Base: TBase) {
  * }
  * ```
  */
-export class ViewSet extends ViewSetMixin(APIView) {
+export class ViewSet extends ViewSetBase {
   // ==========================================================================
   // Optional action declarations (override in subclasses; erased at runtime)
   // ==========================================================================

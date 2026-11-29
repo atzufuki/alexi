@@ -194,7 +194,14 @@ export function resetStorage(): void {
  * const staticStorage = storages.get("staticfiles");
  * ```
  */
-export const storages = {
+export const storages: {
+  /** Retrieve a storage backend by alias. */
+  get(alias?: string): Storage;
+  /** Check whether an alias is registered. */
+  has(alias: string): boolean;
+  /** All registered storage aliases. */
+  aliases(): string[];
+} = {
   /** Retrieve a storage backend by alias. */
   get(alias = "default"): Storage {
     return getStorage(alias);

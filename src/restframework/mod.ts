@@ -169,6 +169,7 @@ export type {
   DestroyMixin,
   GenericViewConstructor,
   ListMixin,
+  MixinConstructor,
   RetrieveMixin,
   UpdateMixin,
 } from "./views/mod.ts";
@@ -254,6 +255,8 @@ export type {
   SerializerClass,
   ViewSetClass,
   ViewSetContext,
+  ViewSetMixinConstructor,
+  ViewSetMixinStatic,
 } from "./viewsets/mod.ts";
 
 // ============================================================================

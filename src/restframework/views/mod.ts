@@ -37,6 +37,7 @@ export type {
   DestroyMixin,
   GenericViewConstructor,
   ListMixin,
+  MixinConstructor,
   RetrieveMixin,
   UpdateMixin,
 } from "./mixins.ts";
