@@ -6,7 +6,7 @@
  * @module
  */
 
-import type { Model } from "../../models/model.ts";
+import { type Model, ModelRegistry } from "../../models/model.ts";
 import type { SchemaEditor } from "../backend.ts";
 import { FIELD_TYPE_MAP } from "./types.ts";
 
@@ -42,25 +42,36 @@ function getFieldType(field: unknown): string | null {
 }
 
 /**
- * Get field options (maxLength, etc.)
+ * Get field options from `field.options` and direct subclass properties
+ * (`maxLength`, `maxDigits`, `decimalPlaces`, `relatedModel`, `onDelete`,
+ * `toField`), falling back to legacy `_`-prefixed properties.
  */
 function getFieldOptions(field: unknown): Record<string, unknown> {
   if (!field || typeof field !== "object") {
     return {};
   }
   const fieldObj = field as Record<string, unknown>;
+  const opts =
+    (fieldObj.options && typeof fieldObj.options === "object"
+      ? fieldObj.options
+      : {}) as Record<string, unknown>;
   return {
-    maxLength: fieldObj._maxLength ?? fieldObj.maxLength,
-    primaryKey: fieldObj._primaryKey ?? fieldObj.primaryKey,
-    null: fieldObj._null ?? fieldObj.null,
-    blank: fieldObj._blank ?? fieldObj.blank,
-    default: fieldObj._default ?? fieldObj.default,
-    unique: fieldObj._unique ?? fieldObj.unique,
-    dbIndex: fieldObj._dbIndex ?? fieldObj.dbIndex,
-    precision: fieldObj._precision ?? fieldObj.precision,
-    scale: fieldObj._scale ?? fieldObj.scale,
-    relatedModel: fieldObj._relatedModel ?? fieldObj.relatedModel,
-    onDelete: fieldObj._onDelete ?? fieldObj.onDelete,
+    maxLength: fieldObj.maxLength ?? opts.maxLength ?? fieldObj._maxLength,
+    primaryKey: opts.primaryKey ?? fieldObj._primaryKey ?? fieldObj.primaryKey,
+    null: opts.null ?? fieldObj._null ?? fieldObj.null,
+    blank: opts.blank ?? fieldObj._blank ?? fieldObj.blank,
+    default: opts.default ?? fieldObj._default ?? fieldObj.default,
+    unique: opts.unique ?? fieldObj._unique ?? fieldObj.unique,
+    dbIndex: opts.dbIndex ?? fieldObj._dbIndex ?? fieldObj.dbIndex,
+    dbColumn: opts.dbColumn ?? fieldObj._dbColumn ?? fieldObj.dbColumn,
+    precision: fieldObj.maxDigits ?? opts.maxDigits ?? fieldObj._precision ??
+      fieldObj.precision,
+    scale: fieldObj.decimalPlaces ?? opts.decimalPlaces ?? fieldObj._scale ??
+      fieldObj.scale,
+    relatedModel: fieldObj.relatedModel ?? opts.relatedModel ??
+      fieldObj._relatedModel,
+    onDelete: fieldObj.onDelete ?? opts.onDelete ?? fieldObj._onDelete,
+    toField: fieldObj.toField ?? opts.toField ?? fieldObj._toField,
   };
 }
 
@@ -126,15 +137,19 @@ export class PostgresSchemaEditor implements SchemaEditor {
       if (fieldType === "ForeignKey" || fieldType === "OneToOneField") {
         const options = getFieldOptions(field);
         if (options.relatedModel) {
-          const relatedTable = this.getRelatedTableName(
-            options.relatedModel as string,
+          const relatedTable = this.getRelatedTableName(options.relatedModel);
+          const relatedPkCol = this.getRelatedPkColumn(
+            options.relatedModel,
+            options.toField as string | undefined,
           );
+          const fkColumn = (options.dbColumn as string | undefined) ??
+            `${fieldName}_id`;
           const onDelete = this.mapOnDelete(options.onDelete as string);
           constraints.push(
             `CONSTRAINT "fk_${tableName}_${fieldName}" ` +
-              `FOREIGN KEY ("${fieldName}_id") REFERENCES ${
+              `FOREIGN KEY ("${fkColumn}") REFERENCES ${
                 this.qualifiedTable(relatedTable)
-              }("id") ` +
+              }("${relatedPkCol}") ` +
               `ON DELETE ${onDelete}`,
           );
         }
@@ -161,8 +176,12 @@ export class PostgresSchemaEditor implements SchemaEditor {
     fieldType: string,
     field: unknown,
   ): string | null {
+    if (fieldType === "ManyToManyField") {
+      return null;
+    }
+
     const options = getFieldOptions(field);
-    let columnName = fieldName;
+    let columnName = (options.dbColumn as string | undefined) ?? fieldName;
     let sqlType = FIELD_TYPE_MAP[fieldType];
 
     if (!sqlType) {
@@ -172,7 +191,8 @@ export class PostgresSchemaEditor implements SchemaEditor {
 
     // Handle ForeignKey column naming
     if (fieldType === "ForeignKey" || fieldType === "OneToOneField") {
-      columnName = `${fieldName}_id`;
+      columnName = (options.dbColumn as string | undefined) ??
+        `${fieldName}_id`;
       sqlType = "INTEGER";
       if (fieldType === "OneToOneField") {
         sqlType += " UNIQUE";
@@ -199,12 +219,21 @@ export class PostgresSchemaEditor implements SchemaEditor {
     // Build column definition
     const parts: string[] = [this.quote(columnName), sqlType];
 
+    // PRIMARY KEY (for non-AutoField primary keys like UUIDField, CharField)
+    if (options.primaryKey && !sqlType.includes("PRIMARY KEY")) {
+      parts.push("PRIMARY KEY");
+    }
+
     // Add constraints
     if (options.null === false && !options.primaryKey) {
       parts.push("NOT NULL");
     }
 
-    if (options.unique && !fieldType.includes("AutoField")) {
+    if (
+      options.unique && !options.primaryKey &&
+      !fieldType.includes("AutoField") &&
+      !sqlType.includes("UNIQUE")
+    ) {
       parts.push("UNIQUE");
     }
 
@@ -267,11 +296,46 @@ export class PostgresSchemaEditor implements SchemaEditor {
   }
 
   /**
-   * Get table name from related model name
+   * Get table name from related model class or name, unified with `Model.getTableName()`.
    */
-  private getRelatedTableName(modelName: string): string {
-    // Remove "Model" suffix and convert to lowercase
-    return modelName.replace(/Model$/, "").toLowerCase();
+  private getRelatedTableName(relatedModel: unknown): string {
+    if (typeof relatedModel === "function") {
+      const modelClass = relatedModel as typeof Model;
+      if (typeof modelClass.getTableName === "function") {
+        return modelClass.getTableName();
+      }
+      return modelClass.name.toLowerCase() + "s";
+    }
+    const modelName = String(relatedModel);
+    const modelClass = ModelRegistry.instance.get(modelName);
+    if (modelClass) {
+      return modelClass.getTableName();
+    }
+    return modelName.toLowerCase() + "s";
+  }
+
+  private getRelatedPkColumn(
+    relatedModel: unknown,
+    toField?: string,
+  ): string {
+    if (toField && toField !== "id") {
+      return toField;
+    }
+    let modelClass: (new () => Model) | undefined;
+    if (typeof relatedModel === "function") {
+      modelClass = relatedModel as new () => Model;
+    } else if (typeof relatedModel === "string") {
+      modelClass = ModelRegistry.instance.get(relatedModel);
+    }
+    if (modelClass) {
+      try {
+        const inst = new modelClass();
+        return inst.getPrimaryKeyField()?.getColumnName() ?? "id";
+      } catch {
+        // Fallback if model cannot be instantiated
+      }
+    }
+    return toField ?? "id";
   }
 
   /**
@@ -335,16 +399,20 @@ export class PostgresSchemaEditor implements SchemaEditor {
     if (fieldType === "ForeignKey" || fieldType === "OneToOneField") {
       const options = getFieldOptions(field);
       if (options.relatedModel) {
-        const relatedTable = this.getRelatedTableName(
-          options.relatedModel as string,
+        const relatedTable = this.getRelatedTableName(options.relatedModel);
+        const relatedPkCol = this.getRelatedPkColumn(
+          options.relatedModel,
+          options.toField as string | undefined,
         );
+        const fkColumn = (options.dbColumn as string | undefined) ??
+          `${fieldName}_id`;
         const onDelete = this.mapOnDelete(options.onDelete as string);
         await this._pool.query(
           `ALTER TABLE ${this.qualifiedTable(tableName)} ` +
             `ADD CONSTRAINT "fk_${tableName}_${fieldName}" ` +
-            `FOREIGN KEY ("${fieldName}_id") REFERENCES ${
+            `FOREIGN KEY ("${fkColumn}") REFERENCES ${
               this.qualifiedTable(relatedTable)
-            }("id") ` +
+            }("${relatedPkCol}") ` +
             `ON DELETE ${onDelete}`,
         );
       }

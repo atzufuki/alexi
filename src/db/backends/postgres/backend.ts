@@ -562,11 +562,12 @@ export class PostgresBackend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
+    const pkCol = this.getPrimaryKeyColumn(instance);
     const data = this.prepareData(instance.toDB());
 
-    // Remove null id to let PostgreSQL generate it
-    if (data.id === null || data.id === undefined) {
-      delete data.id;
+    // Remove null PK to let PostgreSQL generate it
+    if (data[pkCol] === null || data[pkCol] === undefined) {
+      delete data[pkCol];
     }
 
     const compiled = PostgresQueryBuilder.buildInsert(
@@ -587,21 +588,23 @@ export class PostgresBackend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
+    const pkCol = this.getPrimaryKeyColumn(instance);
     const data = this.prepareData(instance.toDB());
-    const id = data.id;
+    const id = data[pkCol];
 
     if (id === null || id === undefined) {
       throw new Error("Cannot update a record without an ID");
     }
 
-    // Remove id from update data
-    delete data.id;
+    // Remove PK from update data
+    delete data[pkCol];
 
     const compiled = PostgresQueryBuilder.buildUpdate(
       tableName,
       id,
       data,
       this._schema,
+      pkCol,
     );
 
     if (this._debug) {
@@ -618,18 +621,23 @@ export class PostgresBackend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
+    const pkCol = this.getPrimaryKeyColumn(instance);
     const fullData = this.prepareData(instance.toDB());
-    const id = fullData.id;
+    const id = fullData[pkCol];
 
     if (id === null || id === undefined) {
       throw new Error("Cannot update a record without an ID");
     }
 
-    // Keep only the requested fields.
+    // Keep only the requested fields, mapping model field names to column names
+    // (e.g. ForeignKey "author" -> "author_id").
     const data: Record<string, unknown> = {};
-    for (const field of fields) {
-      if (field in fullData) {
-        data[field] = fullData[field];
+    for (const fieldName of fields) {
+      const colName = this.resolveFieldColumnName(instance, fieldName);
+      if (colName !== pkCol && colName in fullData) {
+        data[colName] = fullData[colName];
+      } else if (fieldName !== pkCol && fieldName in fullData) {
+        data[fieldName] = fullData[fieldName];
       }
     }
 
@@ -640,6 +648,7 @@ export class PostgresBackend extends DatabaseBackend {
       id,
       data,
       this._schema,
+      pkCol,
     );
 
     if (this._debug) {
@@ -657,6 +666,7 @@ export class PostgresBackend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
+    const pkCol = this.getPrimaryKeyColumn(instance);
     const id = instance.pk;
 
     if (id === null || id === undefined) {
@@ -667,6 +677,7 @@ export class PostgresBackend extends DatabaseBackend {
       tableName,
       id,
       this._schema,
+      pkCol,
     );
 
     if (this._debug) {
@@ -733,10 +744,11 @@ export class PostgresBackend extends DatabaseBackend {
 
       for (const instance of instances) {
         const tableName = instance.getTableName();
+        const pkCol = this.getPrimaryKeyColumn(instance);
         const data = this.prepareData(instance.toDB());
 
-        if (data.id === null || data.id === undefined) {
-          delete data.id;
+        if (data[pkCol] === null || data[pkCol] === undefined) {
+          delete data[pkCol];
         }
 
         const compiled = PostgresQueryBuilder.buildInsert(
@@ -761,11 +773,11 @@ export class PostgresBackend extends DatabaseBackend {
 
   async bulkUpdate<T extends Model>(
     instances: T[],
-    _fields: string[],
+    fields: string[],
   ): Promise<number> {
     this.ensureConnected();
 
-    if (instances.length === 0) {
+    if (instances.length === 0 || fields.length === 0) {
       return 0;
     }
 
@@ -777,16 +789,28 @@ export class PostgresBackend extends DatabaseBackend {
 
       for (const instance of instances) {
         const tableName = instance.getTableName();
-        const data = this.prepareData(instance.toDB());
-        const id = data.id;
+        const pkCol = this.getPrimaryKeyColumn(instance);
+        const fullData = this.prepareData(instance.toDB());
+        const id = fullData[pkCol];
 
         if (id !== null && id !== undefined) {
-          delete data.id;
+          const updateData: Record<string, unknown> = {};
+          for (const fieldName of fields) {
+            const colName = this.resolveFieldColumnName(instance, fieldName);
+            if (colName !== pkCol && colName in fullData) {
+              updateData[colName] = fullData[colName];
+            } else if (fieldName !== pkCol && fieldName in fullData) {
+              updateData[fieldName] = fullData[fieldName];
+            }
+          }
+          if (Object.keys(updateData).length === 0) continue;
+
           const compiled = PostgresQueryBuilder.buildUpdate(
             tableName,
             id,
-            data,
+            updateData,
             this._schema,
+            pkCol,
           );
           await client.query(compiled.sql!, compiled.params);
           count++;
@@ -1010,9 +1034,10 @@ export class PostgresBackend extends DatabaseBackend {
 
     const instance = new model();
     const tableName = instance.getTableName();
+    const pkCol = this.getPrimaryKeyColumn(instance);
 
     const result = await this._pool!.query(
-      `SELECT * FROM "${this._schema}"."${tableName}" WHERE id = $1`,
+      `SELECT * FROM "${this._schema}"."${tableName}" WHERE "${pkCol}" = $1`,
       [id],
     );
 
@@ -1034,9 +1059,10 @@ export class PostgresBackend extends DatabaseBackend {
 
     const instance = new model();
     const tableName = instance.getTableName();
+    const pkCol = this.getPrimaryKeyColumn(instance);
 
     const result = await this._pool!.query(
-      `SELECT EXISTS (SELECT 1 FROM "${this._schema}"."${tableName}" WHERE id = $1)`,
+      `SELECT EXISTS (SELECT 1 FROM "${this._schema}"."${tableName}" WHERE "${pkCol}" = $1)`,
       [id],
     );
 

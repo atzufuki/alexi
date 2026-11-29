@@ -468,6 +468,9 @@ export class DenoKVBackend extends DatabaseBackend {
       state.model,
       state.filters,
     );
+    const resolvedQFilters = state.qFilters && state.qFilters.length > 0
+      ? await this.resolveNestedQFilters(state.model, state.qFilters)
+      : [];
 
     // Scan all records in the table
     const iter = this._kv!.list<Record<string, unknown>>({
@@ -477,30 +480,31 @@ export class DenoKVBackend extends DatabaseBackend {
     for await (const entry of iter) {
       const record = entry.value;
 
-      // Apply resolved filters
-      if (this.matchesFilters(record, resolvedFilters)) {
+      // Apply resolved flat filters and compound Q expression trees
+      if (this.matchesQueryFilters(record, resolvedFilters, resolvedQFilters)) {
         results.push(record);
       }
     }
 
-    // Apply ordering
-    const sorted = this.sortRecords(results, state.ordering);
+    // Apply ordering (respecting reversed flag)
+    const sorted = this.sortRecords(results, state.ordering, state.reversed);
 
-    // Apply limit and offset
-    const limited = this.applyLimitOffset(sorted, state.limit, state.offset);
-
-    // Apply field selection if specified
-    if (state.selectFields.length > 0) {
-      return limited.map((record) => {
+    // Apply field projection before distinct(*) when selectFields is specified
+    const projected = state.selectFields.length > 0
+      ? sorted.map((record) => {
         const selected: Record<string, unknown> = {};
         for (const field of state.selectFields) {
           selected[field] = record[field];
         }
         return selected;
-      });
-    }
+      })
+      : sorted;
 
-    return limited;
+    // Apply DISTINCT
+    const deduped = this.applyDistinct(projected, state.distinctFields);
+
+    // Apply limit and offset
+    return this.applyLimitOffset(deduped, state.limit, state.offset);
   }
 
   async executeRaw<R = unknown>(
@@ -522,18 +526,19 @@ export class DenoKVBackend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
+    const pkCol = this.getPrimaryKeyColumn(instance);
     const data = instance.toDB();
 
     // Check unique field constraints before inserting
     await this._validateUniqueFields(instance, data);
 
     // Generate ID if not provided
-    if (data.id === null || data.id === undefined) {
-      data.id = await this._generateId(tableName);
+    if (data[pkCol] === null || data[pkCol] === undefined) {
+      data[pkCol] = await this._generateId(tableName);
     }
 
     // Store the record
-    const key: Deno.KvKey = [tableName, data.id as Deno.KvKeyPart];
+    const key: Deno.KvKey = [tableName, data[pkCol] as Deno.KvKeyPart];
     await this._kv!.set(key, data);
 
     return data;
@@ -549,10 +554,12 @@ export class DenoKVBackend extends DatabaseBackend {
   ): Promise<void> {
     const fields = instance.getFields();
     const tableName = instance.getTableName();
+    const pkCol = this.getPrimaryKeyColumn(instance);
 
     for (const [fieldName, field] of Object.entries(fields)) {
       if (field.options.unique && !field.options.primaryKey) {
-        const value = data[fieldName];
+        const colName = field.getColumnName();
+        const value = data[colName];
         if (value === null || value === undefined) continue;
 
         // Check if any existing record has this value
@@ -563,10 +570,10 @@ export class DenoKVBackend extends DatabaseBackend {
         for await (const entry of entries) {
           const record = entry.value;
           // Skip the current record if updating
-          if (excludeId !== undefined && record.id === excludeId) continue;
+          if (excludeId !== undefined && record[pkCol] === excludeId) continue;
 
           // Check if field value matches (case-insensitive for strings)
-          const existingValue = record[fieldName];
+          const existingValue = record[colName];
           const matches =
             typeof value === "string" && typeof existingValue === "string"
               ? value.toLowerCase() === existingValue.toLowerCase()
@@ -586,8 +593,9 @@ export class DenoKVBackend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
+    const pkCol = this.getPrimaryKeyColumn(instance);
     const data = instance.toDB();
-    const id = data.id;
+    const id = data[pkCol];
 
     if (id === null || id === undefined) {
       throw new Error("Cannot update a record without an ID");
@@ -607,6 +615,7 @@ export class DenoKVBackend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
+    const pkCol = this.getPrimaryKeyColumn(instance);
     const id = instance.pk;
 
     if (id === null || id === undefined) {
@@ -621,10 +630,13 @@ export class DenoKVBackend extends DatabaseBackend {
 
     // Build the new data snapshot with only the listed fields overwritten
     const newData = instance.toDB();
-    const merged: Record<string, unknown> = { ...existing };
+    const merged: Record<string, unknown> = { ...existing, [pkCol]: id };
 
     for (const fieldName of fields) {
-      if (Object.prototype.hasOwnProperty.call(newData, fieldName)) {
+      const colName = this.resolveFieldColumnName(instance, fieldName);
+      if (Object.prototype.hasOwnProperty.call(newData, colName)) {
+        merged[colName] = newData[colName];
+      } else if (Object.prototype.hasOwnProperty.call(newData, fieldName)) {
         merged[fieldName] = newData[fieldName];
       }
     }
@@ -674,14 +686,15 @@ export class DenoKVBackend extends DatabaseBackend {
 
     for (const instance of instances) {
       const tableName = instance.getTableName();
+      const pkCol = this.getPrimaryKeyColumn(instance);
       const data = instance.toDB();
 
       // Generate ID if not provided
-      if (data.id === null || data.id === undefined) {
-        data.id = await this._generateId(tableName);
+      if (data[pkCol] === null || data[pkCol] === undefined) {
+        data[pkCol] = await this._generateId(tableName);
       }
 
-      const key: Deno.KvKey = [tableName, data.id as Deno.KvKeyPart];
+      const key: Deno.KvKey = [tableName, data[pkCol] as Deno.KvKeyPart];
       atomic.set(key, data);
       results.push(data);
     }
@@ -696,21 +709,58 @@ export class DenoKVBackend extends DatabaseBackend {
 
   async bulkUpdate<T extends Model>(
     instances: T[],
-    _fields: string[],
+    fields: string[],
   ): Promise<number> {
     this.ensureConnected();
 
+    if (instances.length === 0 || fields.length === 0) {
+      return 0;
+    }
+
     const atomic = this._kv!.atomic();
+    let updatedCount = 0;
 
     for (const instance of instances) {
       const tableName = instance.getTableName();
-      const data = instance.toDB();
-      const id = data.id;
+      const pkCol = this.getPrimaryKeyColumn(instance);
+      const newData = instance.toDB();
+      const id = newData[pkCol];
 
       if (id !== null && id !== undefined) {
         const key: Deno.KvKey = [tableName, id as Deno.KvKeyPart];
-        atomic.set(key, data);
+        const existingEntry = await this._kv!.get<Record<string, unknown>>(key);
+        const merged: Record<string, unknown> = {
+          ...(existingEntry.value ?? {}),
+          [pkCol]: id,
+        };
+
+        let hasUpdates = false;
+        for (const fieldName of fields) {
+          const colName = this.resolveFieldColumnName(instance, fieldName);
+          if (
+            colName !== pkCol &&
+            Object.prototype.hasOwnProperty.call(newData, colName)
+          ) {
+            merged[colName] = newData[colName];
+            hasUpdates = true;
+          } else if (
+            fieldName !== pkCol &&
+            Object.prototype.hasOwnProperty.call(newData, fieldName)
+          ) {
+            merged[fieldName] = newData[fieldName];
+            hasUpdates = true;
+          }
+        }
+
+        if (hasUpdates) {
+          atomic.set(key, merged);
+          updatedCount++;
+        }
       }
+    }
+
+    if (updatedCount === 0) {
+      return 0;
     }
 
     const result = await atomic.commit();
@@ -718,7 +768,7 @@ export class DenoKVBackend extends DatabaseBackend {
       throw new Error("DenoKV bulk update failed");
     }
 
-    return instances.length;
+    return updatedCount;
   }
 
   async updateMany<T extends Model>(
@@ -730,11 +780,12 @@ export class DenoKVBackend extends DatabaseBackend {
     const records = await this.execute(state);
     const instance = new state.model();
     const tableName = instance.getTableName();
+    const pkCol = this.getPrimaryKeyColumn(instance);
     const atomic = this._kv!.atomic();
 
     for (const record of records) {
       const updated = { ...record, ...values };
-      const key: Deno.KvKey = [tableName, record.id as Deno.KvKeyPart];
+      const key: Deno.KvKey = [tableName, record[pkCol] as Deno.KvKeyPart];
       atomic.set(key, updated);
     }
 
@@ -752,10 +803,11 @@ export class DenoKVBackend extends DatabaseBackend {
     const records = await this.execute(state);
     const instance = new state.model();
     const tableName = instance.getTableName();
+    const pkCol = this.getPrimaryKeyColumn(instance);
     const atomic = this._kv!.atomic();
 
     for (const record of records) {
-      const key: Deno.KvKey = [tableName, record.id as Deno.KvKeyPart];
+      const key: Deno.KvKey = [tableName, record[pkCol] as Deno.KvKeyPart];
       atomic.delete(key);
     }
 
@@ -776,19 +828,33 @@ export class DenoKVBackend extends DatabaseBackend {
 
     const instance = new state.model();
     const tableName = instance.getTableName();
-    let count = 0;
 
+    const resolvedFilters = await this.resolveNestedFilters(
+      state.model,
+      state.filters,
+    );
+    const resolvedQFilters = state.qFilters && state.qFilters.length > 0
+      ? await this.resolveNestedQFilters(state.model, state.qFilters)
+      : [];
+
+    const matched: Record<string, unknown>[] = [];
     const iter = this._kv!.list<Record<string, unknown>>({
       prefix: [tableName],
     });
 
     for await (const entry of iter) {
-      if (this.matchesFilters(entry.value, state.filters)) {
-        count++;
+      if (
+        this.matchesQueryFilters(entry.value, resolvedFilters, resolvedQFilters)
+      ) {
+        matched.push(entry.value);
       }
     }
 
-    return count;
+    if (state.distinctFields.length > 0) {
+      return this.applyDistinct(matched, state.distinctFields).length;
+    }
+
+    return matched.length;
   }
 
   async aggregate<T extends Model>(

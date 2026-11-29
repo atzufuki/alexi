@@ -14,10 +14,10 @@
  * @module @alexi/core/get_application
  */
 
-import { fromFileUrl } from "@std/path";
+import { fromFileUrl, resolve, toFileUrl } from "@std/path";
 import { Application } from "./application.ts";
 import type { ApplicationOptions } from "./application.ts";
-import { conf, configureSettings } from "./conf.ts";
+import { conf, configureSettings, isSettingsConfigured } from "./conf.ts";
 import { setup } from "./setup.ts";
 import type { DatabasesConfig } from "./setup.ts";
 import type { URLPattern } from "@alexi/urls";
@@ -377,29 +377,99 @@ export interface GetApplicationSettings {
 // =============================================================================
 
 /**
- * Create a fully initialised Application from the global `conf` settings.
+ * Create a fully initialised Application from the active settings.
  *
  * This is the Alexi equivalent of Django's `get_wsgi_application()`.
- * Settings must already be configured (via `--settings` CLI flag /
- * `configureSettings()`) before calling this function.
+ * Settings are resolved in the following order:
+ * 1. Explicit `settings` object passed directly to `getHttpApplication(settings)`
+ *    (which also registers it via `configureSettings()`).
+ * 2. Already-configured global `conf` proxy (e.g. set by `manage.ts --settings`
+ *    or an earlier `configureSettings()` call).
+ * 3. Dynamic import from the `ALEXI_SETTINGS_MODULE` environment variable
+ *    (supports file URLs, relative/absolute `.ts` paths, dotted module names
+ *    like `project.production`, or short names like `web`).
  *
- * Use this in server-side entry points (`http.ts`, `runserver`).
+ * Use this in server-side entry points (`project/http.ts`, `runserver`).
  * For Service Workers, use `getWorkerApplication(settings)` instead.
  *
- * @example Deno Deploy / deno serve (http.ts)
+ * @example Deno Deploy / deno serve (project/http.ts)
  * ```ts
- * import { getHttpApplication } from "@alexi/core";
+ * import { getHttpApplication, isSettingsConfigured } from "@alexi/core";
  *
- * export default await getHttpApplication();
+ * export default isSettingsConfigured() || Deno.env.get("ALEXI_SETTINGS_MODULE")
+ *   ? await getHttpApplication()
+ *   : await getHttpApplication(await import("./settings.ts"));
  * ```
  *
+ * @param explicitSettings - Optional settings module/object to configure and use
  * @returns A ready-to-use Application instance
- * @throws {Error} If settings have not been configured yet
+ * @throws {Error} If settings are not configured and `ALEXI_SETTINGS_MODULE` is not set
  */
-export async function getHttpApplication(): Promise<Application> {
-  // conf proxy throws if not yet configured
-  const settings: GetApplicationSettings = conf;
-  return _buildApplication(settings);
+export async function getHttpApplication(
+  explicitSettings?: GetApplicationSettings,
+): Promise<Application> {
+  if (explicitSettings) {
+    configureSettings(explicitSettings);
+    return _buildApplication(explicitSettings);
+  }
+
+  if (!isSettingsConfigured()) {
+    const settingsModule = typeof Deno !== "undefined"
+      ? Deno.env.get("ALEXI_SETTINGS_MODULE")
+      : undefined;
+
+    if (!settingsModule) {
+      throw new Error(
+        "Alexi settings are not configured. Set the ALEXI_SETTINGS_MODULE " +
+          "environment variable, pass settings to getHttpApplication(settings), " +
+          "call configureSettings() first, or run via manage.ts with --settings.",
+      );
+    }
+
+    const importUrl = _resolveSettingsImportUrl(settingsModule);
+    const loaded = await import(importUrl) as Record<string, unknown>;
+    const settingsObj = (
+        loaded.default &&
+        typeof loaded.default === "object" &&
+        !("DATABASES" in loaded) &&
+        !("ROOT_URLCONF" in loaded) &&
+        !("INSTALLED_APPS" in loaded)
+      )
+      ? { ...(loaded.default as Record<string, unknown>), ...loaded }
+      : loaded;
+
+    configureSettings(settingsObj as GetApplicationSettings);
+  }
+
+  return _buildApplication(conf);
+}
+
+/**
+ * Resolve an `ALEXI_SETTINGS_MODULE` specifier into a dynamic-import URL.
+ *
+ * Supported formats:
+ * - Full URL (`file://...`, `http://...`, `https://...`, `data:...`)
+ * - Relative or absolute `.ts`/`.js`/`.mjs` file path
+ * - Dotted module path (e.g. `project.production` → `<cwd>/project/production.ts`)
+ * - Short name (e.g. `web` → `<cwd>/project/web.settings.ts`)
+ */
+function _resolveSettingsImportUrl(settingsModule: string): string {
+  if (/^(file|https?|data):/.test(settingsModule)) {
+    return settingsModule;
+  }
+
+  const cwd = Deno.cwd();
+
+  if (/\.(ts|js|mjs)$/.test(settingsModule)) {
+    return toFileUrl(resolve(cwd, settingsModule)).href;
+  }
+
+  if (settingsModule.includes(".")) {
+    const relPath = `${settingsModule.replace(/\./g, "/")}.ts`;
+    return toFileUrl(resolve(cwd, relPath)).href;
+  }
+
+  return toFileUrl(resolve(cwd, `project/${settingsModule}.settings.ts`)).href;
 }
 
 // =============================================================================

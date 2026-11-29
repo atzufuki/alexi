@@ -42,18 +42,25 @@ function getFieldType(field: unknown): string | null {
 function getFieldOptions(field: unknown): Record<string, unknown> {
   if (!field || typeof field !== "object") return {};
   const f = field as Record<string, unknown>;
+  const opts =
+    (f.options && typeof f.options === "object" ? f.options : {}) as Record<
+      string,
+      unknown
+    >;
   return {
-    maxLength: f._maxLength ?? f.maxLength,
-    primaryKey: f._primaryKey ?? f.primaryKey,
-    null: f._null ?? f.null,
-    blank: f._blank ?? f.blank,
-    default: f._default ?? f.default,
-    unique: f._unique ?? f.unique,
-    dbIndex: f._dbIndex ?? f.dbIndex,
-    precision: f._precision ?? f.precision,
-    scale: f._scale ?? f.scale,
-    relatedModel: f._relatedModel ?? f.relatedModel,
-    onDelete: f._onDelete ?? f.onDelete,
+    maxLength: f.maxLength ?? opts.maxLength ?? f._maxLength,
+    primaryKey: opts.primaryKey ?? f._primaryKey ?? f.primaryKey,
+    null: opts.null ?? f._null ?? f.null,
+    blank: opts.blank ?? f._blank ?? f.blank,
+    default: opts.default ?? f._default ?? f.default,
+    unique: opts.unique ?? f._unique ?? f.unique,
+    dbIndex: opts.dbIndex ?? f._dbIndex ?? f.dbIndex,
+    dbColumn: opts.dbColumn ?? f._dbColumn ?? f.dbColumn,
+    precision: f.maxDigits ?? opts.maxDigits ?? f._precision ?? f.precision,
+    scale: f.decimalPlaces ?? opts.decimalPlaces ?? f._scale ?? f.scale,
+    relatedModel: f.relatedModel ?? opts.relatedModel ?? f._relatedModel,
+    onDelete: f.onDelete ?? opts.onDelete ?? f._onDelete,
+    toField: f.toField ?? opts.toField ?? f._toField,
   };
 }
 
@@ -115,8 +122,12 @@ export class SQLiteMigrationSchemaEditor implements IBackendSchemaEditor {
     fieldType: string,
     field: unknown,
   ): string | null {
+    if (fieldType === "ManyToManyField") {
+      return null;
+    }
+
     const options = getFieldOptions(field);
-    let columnName = fieldName;
+    let columnName = (options.dbColumn as string | undefined) ?? fieldName;
     let sqlType = FIELD_TYPE_MAP[fieldType];
 
     if (!sqlType) {
@@ -128,7 +139,8 @@ export class SQLiteMigrationSchemaEditor implements IBackendSchemaEditor {
 
     // ForeignKey / OneToOneField: stored as `fieldName_id INTEGER`
     if (fieldType === "ForeignKey" || fieldType === "OneToOneField") {
-      columnName = `${fieldName}_id`;
+      columnName = (options.dbColumn as string | undefined) ??
+        `${fieldName}_id`;
       sqlType = fieldType === "OneToOneField" ? "INTEGER UNIQUE" : "INTEGER";
     }
 
@@ -139,14 +151,20 @@ export class SQLiteMigrationSchemaEditor implements IBackendSchemaEditor {
 
     const parts: string[] = [this.quote(columnName), sqlType];
 
+    // PRIMARY KEY (for non-AutoField primary keys like UUIDField, CharField)
+    if (options.primaryKey && !sqlType.includes("PRIMARY KEY")) {
+      parts.push("PRIMARY KEY");
+    }
+
     // NOT NULL
     if (options.null === false && !options.primaryKey) {
       parts.push("NOT NULL");
     }
 
-    // UNIQUE (if not already in type string)
+    // UNIQUE (if not already in type string and not primaryKey)
     if (
-      options.unique && !fieldType.includes("AutoField") &&
+      options.unique && !options.primaryKey &&
+      !fieldType.includes("AutoField") &&
       !sqlType.includes("UNIQUE")
     ) {
       parts.push("UNIQUE");

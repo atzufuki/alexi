@@ -519,7 +519,7 @@ export class IndexedDBBackend extends DatabaseBackend {
    * Any caller that needs to use `this._db` after this call must also await
    * `this._ensureStoreQueue` to ensure no concurrent upgrade is in progress.
    */
-  async ensureStore(storeName: string): Promise<void> {
+  async ensureStore(storeName: string, keyPath = "id"): Promise<void> {
     if (this._storeNames.has(storeName)) {
       // Even if this store already exists, wait for any in-flight upgrade to
       // finish before the caller proceeds to use this._db.
@@ -531,7 +531,7 @@ export class IndexedDBBackend extends DatabaseBackend {
     // The double-check inside _doEnsureStore handles the case where a previous
     // queued call already created this store.
     const queued = this._ensureStoreQueue.then(() =>
-      this._doEnsureStore(storeName)
+      this._doEnsureStore(storeName, keyPath)
     );
     // Keep a reference to the current tail so new callers chain off this.
     this._ensureStoreQueue = queued.catch(() => {});
@@ -543,7 +543,10 @@ export class IndexedDBBackend extends DatabaseBackend {
    * serialised queue inside ensureStore().
    */
   // deno-lint-ignore require-await
-  private async _doEnsureStore(storeName: string): Promise<void> {
+  private async _doEnsureStore(
+    storeName: string,
+    keyPath = "id",
+  ): Promise<void> {
     // Double-check: a previous queued call may have already created the store.
     if (this._storeNames.has(storeName)) {
       return;
@@ -581,10 +584,10 @@ export class IndexedDBBackend extends DatabaseBackend {
       request.onupgradeneeded = (event: IDBVersionChangeEvent) => {
         const db = (event.target as unknown as IDBOpenDBRequest).result;
 
-        // Create the new object store with auto-incrementing id
+        // Create the new object store with the model's primary key path
         if (!db.objectStoreNames.contains(storeName)) {
           db.createObjectStore(storeName, {
-            keyPath: "id",
+            keyPath,
             autoIncrement: true,
           });
         }
@@ -608,10 +611,11 @@ export class IndexedDBBackend extends DatabaseBackend {
 
     const instance = new state.model();
     const tableName = instance.getTableName();
+    const pkCol = this.getPrimaryKeyColumn(instance);
 
     // Ensure the store exists, then wait for all queued upgrades to settle
     // before using this._db (a concurrent upgrade closes/reopens the connection).
-    await this.ensureStore(tableName);
+    await this.ensureStore(tableName, pkCol);
     await this._ensureStoreQueue;
 
     // Resolve nested FK lookups (e.g., projectRole__project = 123)
@@ -619,37 +623,41 @@ export class IndexedDBBackend extends DatabaseBackend {
       state.model,
       state.filters,
     );
+    const resolvedQFilters = state.qFilters && state.qFilters.length > 0
+      ? await this.resolveNestedQFilters(state.model, state.qFilters)
+      : [];
 
     const results: Record<string, unknown>[] = [];
 
     // Get all records from the store
     const records = await this._getAllFromStore(tableName);
 
-    // Apply resolved filters
+    // Apply resolved flat filters and compound Q expression trees
     for (const record of records) {
-      if (this.matchesFilters(record, resolvedFilters)) {
+      if (this.matchesQueryFilters(record, resolvedFilters, resolvedQFilters)) {
         results.push(record);
       }
     }
 
-    // Apply ordering
-    const sorted = this.sortRecords(results, state.ordering);
+    // Apply ordering (respecting reversed flag)
+    const sorted = this.sortRecords(results, state.ordering, state.reversed);
 
-    // Apply limit and offset
-    const limited = this.applyLimitOffset(sorted, state.limit, state.offset);
-
-    // Apply field selection if specified
-    if (state.selectFields.length > 0) {
-      return limited.map((record) => {
+    // Apply field projection before distinct(*) when selectFields is specified
+    const projected = state.selectFields.length > 0
+      ? sorted.map((record) => {
         const selected: Record<string, unknown> = {};
         for (const field of state.selectFields) {
           selected[field] = record[field];
         }
         return selected;
-      });
-    }
+      })
+      : sorted;
 
-    return limited;
+    // Apply DISTINCT
+    const deduped = this.applyDistinct(projected, state.distinctFields);
+
+    // Apply limit and offset
+    return this.applyLimitOffset(deduped, state.limit, state.offset);
   }
 
   // deno-lint-ignore require-await
@@ -672,15 +680,16 @@ export class IndexedDBBackend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
-    await this.ensureStore(tableName);
+    const pkCol = this.getPrimaryKeyColumn(instance);
+    await this.ensureStore(tableName, pkCol);
 
     const data = instance.toDB();
 
     // Check unique field constraints before inserting
     await this._validateUniqueFields(instance, data);
 
-    // If id is null/undefined, IndexedDB will auto-generate it
-    const hasId = data.id !== null && data.id !== undefined;
+    // If PK is null/undefined, IndexedDB will auto-generate it
+    const hasId = data[pkCol] !== null && data[pkCol] !== undefined;
 
     return new Promise((resolve, reject) => {
       const tx = this._db!.transaction(tableName, "readwrite");
@@ -691,15 +700,15 @@ export class IndexedDBBackend extends DatabaseBackend {
       if (hasId) {
         request = store.put(data);
       } else {
-        // Remove null id so auto-increment works
+        // Remove null PK so auto-increment works
         const insertData = { ...data };
-        delete insertData.id;
+        delete insertData[pkCol];
         request = store.add(insertData);
       }
 
       request.onsuccess = () => {
         // Get the generated ID if auto-incremented
-        data.id = request.result as unknown;
+        data[pkCol] = request.result as unknown;
         resolve(data);
       };
 
@@ -713,10 +722,11 @@ export class IndexedDBBackend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
-    await this.ensureStore(tableName);
+    const pkCol = this.getPrimaryKeyColumn(instance);
+    await this.ensureStore(tableName, pkCol);
 
     const data = instance.toDB();
-    const id = data.id;
+    const id = data[pkCol];
 
     if (id === null || id === undefined) {
       throw new Error("Cannot update a record without an ID");
@@ -747,7 +757,8 @@ export class IndexedDBBackend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
-    await this.ensureStore(tableName);
+    const pkCol = this.getPrimaryKeyColumn(instance);
+    await this.ensureStore(tableName, pkCol);
 
     const id = instance.pk;
 
@@ -773,10 +784,16 @@ export class IndexedDBBackend extends DatabaseBackend {
     );
 
     const newData = instance.toDB();
-    const merged: Record<string, unknown> = { ...(existing ?? {}), id };
+    const merged: Record<string, unknown> = {
+      ...(existing ?? {}),
+      [pkCol]: id,
+    };
 
     for (const fieldName of fields) {
-      if (Object.prototype.hasOwnProperty.call(newData, fieldName)) {
+      const colName = this.resolveFieldColumnName(instance, fieldName);
+      if (Object.prototype.hasOwnProperty.call(newData, colName)) {
+        merged[colName] = newData[colName];
+      } else if (Object.prototype.hasOwnProperty.call(newData, fieldName)) {
         merged[fieldName] = newData[fieldName];
       }
     }
@@ -809,6 +826,7 @@ export class IndexedDBBackend extends DatabaseBackend {
   ): Promise<void> {
     const fields = instance.getFields();
     const tableName = instance.getTableName();
+    const pkCol = this.getPrimaryKeyColumn(instance);
 
     if (!this._storeNames.has(tableName)) {
       return; // Store doesn't exist yet, no conflicts possible
@@ -816,7 +834,8 @@ export class IndexedDBBackend extends DatabaseBackend {
 
     for (const [fieldName, field] of Object.entries(fields)) {
       if (field.options.unique && !field.options.primaryKey) {
-        const value = data[fieldName];
+        const colName = field.getColumnName();
+        const value = data[colName];
         if (value === null || value === undefined) continue;
 
         // Check if any existing record has this value
@@ -838,10 +857,10 @@ export class IndexedDBBackend extends DatabaseBackend {
 
         for (const record of allRecords) {
           // Skip the current record if updating
-          if (excludeId !== undefined && record.id === excludeId) continue;
+          if (excludeId !== undefined && record[pkCol] === excludeId) continue;
 
           // Check if field value matches (case-insensitive for strings)
-          const existingValue = record[fieldName];
+          const existingValue = record[colName];
           const matches =
             typeof value === "string" && typeof existingValue === "string"
               ? value.toLowerCase() === existingValue.toLowerCase()
@@ -965,7 +984,8 @@ export class IndexedDBBackend extends DatabaseBackend {
     }
 
     const tableName = instances[0].getTableName();
-    await this.ensureStore(tableName);
+    const pkCol = this.getPrimaryKeyColumn(instances[0]);
+    await this.ensureStore(tableName, pkCol);
 
     const results: Record<string, unknown>[] = [];
 
@@ -978,7 +998,7 @@ export class IndexedDBBackend extends DatabaseBackend {
 
       for (const instance of instances) {
         const data = instance.toDB();
-        const hasId = data.id !== null && data.id !== undefined;
+        const hasId = data[pkCol] !== null && data[pkCol] !== undefined;
 
         let request: IDBRequest<IDBValidKey>;
 
@@ -986,13 +1006,13 @@ export class IndexedDBBackend extends DatabaseBackend {
           request = store.put(data);
         } else {
           const insertData = { ...data };
-          delete insertData.id;
+          delete insertData[pkCol];
           request = store.add(insertData);
         }
 
         request.onsuccess = () => {
           if (hasError) return;
-          data.id = request.result as unknown;
+          data[pkCol] = request.result as unknown;
           results.push(data);
           completed++;
 
@@ -1012,16 +1032,66 @@ export class IndexedDBBackend extends DatabaseBackend {
 
   async bulkUpdate<T extends Model>(
     instances: T[],
-    _fields: string[],
+    fields: string[],
   ): Promise<number> {
     this.ensureConnected();
 
-    if (instances.length === 0) {
+    if (instances.length === 0 || fields.length === 0) {
       return 0;
     }
 
     const tableName = instances[0].getTableName();
-    await this.ensureStore(tableName);
+    const pkCol = this.getPrimaryKeyColumn(instances[0]);
+    await this.ensureStore(tableName, pkCol);
+
+    // Prepare merged records for each instance that has a primary key
+    const toWrite: Record<string, unknown>[] = [];
+    for (const instance of instances) {
+      const newData = instance.toDB();
+      const id = newData[pkCol];
+      if (id === null || id === undefined) continue;
+
+      const existing = await new Promise<Record<string, unknown> | undefined>(
+        (resolve, reject) => {
+          const tx = this._db!.transaction(tableName, "readonly");
+          const store = tx.objectStore(tableName);
+          const req = store.get(id as IDBValidKey);
+          req.onsuccess = () =>
+            resolve(req.result as Record<string, unknown> | undefined);
+          req.onerror = () => reject(req.error);
+        },
+      );
+
+      const merged: Record<string, unknown> = {
+        ...(existing ?? {}),
+        [pkCol]: id,
+      };
+      let hasUpdates = false;
+      for (const fieldName of fields) {
+        const colName = this.resolveFieldColumnName(instance, fieldName);
+        if (
+          colName !== pkCol &&
+          Object.prototype.hasOwnProperty.call(newData, colName)
+        ) {
+          merged[colName] = newData[colName];
+          hasUpdates = true;
+        } else if (
+          fieldName !== pkCol &&
+          Object.prototype.hasOwnProperty.call(newData, fieldName)
+        ) {
+          merged[fieldName] = newData[fieldName];
+          hasUpdates = true;
+        }
+      }
+
+      if (hasUpdates) {
+        toWrite.push(merged);
+      }
+    }
+
+    if (toWrite.length === 0) {
+      return 0;
+    }
 
     return new Promise((resolve, reject) => {
       const tx = this._db!.transaction(tableName, "readwrite");
@@ -1030,21 +1100,14 @@ export class IndexedDBBackend extends DatabaseBackend {
       let completed = 0;
       let hasError = false;
 
-      for (const instance of instances) {
-        const data = instance.toDB();
-        const id = data.id;
-
-        if (id === null || id === undefined) {
-          continue;
-        }
-
-        const request = store.put(data);
+      for (const record of toWrite) {
+        const request = store.put(record);
 
         request.onsuccess = () => {
           if (hasError) return;
           completed++;
 
-          if (completed === instances.length) {
+          if (completed === toWrite.length) {
             resolve(completed);
           }
         };
@@ -1054,11 +1117,6 @@ export class IndexedDBBackend extends DatabaseBackend {
           hasError = true;
           reject(request.error);
         };
-      }
-
-      // Handle empty valid updates
-      if (completed === 0 && instances.length === 0) {
-        resolve(0);
       }
     });
   }
@@ -1112,6 +1170,7 @@ export class IndexedDBBackend extends DatabaseBackend {
     const records = await this.execute(state);
     const instance = new state.model();
     const tableName = instance.getTableName();
+    const pkCol = this.getPrimaryKeyColumn(instance);
 
     if (records.length === 0) {
       return 0;
@@ -1125,7 +1184,7 @@ export class IndexedDBBackend extends DatabaseBackend {
       let hasError = false;
 
       for (const record of records) {
-        const request = store.delete(record.id as IDBValidKey);
+        const request = store.delete(record[pkCol] as IDBValidKey);
 
         request.onsuccess = () => {
           if (hasError) return;
@@ -1160,16 +1219,28 @@ export class IndexedDBBackend extends DatabaseBackend {
       return 0;
     }
 
+    const resolvedFilters = await this.resolveNestedFilters(
+      state.model,
+      state.filters,
+    );
+    const resolvedQFilters = state.qFilters && state.qFilters.length > 0
+      ? await this.resolveNestedQFilters(state.model, state.qFilters)
+      : [];
+
     const records = await this._getAllFromStore(tableName);
-    let count = 0;
+    const matched: Record<string, unknown>[] = [];
 
     for (const record of records) {
-      if (this.matchesFilters(record, state.filters)) {
-        count++;
+      if (this.matchesQueryFilters(record, resolvedFilters, resolvedQFilters)) {
+        matched.push(record);
       }
     }
 
-    return count;
+    if (state.distinctFields.length > 0) {
+      return this.applyDistinct(matched, state.distinctFields).length;
+    }
+
+    return matched.length;
   }
 
   async aggregate<T extends Model>(
