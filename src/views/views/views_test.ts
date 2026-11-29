@@ -26,6 +26,8 @@ import {
   View,
 } from "./mod.ts";
 import { MemoryTemplateLoader, templateRegistry } from "../engine/mod.ts";
+import { templateView } from "../template.ts";
+import { setTemplateDebug } from "../debug.ts";
 
 // =============================================================================
 // Helpers
@@ -530,4 +532,67 @@ Deno.test({
       await backend.disconnect();
     }
   },
+});
+
+// =============================================================================
+// Security: DEBUG=false error hiding & CSRF propagation (#462)
+// =============================================================================
+
+Deno.test("TemplateView & templateView: do not leak template errors when DEBUG=false", async () => {
+  setTemplateDebug(false);
+  try {
+    class MissingView extends TemplateView {
+      override templateName = "secret/internal_template.html";
+    }
+    const cbvRes = await MissingView.as_view()(makeRequest(), {});
+    assertEquals(cbvRes.status, 500);
+    const cbvBody = await cbvRes.text();
+    assertEquals(cbvBody, "Internal Server Error");
+    assertEquals(cbvBody.includes("internal_template.html"), false);
+
+    const fnView = templateView({
+      templateName: "secret/other_internal.html",
+    });
+    const fnRes = await fnView(makeRequest(), {});
+    assertEquals(fnRes.status, 500);
+    const fnBody = await fnRes.text();
+    assertEquals(fnBody, "Internal Server Error");
+    assertEquals(fnBody.includes("other_internal.html"), false);
+  } finally {
+    setTemplateDebug(null);
+  }
+});
+
+Deno.test("TemplateView & templateView: include error details when DEBUG=true", async () => {
+  setTemplateDebug(true);
+  try {
+    class MissingView extends TemplateView {
+      override templateName = "debug/missing.html";
+    }
+    const res = await MissingView.as_view()(makeRequest(), {});
+    assertEquals(res.status, 500);
+    assertStringIncludes(await res.text(), "debug/missing.html");
+  } finally {
+    setTemplateDebug(null);
+  }
+});
+
+Deno.test("TemplateView: propagates request.csrfToken into {% csrf_token %}", async () => {
+  const loader = new MemoryTemplateLoader();
+  loader.register("test/csrf_form.html", "<form>{% csrf_token %}</form>");
+
+  class CsrfFormView extends TemplateView {
+    override templateName = "test/csrf_form.html";
+    override templateLoader = loader;
+  }
+
+  const req = makeRequest();
+  (req as unknown as Record<string, unknown>)["csrfToken"] = "mw-csrf-token";
+
+  const res = await CsrfFormView.as_view()(req, {});
+  assertEquals(res.status, 200);
+  assertEquals(
+    await res.text(),
+    '<form><input type="hidden" name="csrfmiddlewaretoken" value="mw-csrf-token"></form>',
+  );
 });

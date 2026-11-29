@@ -11,7 +11,13 @@ export type { ASTNode } from "./nodes.ts";
 
 export { parse, TemplateParseError } from "./parser.ts";
 
-export { render } from "./renderer.ts";
+export {
+  escapeHtml,
+  isSafeString,
+  markSafe,
+  render,
+  SafeString,
+} from "./renderer.ts";
 export type { TemplateContext, TemplateLoader } from "./renderer.ts";
 
 export {

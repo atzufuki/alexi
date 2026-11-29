@@ -5,6 +5,7 @@
  */
 
 import { assertEquals, assertNotEquals } from "jsr:@std/assert@1";
+import { createTokenPair } from "@alexi/auth/jwt";
 import { BaseAuthentication, JWTAuthentication } from "./authentication.ts";
 import type { AuthenticatedUser } from "./authentication.ts";
 import type { ViewSetContext } from "../viewsets/viewset.ts";
@@ -586,5 +587,34 @@ Deno.test({
     await view(request, {});
 
     assertEquals(capturedUserId, 42);
+  },
+});
+
+Deno.test({
+  name: "JWTAuthentication: rejects refresh token from createTokenPair",
+  fn: async () => {
+    const orig = Deno.env.get("SECRET_KEY");
+    Deno.env.set("SECRET_KEY", "drf-refresh-test-secret");
+    try {
+      const auth = new JWTAuthentication();
+      const { accessToken, refreshToken } = await createTokenPair(
+        42,
+        "user@example.com",
+        false,
+      );
+
+      const accessUser = await auth.authenticate(
+        createContext({ authorizationHeader: `Bearer ${accessToken}` }),
+      );
+      assertEquals(accessUser?.id, 42);
+
+      const refreshUser = await auth.authenticate(
+        createContext({ authorizationHeader: `Bearer ${refreshToken}` }),
+      );
+      assertEquals(refreshUser, null);
+    } finally {
+      if (orig === undefined) Deno.env.delete("SECRET_KEY");
+      else Deno.env.set("SECRET_KEY", orig);
+    }
   },
 });

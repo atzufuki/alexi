@@ -14,8 +14,13 @@ import type { DatabaseBackend } from "@alexi/db";
 import type { AdminSite } from "../site.ts";
 import type { ModelAdmin } from "../model_admin.ts";
 import { getModelFields, getModelMeta } from "../introspection.ts";
+import { csrfInputHtml } from "@alexi/middleware";
 import { baseTemplate } from "../templates/mpa/base.ts";
-import { verifyAdminToken } from "./auth_guard.ts";
+import {
+  enforceAdminCsrf,
+  prepareAdminCsrf,
+  requireAdminAuth,
+} from "./auth_guard.ts";
 
 // =============================================================================
 // Types
@@ -180,17 +185,13 @@ export async function renderDeleteConfirmation(
   let urlPrefix = adminSite.urlPrefix.replace(/\/$/, "");
   if (!urlPrefix.startsWith("/")) urlPrefix = `/${urlPrefix}`;
 
-  // --- Auth guard ---
-  const authResult = await verifyAdminToken(request, settings);
-  if (!authResult.authenticated) {
-    const loginUrl = `${urlPrefix}/login/`;
-    return new Response(null, {
-      status: 302,
-      headers: { Location: loginUrl, "HX-Redirect": loginUrl },
-    });
+  // --- Auth guard (requires valid JWT + isAdmin === true) ---
+  const access = await requireAdminAuth(request, urlPrefix, settings);
+  if (!access.allowed) {
+    return access.response;
   }
 
-  const userEmail = authResult.email;
+  const userEmail = access.authResult.email;
 
   // --- Find model admin ---
   const modelAdmin = adminSite.getModelAdminByName(modelName);
@@ -231,6 +232,10 @@ export async function renderDeleteConfirmation(
     }
 
     const objectSummary = renderObjectSummary(instance, modelAdmin);
+    const { csrfToken, csrfCookieHeader } = prepareAdminCsrf(
+      request,
+      urlPrefix,
+    );
 
     const content = `
     ${breadcrumbs}
@@ -249,6 +254,7 @@ export async function renderDeleteConfirmation(
       </ul>
 
       <form method="post" action="${escapeHtml(deleteAction)}" id="deleteform">
+        ${csrfInputHtml(csrfToken)}
         <div class="admin-submit-row">
           <a href="${
       escapeHtml(changeUrl)
@@ -265,11 +271,17 @@ export async function renderDeleteConfirmation(
       userEmail,
       navItems,
       content,
+      csrfToken,
     });
+
+    const headers = new Headers({ "Content-Type": "text/html; charset=utf-8" });
+    if (csrfCookieHeader) {
+      headers.append("Set-Cookie", csrfCookieHeader);
+    }
 
     return new Response(html, {
       status: 200,
-      headers: { "Content-Type": "text/html; charset=utf-8" },
+      headers,
     });
   }
 
@@ -278,9 +290,15 @@ export async function renderDeleteConfirmation(
   // =========================================================================
 
   if (request.method === "POST") {
+    const csrfError = await enforceAdminCsrf(request);
+    if (csrfError) {
+      return csrfError;
+    }
+
     const result = await deleteInstance(modelAdmin, backend, objectId);
 
     if (!result.success) {
+      const { csrfToken } = prepareAdminCsrf(request, urlPrefix);
       // Re-render page with error message
       const instance = await fetchInstanceSummary(
         modelAdmin,
@@ -320,6 +338,7 @@ export async function renderDeleteConfirmation(
         userEmail,
         navItems,
         content,
+        csrfToken,
       });
 
       return new Response(html, {

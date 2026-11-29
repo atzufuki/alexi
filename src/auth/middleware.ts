@@ -132,7 +132,7 @@ export interface AuthenticationMiddlewareOptions {
    * AuthenticationMiddleware.configure({ userModel: UserModel });
    * ```
    */
-  userModel: UserModelClass;
+  userModel?: UserModelClass;
 
   /**
    * Optional factory that constructs a model instance from a JWT payload
@@ -148,10 +148,22 @@ export interface AuthenticationMiddlewareOptions {
    * AuthenticationMiddleware.configure({
    *   userModel: UserModel,
    *   fromJWT: (payload) => UserModel.fromJWT(payload),
+   *   decodeOnly: true,
    * });
    * ```
    */
   fromJWT?: (payload: AuthenticatedUser) => unknown;
+
+  /**
+   * Explicitly enable unverified JWT decoding via {@link decodeToken}.
+   *
+   * **Browser / Service Worker only.** Never set this to `true` on a server.
+   * When `false` (the default), tokens are strictly verified cryptographically
+   * using {@link verifyToken} and never fall back to unverified decoding.
+   *
+   * @default false
+   */
+  decodeOnly?: boolean;
 }
 
 // =============================================================================
@@ -261,6 +273,14 @@ export class AuthenticationMiddleware extends BaseMiddleware {
     | null = null;
 
   /**
+   * When `true`, decodes JWTs without verifying signatures (explicit
+   * browser/Service Worker mode only). Always `false` by default.
+   *
+   * @internal
+   */
+  protected static _decodeOnly = false;
+
+  /**
    * Create a new AuthenticationMiddleware instance.
    *
    * @param getResponse - The next layer in the middleware chain.
@@ -276,16 +296,16 @@ export class AuthenticationMiddleware extends BaseMiddleware {
    * **Server mode** (default — `fromJWT` not provided): the middleware fetches
    * the user from the database via `userModel.objects.filter({ id }).first()`.
    *
-   * **Service Worker mode** (`fromJWT` provided): the middleware calls
-   * `fromJWT(payload)` to construct an instance from the JWT payload without
-   * making a database call.  Use this to avoid recursive HTTP calls from a
-   * Service Worker that uses `RestBackend`.
+   * **Service Worker mode** (`fromJWT` / `decodeOnly: true`): the middleware
+   * can decode JWTs without verifying signatures and construct an instance
+   * from the JWT payload without making a database call.
    *
    * In both cases the instance is also accessible via
    * {@link getRequestUserInstance} for backward compatibility.
    *
-   * @param options - Configuration options, including the `userModel` class
-   *   and an optional `fromJWT` factory for the Service Worker path.
+   * @param options - Configuration options, including the `userModel` class,
+   *   an optional `fromJWT` factory, and an explicit `decodeOnly` flag for
+   *   browser/Service Worker environments.
    * @returns A new middleware class (not an instance) ready to be included in
    *   the `MIDDLEWARE` setting.
    *
@@ -299,7 +319,7 @@ export class AuthenticationMiddleware extends BaseMiddleware {
    * ];
    * ```
    *
-   * @example Service Worker — construct from JWT payload
+   * @example Service Worker — decode-only + construct from JWT payload
    * ```ts
    * import { AuthenticationMiddleware } from "@alexi/auth";
    * import { UserModel } from "@myapp/models";
@@ -308,6 +328,7 @@ export class AuthenticationMiddleware extends BaseMiddleware {
    *   AuthenticationMiddleware.configure({
    *     userModel: UserModel,
    *     fromJWT: (payload) => UserModel.fromJWT(payload),
+   *     decodeOnly: true,
    *   }),
    * ];
    * ```
@@ -319,10 +340,11 @@ export class AuthenticationMiddleware extends BaseMiddleware {
   ): typeof AuthenticationMiddleware {
     class ConfiguredAuthenticationMiddleware extends AuthenticationMiddleware {
       protected static override _userModel: UserModelClass | null =
-        options.userModel;
+        options.userModel ?? null;
       protected static override _fromJWT:
         | ((payload: AuthenticatedUser) => unknown)
         | null = options.fromJWT ?? null;
+      protected static override _decodeOnly = options.decodeOnly ?? false;
     }
     return ConfiguredAuthenticationMiddleware;
   }
@@ -340,7 +362,8 @@ export class AuthenticationMiddleware extends BaseMiddleware {
    * @returns The HTTP response from the next layer.
    */
   override async call(request: Request): Promise<Response> {
-    const user = await _resolveUser(request);
+    const Ctor = this.constructor as typeof AuthenticationMiddleware;
+    const user = await _resolveUser(request, Ctor._decodeOnly);
     const req = request as unknown as Record<string, unknown>;
     if (user) {
       _requestUsers.set(request, user);
@@ -348,7 +371,6 @@ export class AuthenticationMiddleware extends BaseMiddleware {
 
       // If a userModel is configured, resolve the full ORM instance and
       // use it as request.user (Django parity).
-      const Ctor = this.constructor as typeof AuthenticationMiddleware;
       if (Ctor._userModel) {
         let instance: unknown = null;
         if (Ctor._fromJWT) {
@@ -379,7 +401,13 @@ export class AuthenticationMiddleware extends BaseMiddleware {
 /**
  * Extract and verify the JWT bearer token from the `Authorization` header.
  *
+ * When `decodeOnly` is `false` (default, server mode), cryptographic
+ * verification via {@link verifyToken} is strictly enforced with no fallback.
+ * Only when `decodeOnly` is explicitly `true` (browser / Service Worker mode)
+ * is unverified {@link decodeToken} used.
+ *
  * @param request - Incoming HTTP request.
+ * @param decodeOnly - Explicit browser/SW decode-only mode flag.
  * @returns The decoded {@link AuthenticatedUser}, or `null` if the token is
  *   absent or invalid.
  *
@@ -387,16 +415,14 @@ export class AuthenticationMiddleware extends BaseMiddleware {
  */
 async function _resolveUser(
   request: Request,
+  decodeOnly = false,
 ): Promise<AuthenticatedUser | null> {
   const authHeader = request.headers.get("Authorization") ?? "";
   const match = /^Bearer\s+(.+)$/i.exec(authHeader);
   if (!match) return null;
 
   const token = match[1];
-  // First try cryptographic verification (server). Fall back to
-  // decode-only (Service Worker / browser) when verifyToken returns null
-  // because the secret key is unavailable or the environment is a browser.
-  const payload = (await verifyToken(token)) ?? decodeToken(token);
+  const payload = decodeOnly ? decodeToken(token) : await verifyToken(token);
   if (!payload) return null;
 
   const userId = payload.userId ?? (payload as Record<string, unknown>).sub;

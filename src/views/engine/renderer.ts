@@ -10,11 +10,75 @@
 import { parse, TemplateParseError } from "./parser.ts";
 import type {
   ASTNode,
+  AutoescapeNode,
   BlockNode,
   ExtendsNode,
   ForNode,
   IfNode,
+  VariableNode,
 } from "./nodes.ts";
+
+// =============================================================================
+// HTML Escaping & SafeString
+// =============================================================================
+
+/**
+ * Escape HTML special characters (`&`, `<`, `>`, `"`, `'`) to prevent XSS.
+ *
+ * Mirrors Django's `django.utils.html.escape`.
+ */
+export function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#x27;");
+}
+
+const SAFE_STRING_BRAND = Symbol.for("alexi.views.SafeString");
+
+/**
+ * Wrapper marking a string as already HTML-safe so the template renderer will
+ * not auto-escape it.
+ *
+ * Mirrors Django's `django.utils.safestring.SafeString`.
+ */
+export class SafeString {
+  readonly [SAFE_STRING_BRAND] = true;
+
+  constructor(private readonly value: string) {}
+
+  toString(): string {
+    return this.value;
+  }
+
+  valueOf(): string {
+    return this.value;
+  }
+}
+
+/**
+ * Explicitly mark a string as safe HTML that should not be auto-escaped when
+ * rendered with `{{ var }}`.
+ *
+ * Mirrors Django's `django.utils.safestring.mark_safe`.
+ */
+export function markSafe(value: string): SafeString {
+  return new SafeString(value);
+}
+
+/**
+ * Return `true` if `value` was created with {@link markSafe} / {@link SafeString}.
+ */
+export function isSafeString(value: unknown): value is SafeString {
+  return (
+    value instanceof SafeString ||
+    (typeof value === "object" &&
+      value !== null &&
+      SAFE_STRING_BRAND in value)
+  );
+}
 
 // =============================================================================
 // Context
@@ -41,6 +105,9 @@ export interface TemplateLoader {
 
 /**
  * Render a template by name using the provided loader and context.
+ *
+ * Variables (`{{ var }}`) are HTML-escaped by default unless marked safe via
+ * {@link markSafe}, the `| safe` filter, or inside `{% autoescape off %}`.
  */
 export async function render(
   templateName: string,
@@ -49,7 +116,7 @@ export async function render(
 ): Promise<string> {
   const source = await loader.load(templateName);
   const nodes = parse(source);
-  return renderNodes(nodes, context, loader, new Map());
+  return renderNodes(nodes, context, loader, new Map(), true);
 }
 
 // ---------------------------------------------------------------------------
@@ -59,16 +126,18 @@ export async function render(
 /**
  * Render a list of AST nodes.
  *
- * @param nodes   - AST nodes to render
- * @param ctx     - Template context
- * @param loader  - Template loader for extends/include
- * @param blocks  - Block overrides from child templates
+ * @param nodes      - AST nodes to render
+ * @param ctx        - Template context
+ * @param loader     - Template loader for extends/include
+ * @param blocks     - Block overrides from child templates
+ * @param autoescape - Whether `{{ var }}` output is HTML-escaped by default
  */
 async function renderNodes(
   nodes: ASTNode[],
   ctx: TemplateContext,
   loader: TemplateLoader,
   blocks: Map<string, BlockNode>,
+  autoescape: boolean,
 ): Promise<string> {
   // Check if the first real node is {% extends %}
   const firstSignificant = nodes.find(
@@ -83,12 +152,13 @@ async function renderNodes(
       ctx,
       loader,
       blocks,
+      autoescape,
     );
   }
 
   const parts: string[] = [];
   for (const node of nodes) {
-    parts.push(await renderNode(node, ctx, loader, blocks));
+    parts.push(await renderNode(node, ctx, loader, blocks, autoescape));
   }
   return parts.join("");
 }
@@ -98,6 +168,7 @@ async function renderNode(
   ctx: TemplateContext,
   loader: TemplateLoader,
   blocks: Map<string, BlockNode>,
+  autoescape: boolean,
 ): Promise<string> {
   switch (node.type) {
     case "text":
@@ -107,25 +178,44 @@ async function renderNode(
       return "";
 
     case "variable":
-      return String(resolvePath(node.path, ctx) ?? "");
+      return renderVariable(node as VariableNode, ctx, autoescape);
+
+    case "autoescape":
+      return renderNodes(
+        (node as AutoescapeNode).body,
+        ctx,
+        loader,
+        blocks,
+        (node as AutoescapeNode).enabled,
+      );
+
+    case "csrf_token": {
+      const token = ctx["csrf_token"] ?? ctx["csrfToken"];
+      if (typeof token === "string" && token.length > 0) {
+        return `<input type="hidden" name="csrfmiddlewaretoken" value="${
+          escapeHtml(token)
+        }">`;
+      }
+      return "";
+    }
 
     case "block": {
       // If a child template overrode this block, use the override
       const override = blocks.get(node.name);
       const bodyToRender = override ? override.body : node.body;
-      return renderNodes(bodyToRender, ctx, loader, blocks);
+      return renderNodes(bodyToRender, ctx, loader, blocks, autoescape);
     }
 
     case "for":
-      return renderFor(node as ForNode, ctx, loader, blocks);
+      return renderFor(node as ForNode, ctx, loader, blocks, autoescape);
 
     case "if":
-      return renderIf(node as IfNode, ctx, loader, blocks);
+      return renderIf(node as IfNode, ctx, loader, blocks, autoescape);
 
     case "include": {
       const partial = await loader.load(node.templateName);
       const partialNodes = parse(partial);
-      return renderNodes(partialNodes, ctx, loader, blocks);
+      return renderNodes(partialNodes, ctx, loader, blocks, autoescape);
     }
 
     case "extends":
@@ -138,6 +228,37 @@ async function renderNode(
   }
 }
 
+/**
+ * Render a `{{ var }}` node with filters and default HTML auto-escaping.
+ */
+function renderVariable(
+  node: VariableNode,
+  ctx: TemplateContext,
+  autoescape: boolean,
+): string {
+  const raw = resolvePath(node.path, ctx);
+  if (raw === null || raw === undefined) return "";
+
+  let isSafe = isSafeString(raw);
+  let output = String(raw);
+
+  if (node.filters && node.filters.length > 0) {
+    for (const filter of node.filters) {
+      if (filter === "safe") {
+        isSafe = true;
+      } else if (filter === "escape" || filter === "force_escape") {
+        output = escapeHtml(output);
+        isSafe = true;
+      }
+    }
+  }
+
+  if (autoescape && !isSafe) {
+    return escapeHtml(output);
+  }
+  return output;
+}
+
 // ---------------------------------------------------------------------------
 // {% extends %}
 // ---------------------------------------------------------------------------
@@ -148,6 +269,7 @@ async function renderExtends(
   ctx: TemplateContext,
   loader: TemplateLoader,
   inheritedBlocks: Map<string, BlockNode>,
+  autoescape: boolean,
 ): Promise<string> {
   // Collect block definitions from the child template.
   // Blocks defined in the child override blocks with the same name in parent.
@@ -167,7 +289,7 @@ async function renderExtends(
   const parentNodes = parse(parentSource);
 
   // Render the parent with the child's block overrides
-  return renderNodes(parentNodes, ctx, loader, childBlocks);
+  return renderNodes(parentNodes, ctx, loader, childBlocks, autoescape);
 }
 
 // ---------------------------------------------------------------------------
@@ -179,12 +301,13 @@ async function renderFor(
   ctx: TemplateContext,
   loader: TemplateLoader,
   blocks: Map<string, BlockNode>,
+  autoescape: boolean,
 ): Promise<string> {
   const iterable = resolvePath(node.iterable, ctx);
   if (!Array.isArray(iterable) || iterable.length === 0) {
     // Render {% empty %} body if present
     if (node.emptyBody.length > 0) {
-      return renderNodes(node.emptyBody, ctx, loader, blocks);
+      return renderNodes(node.emptyBody, ctx, loader, blocks, autoescape);
     }
     return "";
   }
@@ -203,7 +326,9 @@ async function renderFor(
         last: i === iterable.length - 1,
       },
     };
-    parts.push(await renderNodes(node.body, loopCtx, loader, blocks));
+    parts.push(
+      await renderNodes(node.body, loopCtx, loader, blocks, autoescape),
+    );
   }
   return parts.join("");
 }
@@ -217,11 +342,12 @@ async function renderIf(
   ctx: TemplateContext,
   loader: TemplateLoader,
   blocks: Map<string, BlockNode>,
+  autoescape: boolean,
 ): Promise<string> {
   for (const branch of node.branches) {
     // `else` branch has condition === null
     if (branch.condition === null || evaluateCondition(branch.condition, ctx)) {
-      return renderNodes(branch.body, ctx, loader, blocks);
+      return renderNodes(branch.body, ctx, loader, blocks, autoescape);
     }
   }
   return "";

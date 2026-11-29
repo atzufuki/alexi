@@ -170,6 +170,9 @@ Deno.test({
         "MIDDLEWARE",
         "ASSETFILES_DIRS",
         "STATICFILES_DIRS",
+        "MEDIA_ROOT",
+        "MEDIA_URL",
+        "mediaFilesMiddleware",
       ];
 
       for (const exp of requiredExports) {
@@ -391,6 +394,25 @@ Deno.test({
           content.includes('path("", HomeView.as_view())'),
           true,
           'urls.ts should have path("", HomeView.as_view()) for the root route',
+        );
+        assertEquals(
+          content.includes("uploadsView"),
+          false,
+          "urls.ts must NOT wire unsafe uploadsView (uses MediaFilesMiddleware instead)",
+        );
+      },
+    );
+
+    await t.step(
+      "views.ts does NOT generate unsafe uploadsView",
+      async () => {
+        const content = await Deno.readTextFile(
+          `${project.path}/src/${project.name}/views.ts`,
+        );
+        assertEquals(
+          content.includes("uploadsView"),
+          false,
+          "views.ts must NOT define unsafe uploadsView",
         );
       },
     );

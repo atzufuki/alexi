@@ -97,8 +97,13 @@ export const AuthConfig: AppConfig = {
 export { AbstractUser } from "./models/mod.ts";
 
 // JWT utilities
-export { createTokenPair, decodeToken, verifyToken } from "./jwt.ts";
-export type { TokenPair, TokenPayload } from "./jwt.ts";
+export {
+  createTokenPair,
+  decodeToken,
+  getSecretKey,
+  verifyToken,
+} from "./jwt.ts";
+export type { TokenPair, TokenPayload, TokenType } from "./jwt.ts";
 
 // View decorators
 export {
@@ -107,7 +112,11 @@ export {
   loginRequired,
   permissionRequired,
 } from "./decorators.ts";
-export type { AuthenticatedUser, ViewFunction } from "./decorators.ts";
+export type {
+  AuthDecoratorOptions,
+  AuthenticatedUser,
+  ViewFunction,
+} from "./decorators.ts";
 
 // Authentication middleware
 export { AuthenticationMiddleware } from "./middleware.ts";

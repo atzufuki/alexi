@@ -70,6 +70,25 @@ export type ViewFunction = (
   params: Record<string, string>,
 ) => Promise<Response>;
 
+/**
+ * Optional configuration for {@link loginRequired} and
+ * {@link permissionRequired}.
+ *
+ * @category Decorators
+ */
+export interface AuthDecoratorOptions {
+  /**
+   * Explicitly enable unverified JWT decoding via {@link decodeToken}.
+   *
+   * **Browser / Service Worker only.** Never set this to `true` on a server.
+   * When `false` (the default), tokens are strictly verified cryptographically
+   * using {@link verifyToken} and never fall back to unverified decoding.
+   *
+   * @default false
+   */
+  decodeOnly?: boolean;
+}
+
 // =============================================================================
 // Public API
 // =============================================================================
@@ -171,12 +190,16 @@ export function getRequestUserInstance<T = unknown>(
  *
  * @category Decorators
  */
-export function loginRequired(view: ViewFunction): ViewFunction {
+export function loginRequired(
+  view: ViewFunction,
+  options?: AuthDecoratorOptions,
+): ViewFunction {
+  const decodeOnly = options?.decodeOnly ?? false;
   return async function (
     request: Request,
     params: Record<string, string>,
   ): Promise<Response> {
-    const user = await _resolveUser(request);
+    const user = await _resolveUser(request, decodeOnly);
     if (!user) {
       return Response.json(
         { detail: "Authentication required." },
@@ -201,6 +224,8 @@ export function loginRequired(view: ViewFunction): ViewFunction {
  *
  * @param perm - The required permission string (currently `"admin"`).
  * @param view - The view function to protect.
+ * @param options - Optional decorator options (e.g. `{ decodeOnly: true }` for
+ *   browser/Service Worker mode).
  * @returns A new view function that enforces authentication and the given
  *   permission.
  *
@@ -221,12 +246,14 @@ export function loginRequired(view: ViewFunction): ViewFunction {
 export function permissionRequired(
   perm: string,
   view: ViewFunction,
+  options?: AuthDecoratorOptions,
 ): ViewFunction {
+  const decodeOnly = options?.decodeOnly ?? false;
   return async function (
     request: Request,
     params: Record<string, string>,
   ): Promise<Response> {
-    const user = await _resolveUser(request);
+    const user = await _resolveUser(request, decodeOnly);
     if (!user) {
       return Response.json(
         { detail: "Authentication required." },
@@ -252,24 +279,29 @@ export function permissionRequired(
 /**
  * Extract and verify the JWT bearer token from an `Authorization` header.
  *
+ * When `decodeOnly` is `false` (default, server mode), cryptographic
+ * verification via {@link verifyToken} is strictly enforced with no fallback.
+ * Only when `decodeOnly` is explicitly `true` (browser / Service Worker mode)
+ * is unverified {@link decodeToken} used.
+ *
  * @param request - Incoming HTTP request.
+ * @param decodeOnly - Explicit browser/SW decode-only mode flag.
  * @returns The decoded user, or `null` if the token is absent or invalid.
  *
  * @internal
  */
 async function _resolveUser(
   request: Request,
+  decodeOnly = false,
 ): Promise<AuthenticatedUser | null> {
   const authHeader = request.headers.get("Authorization") ?? "";
   const match = /^Bearer\s+(.+)$/i.exec(authHeader);
   if (!match) return null;
 
   const token = match[1];
-  // First try cryptographic verification (server). Fall back to
-  // decode-only (Service Worker / browser) when verifyToken returns null
-  // because the secret key is unavailable or the environment is a browser.
-  const payload: TokenPayload | null = (await verifyToken(token)) ??
-    decodeToken(token);
+  const payload: TokenPayload | null = decodeOnly
+    ? decodeToken(token)
+    : await verifyToken(token);
   if (!payload) return null;
 
   const userId = payload.userId ?? (payload as Record<string, unknown>).sub;

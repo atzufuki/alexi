@@ -28,6 +28,8 @@ export interface BaseTemplateContext {
   navItems?: Array<{ name: string; url: string; active?: boolean }>;
   /** Inner HTML content for the <main> region */
   content: string;
+  /** CSRF token embedded in POST forms (e.g. logout) */
+  csrfToken?: string;
 }
 
 // =============================================================================
@@ -88,6 +90,7 @@ export function baseTemplate(ctx: BaseTemplateContext): string {
     messages,
     navItems,
     content,
+    csrfToken,
   } = ctx;
 
   return `<!DOCTYPE html>
@@ -122,9 +125,18 @@ export function baseTemplate(ctx: BaseTemplateContext): string {
         ${
     userEmail
       ? `<span class="admin-header-link">${escapeHtml(userEmail)}</span>
-        <a href="${escapeHtml(urlPrefix)}/logout/" class="admin-header-link"
-           hx-boost="false"
-           onclick="window.adminAuth && window.adminAuth.removeToken(); return true;">Log out</a>`
+        <form method="post" action="${
+        escapeHtml(urlPrefix)
+      }/logout/" class="admin-logout-form" style="display:inline;" hx-boost="false">
+          ${
+        csrfToken
+          ? `<input type="hidden" name="csrfmiddlewaretoken" value="${
+            escapeHtml(csrfToken)
+          }">`
+          : ""
+      }
+          <button type="submit" class="admin-header-link admin-logout-btn" style="background:none;border:none;cursor:pointer;font:inherit;padding:0;">Log out</button>
+        </form>`
       : `<a href="${
         escapeHtml(urlPrefix)
       }/login/" class="admin-header-link">Log in</a>`
@@ -171,13 +183,15 @@ export interface LoginTemplateContext {
   urlPrefix: string;
   error?: string;
   next?: string;
+  /** CSRF token embedded in the login form */
+  csrfToken?: string;
 }
 
 /**
  * Render the login page (standalone, no sidebar).
  */
 export function loginTemplate(ctx: LoginTemplateContext): string {
-  const { siteTitle, urlPrefix, error, next } = ctx;
+  const { siteTitle, urlPrefix, error, next, csrfToken } = ctx;
 
   return `<!DOCTYPE html>
 <html lang="en" data-theme="auto">
@@ -210,6 +224,13 @@ export function loginTemplate(ctx: LoginTemplateContext): string {
         hx-target="body"
         hx-swap="outerHTML"
       >
+        ${
+    csrfToken
+      ? `<input type="hidden" name="csrfmiddlewaretoken" value="${
+        escapeHtml(csrfToken)
+      }">`
+      : ""
+  }
         ${
     next ? `<input type="hidden" name="next" value="${escapeHtml(next)}">` : ""
   }

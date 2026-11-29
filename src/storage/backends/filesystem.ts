@@ -8,12 +8,58 @@
  * @module alexi_storage/backends/filesystem
  */
 
+import { dirname, resolve, SEPARATOR } from "@std/path";
 import {
   type FileMetadata,
   type ListResult,
   type SaveOptions,
   Storage,
+  SuspiciousFileOperation,
 } from "../storage.ts";
+
+/**
+ * Safely join `baseDir` and a relative storage path, ensuring the resolved
+ * path stays strictly within (or equal to) `baseDir`.
+ *
+ * Mirrors Django's `django.utils._os.safe_join`.
+ *
+ * @throws {SuspiciousFileOperation} If `relativePath` escapes `baseDir`.
+ */
+export function safeJoin(baseDir: string, relativePath: string): string {
+  if (relativePath.includes("\0")) {
+    throw new SuspiciousFileOperation(
+      `Invalid path (null byte): "${relativePath}"`,
+    );
+  }
+
+  const normalizedRel = relativePath.replace(/\\/g, "/");
+  if (
+    normalizedRel.startsWith("/") ||
+    /^[A-Za-z]:/.test(normalizedRel) ||
+    normalizedRel.split("/").some((seg) => seg === "..")
+  ) {
+    throw new SuspiciousFileOperation(
+      `The joined path (${relativePath}) is located outside of the base path component (${baseDir})`,
+    );
+  }
+
+  const resolvedBase = resolve(baseDir);
+  const resolvedTarget = normalizedRel
+    ? resolve(resolvedBase, normalizedRel)
+    : resolvedBase;
+
+  const prefix = resolvedBase.endsWith(SEPARATOR)
+    ? resolvedBase
+    : `${resolvedBase}${SEPARATOR}`;
+
+  if (resolvedTarget !== resolvedBase && !resolvedTarget.startsWith(prefix)) {
+    throw new SuspiciousFileOperation(
+      `The joined path (${resolvedTarget}) is located outside of the base path component (${resolvedBase})`,
+    );
+  }
+
+  return resolvedTarget;
+}
 
 // =============================================================================
 // Types
@@ -93,14 +139,16 @@ export class FileSystemStorage extends Storage {
   // ===========================================================================
 
   /**
-   * Resolve a storage-relative name to an absolute filesystem path.
+   * Resolve a storage-relative name to an absolute filesystem path contained
+   * within `this.location`.
    *
    * @param name - Storage-relative file name/path.
    * @returns Absolute filesystem path.
+   * @throws {SuspiciousFileOperation} If the path attempts to escape `this.location`.
    */
   private resolvePath(name: string): string {
     const normalized = this.normalizePath(name);
-    return `${this.location}/${normalized}`;
+    return safeJoin(this.location, normalized);
   }
 
   // ===========================================================================
@@ -136,9 +184,9 @@ export class FileSystemStorage extends Storage {
     const filePath = this.resolvePath(finalName);
 
     // Ensure parent directory exists
-    const lastSlash = filePath.lastIndexOf("/");
-    if (lastSlash > 0) {
-      await Deno.mkdir(filePath.slice(0, lastSlash), { recursive: true });
+    const parentDir = dirname(filePath);
+    if (parentDir) {
+      await Deno.mkdir(parentDir, { recursive: true });
     }
 
     // Convert content to bytes

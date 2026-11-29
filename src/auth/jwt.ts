@@ -9,9 +9,21 @@
  * @module
  */
 
+import { conf, isSettingsConfigured } from "@alexi/core";
+
 // =============================================================================
 // Types
 // =============================================================================
+
+/**
+ * Discriminator for JWT token purpose.
+ *
+ * Prevents refresh tokens from being accepted as access tokens on API or admin
+ * requests.
+ *
+ * @category JWT
+ */
+export type TokenType = "access" | "refresh";
 
 /**
  * A signed JWT token pair returned by {@link createTokenPair}.
@@ -39,6 +51,8 @@ export interface TokenPayload {
   email?: string;
   /** Whether the user has admin privileges. */
   isAdmin?: boolean;
+  /** Token purpose discriminator (`"access"` or `"refresh"`). */
+  tokenType?: TokenType;
   /** Unix timestamp (seconds) when the token expires. */
   exp: number;
   /** Unix timestamp (seconds) when the token was issued. */
@@ -48,13 +62,52 @@ export interface TokenPayload {
 }
 
 // =============================================================================
+// Secret Key Resolution
+// =============================================================================
+
+/**
+ * Resolve the active JWT secret key.
+ *
+ * Precedence:
+ * 1. Explicit `override` argument (if provided, including `""`)
+ * 2. Configured `@alexi/core` `conf.SECRET_KEY` setting (when configured)
+ * 3. `SECRET_KEY` environment variable (Deno server)
+ * 4. `""` (empty string fallback when unavailable)
+ *
+ * @param override - Optional explicit secret key override.
+ * @returns The resolved secret key string.
+ *
+ * @category JWT
+ */
+export function getSecretKey(override?: string): string {
+  if (override !== undefined) {
+    return override;
+  }
+
+  if (isSettingsConfigured()) {
+    const confSecret = conf.SECRET_KEY;
+    if (typeof confSecret === "string" && confSecret.length > 0) {
+      return confSecret;
+    }
+  }
+
+  try {
+    return Deno.env.get("SECRET_KEY") ?? "";
+  } catch {
+    // Deno is not available (e.g. Service Worker / browser environment)
+    return "";
+  }
+}
+
+// =============================================================================
 // Public API
 // =============================================================================
 
 /**
  * Issue a signed HS256 access + refresh token pair for the given user.
  *
- * The secret key is read from the `SECRET_KEY` environment variable.
+ * The secret key is read from `conf.SECRET_KEY` first, falling back to the
+ * `SECRET_KEY` environment variable.
  * Token lifetimes default to 1 hour (access) and 7 days (refresh); override
  * them via the `ACCESS_TOKEN_LIFETIME` and `REFRESH_TOKEN_LIFETIME` environment
  * variables (values in seconds).
@@ -77,7 +130,7 @@ export async function createTokenPair(
   email?: string,
   isAdmin?: boolean,
 ): Promise<TokenPair> {
-  const secretKey = Deno.env.get("SECRET_KEY") ?? "";
+  const secretKey = getSecretKey();
   const accessLifetime = Number(Deno.env.get("ACCESS_TOKEN_LIFETIME") ?? 3600);
   const refreshLifetime = Number(
     Deno.env.get("REFRESH_TOKEN_LIFETIME") ?? 604800,
@@ -91,6 +144,7 @@ export async function createTokenPair(
     userId,
     email,
     isAdmin: isAdmin ?? false,
+    tokenType: "access" satisfies TokenType,
     exp: accessExp,
     iat: now,
   };
@@ -99,6 +153,7 @@ export async function createTokenPair(
     userId,
     email,
     isAdmin: isAdmin ?? false,
+    tokenType: "refresh" satisfies TokenType,
     exp: refreshExp,
     iat: now,
   };
@@ -118,12 +173,19 @@ export async function createTokenPair(
  * unsigned (`"alg":"none"`) tokens when `SECRET_KEY` is not set, to aid
  * development and testing without a configured secret.
  *
- * Returns `null` if the token is invalid, expired, or uses an unsupported
- * algorithm.
+ * By default (`expectedType = "access"`), tokens with `tokenType: "refresh"`
+ * (or any non-`"access"` `tokenType`) are rejected so refresh tokens cannot be
+ * used to authenticate API requests. Pass `expectedType = "refresh"` when
+ * validating a refresh token on a token-refresh endpoint.
+ *
+ * Returns `null` if the token is invalid, expired, has a mismatched token type,
+ * or uses an unsupported algorithm.
  *
  * @param token - The JWT string to verify.
- * @param secretKey - Optional secret key override. Defaults to the `SECRET_KEY`
- *   environment variable.
+ * @param secretKey - Optional secret key override. Defaults to `conf.SECRET_KEY`
+ *   and then the `SECRET_KEY` environment variable.
+ * @param expectedType - Expected `tokenType` claim (`"access"` by default,
+ *   `"refresh"`, or `"any"`).
  * @returns The decoded {@link TokenPayload}, or `null` on failure.
  *
  * @example
@@ -138,20 +200,15 @@ export async function createTokenPair(
 export async function verifyToken(
   token: string,
   secretKey?: string,
+  expectedType: TokenType | "any" = "access",
 ): Promise<TokenPayload | null> {
-  let key: string;
-  if (secretKey !== undefined) {
-    key = secretKey;
-  } else {
-    try {
-      key = Deno.env.get("SECRET_KEY") ?? "";
-    } catch {
-      // Deno is not available (e.g. Service Worker / browser environment)
-      key = "";
-    }
-  }
+  const key = getSecretKey(secretKey);
   const raw = await verifyJWT(token, key);
   if (!raw) return null;
+
+  if (!matchesExpectedTokenType(raw.tokenType, expectedType)) {
+    return null;
+  }
 
   const userId = raw.userId ?? raw.sub;
   if (userId == null) return null;
@@ -164,7 +221,8 @@ export async function verifyToken(
  *
  * Use this in environments where the secret key is not available, such as
  * Service Workers running in the browser.  The token is still checked for
- * structural validity and expiry, but the HMAC signature is not verified.
+ * structural validity, expiry, and `tokenType`, but the HMAC signature is not
+ * verified.
  *
  * > **Security note:** Never use this on the server side.  The decoded payload
  * > must be treated as untrusted — it is only suitable for UX purposes (e.g.
@@ -173,8 +231,10 @@ export async function verifyToken(
  * > {@link verifyToken} on the server.
  *
  * @param token - The JWT string to decode.
+ * @param expectedType - Expected `tokenType` claim (`"access"` by default,
+ *   `"refresh"`, or `"any"`).
  * @returns The decoded {@link TokenPayload}, or `null` if the token is
- *   structurally invalid or expired.
+ *   structurally invalid, expired, or has a mismatched token type.
  *
  * @example
  * ```ts
@@ -189,7 +249,10 @@ export async function verifyToken(
  *
  * @category JWT
  */
-export function decodeToken(token: string): TokenPayload | null {
+export function decodeToken(
+  token: string,
+  expectedType: TokenType | "any" = "access",
+): TokenPayload | null {
   const parts = token.split(".");
   if (parts.length !== 3) return null;
 
@@ -207,10 +270,34 @@ export function decodeToken(token: string): TokenPayload | null {
     return null;
   }
 
+  if (!matchesExpectedTokenType(payload.tokenType, expectedType)) {
+    return null;
+  }
+
   const userId = payload.userId ?? payload.sub;
   if (userId == null) return null;
 
   return payload as TokenPayload;
+}
+
+/**
+ * Validate a decoded `tokenType` claim against the expected token type.
+ *
+ * - `"any"`: always returns `true`.
+ * - `"access"`: accepts `"access"` or absent (`undefined`, for legacy/custom
+ *   tokens); rejects `"refresh"` or any other value.
+ * - `"refresh"`: requires `tokenType === "refresh"`.
+ *
+ * @internal
+ */
+function matchesExpectedTokenType(
+  tokenType: unknown,
+  expectedType: TokenType | "any",
+): boolean {
+  if (expectedType === "any") return true;
+  if (expectedType === "refresh") return tokenType === "refresh";
+  // expectedType === "access"
+  return tokenType === undefined || tokenType === "access";
 }
 
 // =============================================================================
@@ -376,15 +463,7 @@ async function verifyHmacSha256(
  * @internal
  */
 function base64UrlEncode(input: string): string {
-  return btoa(
-    encodeURIComponent(input).replace(
-      /%([0-9A-F]{2})/g,
-      (_match, p1) => String.fromCharCode(parseInt(p1, 16)),
-    ),
-  )
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
+  return bytesToBase64Url(new TextEncoder().encode(input));
 }
 
 /**
@@ -393,11 +472,7 @@ function base64UrlEncode(input: string): string {
  * @internal
  */
 function base64UrlDecode(input: string): string {
-  const base64 = input
-    .replace(/-/g, "+")
-    .replace(/_/g, "/")
-    .padEnd(input.length + (4 - (input.length % 4)) % 4, "=");
-  return atob(base64);
+  return new TextDecoder().decode(base64UrlToBytes(input));
 }
 
 /**
@@ -406,7 +481,11 @@ function base64UrlDecode(input: string): string {
  * @internal
  */
 function base64UrlToBytes(input: string): Uint8Array {
-  const binary = base64UrlDecode(input);
+  const base64 = input
+    .replace(/-/g, "+")
+    .replace(/_/g, "/")
+    .padEnd(input.length + (4 - (input.length % 4)) % 4, "=");
+  const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i);

@@ -14,6 +14,7 @@
 
 import { globalChainLoader, render, templateRegistry } from "../engine/mod.ts";
 import type { TemplateContext, TemplateLoader } from "../engine/mod.ts";
+import { isTemplateDebug } from "../debug.ts";
 
 // =============================================================================
 // Types
@@ -256,6 +257,12 @@ export class TemplateResponseMixin extends ContextMixin {
   cacheControl = "no-cache";
 
   /**
+   * Optional per-view debug flag controlling whether template error details
+   * are exposed in HTTP 500 responses. Defaults to `isTemplateDebug()`.
+   */
+  debug?: boolean;
+
+  /**
    * Return the template name to use for rendering.
    * Override to generate the name dynamically.
    *
@@ -279,8 +286,22 @@ export class TemplateResponseMixin extends ContextMixin {
     const templateName = this.getTemplateName();
     const loader = this.templateLoader ?? globalChainLoader;
 
+    const renderContext: TemplateContext = { ...context };
+    if (this.request) {
+      const reqCsrf = (this.request as unknown as Record<string, unknown>)[
+        "csrfToken"
+      ];
+      if (
+        typeof reqCsrf === "string" &&
+        renderContext["csrf_token"] === undefined &&
+        renderContext["csrfToken"] === undefined
+      ) {
+        renderContext["csrf_token"] = reqCsrf;
+      }
+    }
+
     try {
-      const html = await render(templateName, context, loader);
+      const html = await render(templateName, renderContext, loader);
       return new Response(html, {
         status: 200,
         headers: {
@@ -293,7 +314,10 @@ export class TemplateResponseMixin extends ContextMixin {
         `[${this.constructor.name}] Failed to render template: ${templateName}`,
         error,
       );
-      return new Response(`Template error: ${templateName}\n${error}`, {
+      const message = isTemplateDebug(this.debug)
+        ? `Template error: ${templateName}\n${error}`
+        : "Internal Server Error";
+      return new Response(message, {
         status: 500,
         headers: { "Content-Type": "text/plain; charset=utf-8" },
       });

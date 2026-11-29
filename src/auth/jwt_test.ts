@@ -4,7 +4,14 @@ import {
   assertNotEquals,
   assertRejects,
 } from "@std/assert";
-import { createTokenPair, signJWT, verifyJWT, verifyToken } from "./jwt.ts";
+import { configureSettings, resetSettings } from "@alexi/core";
+import {
+  createTokenPair,
+  decodeToken,
+  signJWT,
+  verifyJWT,
+  verifyToken,
+} from "./jwt.ts";
 
 // =============================================================================
 // createTokenPair
@@ -263,4 +270,90 @@ Deno.test("verifyToken: does not throw on invalid input", async () => {
   await assertRejects(async () => {
     throw new Error("expected");
   });
+});
+
+// =============================================================================
+// Phase 1a Security Hardening Tests (#462)
+// =============================================================================
+
+Deno.test("createTokenPair: sets tokenType='access' and tokenType='refresh'", async () => {
+  const secret = "token-type-secret";
+  const orig = Deno.env.get("SECRET_KEY");
+  Deno.env.set("SECRET_KEY", secret);
+
+  try {
+    const { accessToken, refreshToken } = await createTokenPair(
+      10,
+      "typed@example.com",
+      false,
+    );
+
+    const accessPayload = await verifyToken(accessToken);
+    assertExists(accessPayload);
+    assertEquals(accessPayload!.tokenType, "access");
+
+    // Refresh token MUST be rejected by default verifyToken (expects access)
+    assertEquals(await verifyToken(refreshToken), null);
+    assertEquals(decodeToken(refreshToken), null);
+
+    // Refresh token IS accepted when explicitly verifying as refresh token
+    const refreshPayload = await verifyToken(
+      refreshToken,
+      undefined,
+      "refresh",
+    );
+    assertExists(refreshPayload);
+    assertEquals(refreshPayload!.tokenType, "refresh");
+    assertEquals(refreshPayload!.userId, 10);
+
+    // Access token MUST be rejected when expecting a refresh token
+    assertEquals(await verifyToken(accessToken, undefined, "refresh"), null);
+  } finally {
+    if (orig === undefined) Deno.env.delete("SECRET_KEY");
+    else Deno.env.set("SECRET_KEY", orig);
+  }
+});
+
+Deno.test("JWT: reads conf.SECRET_KEY before Deno.env SECRET_KEY", async () => {
+  const orig = Deno.env.get("SECRET_KEY");
+  Deno.env.set("SECRET_KEY", "env-secret");
+  configureSettings({ SECRET_KEY: "conf-secret" });
+
+  try {
+    const { accessToken } = await createTokenPair(1, "conf@example.com", true);
+
+    // Signed with conf-secret — verified with conf-secret, NOT env-secret
+    assertExists(await verifyToken(accessToken, "conf-secret"));
+    assertEquals(await verifyToken(accessToken, "env-secret"), null);
+    assertExists(await verifyToken(accessToken));
+  } finally {
+    resetSettings();
+    if (orig === undefined) Deno.env.delete("SECRET_KEY");
+    else Deno.env.set("SECRET_KEY", orig);
+  }
+});
+
+Deno.test("JWT: base64UrlDecode properly decodes multi-byte UTF-8 payloads", async () => {
+  const secret = "utf8-secret";
+  const now = Math.floor(Date.now() / 1000);
+  const token = await signJWT(
+    {
+      userId: 77,
+      email: "åke@öberg.fi",
+      name: "Åke Öberg 日本語 🚀",
+      tokenType: "access",
+      iat: now,
+      exp: now + 3600,
+    },
+    secret,
+  );
+
+  const verified = await verifyToken(token, secret);
+  assertExists(verified);
+  assertEquals(verified!.email, "åke@öberg.fi");
+  assertEquals(verified!["name"], "Åke Öberg 日本語 🚀");
+
+  const decoded = decodeToken(token);
+  assertExists(decoded);
+  assertEquals(decoded!["name"], "Åke Öberg 日本語 🚀");
 });

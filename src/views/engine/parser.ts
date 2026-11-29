@@ -9,11 +9,13 @@
 import { tokenize } from "./lexer.ts";
 import type {
   ASTNode,
+  AutoescapeNode,
   BlockNode,
   ExtendsNode,
   ForNode,
   IfNode,
   IncludeNode,
+  VariableNode,
 } from "./nodes.ts";
 
 // =============================================================================
@@ -95,7 +97,7 @@ function parseBody(
 
     if (tok.type === "variable") {
       iter.next();
-      nodes.push({ type: "variable", path: tok.value });
+      nodes.push(parseVariable(tok.value));
       continue;
     }
 
@@ -127,9 +129,16 @@ function parseBody(
         case "include":
           nodes.push(parseInclude(tok.value));
           break;
+        case "autoescape":
+          nodes.push(parseAutoescape(tok.value, iter));
+          break;
+        case "csrf_token":
+          nodes.push({ type: "csrf_token" });
+          break;
         case "endblock":
         case "endfor":
         case "endif":
+        case "endautoescape":
           throw new TemplateParseError(
             `Unexpected tag "${tagName}" with no matching opening tag`,
           );
@@ -238,6 +247,32 @@ function parseIf(tagContent: string, iter: TokenIterator): IfNode {
   }
 
   return { type: "if", branches };
+}
+
+function parseVariable(rawExpr: string): VariableNode {
+  const parts = rawExpr.split("|").map((p) => p.trim()).filter(Boolean);
+  const path = parts[0] ?? rawExpr.trim();
+  const filters = parts.slice(1);
+  if (filters.length > 0) {
+    return { type: "variable", path, filters };
+  }
+  return { type: "variable", path };
+}
+
+function parseAutoescape(
+  tagContent: string,
+  iter: TokenIterator,
+): AutoescapeNode {
+  const m = tagContent.match(/^autoescape\s+(on|off)$/);
+  if (!m) {
+    throw new TemplateParseError(
+      `Invalid autoescape tag (expected "on" or "off"): {% ${tagContent} %}`,
+    );
+  }
+  const enabled = m[1] === "on";
+  const body = parseBody(iter, new Set(["endautoescape"]));
+  consumeTag(iter, "endautoescape");
+  return { type: "autoescape", enabled, body };
 }
 
 function parseInclude(tagContent: string): IncludeNode {

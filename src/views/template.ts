@@ -34,6 +34,7 @@
 
 import { globalChainLoader, render, templateRegistry } from "./engine/mod.ts";
 import type { TemplateContext, TemplateLoader } from "./engine/mod.ts";
+import { isTemplateDebug } from "./debug.ts";
 
 // Re-export engine symbols so callers can use them without a separate import
 export {
@@ -111,6 +112,13 @@ export interface NewTemplateViewOptions {
    */
   cacheControl?: string;
 
+  /**
+   * Override debug mode for error responses.
+   * When `false` (default), HTTP 500 responses return a generic
+   * `"Internal Server Error"` without leaking template paths or stack traces.
+   */
+  debug?: boolean;
+
   /** Discriminant — must NOT be set alongside `templateName`. */
   templatePath?: never;
 }
@@ -187,6 +195,7 @@ function newTemplateView(
     loader,
     contentType = "text/html; charset=utf-8",
     cacheControl = "no-cache",
+    debug,
   } = options;
 
   return async (
@@ -197,6 +206,18 @@ function newTemplateView(
       const ctx: TemplateContext = contextFn
         ? await contextFn(request, params)
         : {};
+
+      // Propagate CSRF token attached by CsrfViewMiddleware if not already set
+      const reqCsrf = (request as unknown as Record<string, unknown>)[
+        "csrfToken"
+      ];
+      if (
+        typeof reqCsrf === "string" &&
+        ctx["csrf_token"] === undefined &&
+        ctx["csrfToken"] === undefined
+      ) {
+        ctx["csrf_token"] = reqCsrf;
+      }
 
       const resolvedLoader = loader ?? globalChainLoader;
       const html = await render(templateName, ctx, resolvedLoader);
@@ -213,7 +234,9 @@ function newTemplateView(
         `[templateView] Failed to render template: ${templateName}`,
         error,
       );
-      const message = `Template error: ${templateName}\n${error}`;
+      const message = isTemplateDebug(debug)
+        ? `Template error: ${templateName}\n${error}`
+        : "Internal Server Error";
       return new Response(message, {
         status: 500,
         headers: { "Content-Type": "text/plain; charset=utf-8" },
@@ -270,8 +293,7 @@ function legacyTemplateView(
         error,
       );
 
-      const isDev = Deno.env.get("DEBUG") === "true";
-      const message = isDev
+      const message = isTemplateDebug()
         ? `Template not found: ${templatePath}\n${error}`
         : "Internal Server Error";
 

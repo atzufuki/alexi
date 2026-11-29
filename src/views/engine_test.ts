@@ -11,7 +11,7 @@ import { assertEquals, assertMatch, assertRejects } from "jsr:@std/assert@1";
 
 import { tokenize } from "./engine/lexer.ts";
 import { parse, TemplateParseError } from "./engine/parser.ts";
-import { render } from "./engine/renderer.ts";
+import { markSafe, render } from "./engine/renderer.ts";
 import {
   MemoryTemplateLoader,
   TemplateNotFoundError,
@@ -420,4 +420,64 @@ Deno.test("integration: issue #163 example templates", async () => {
   assertMatch(out, /<h1>Notes<\/h1>/);
   assertMatch(out, /Alpha/);
   assertMatch(out, /Beta/);
+});
+
+// =============================================================================
+// Auto-escaping, safe filter, markSafe, {% autoescape %}, {% csrf_token %} (#462)
+// =============================================================================
+
+Deno.test("renderer: auto-escapes HTML in {{ var }} by default", async () => {
+  const out = await renderStr("<p>{{ payload }}</p>", {
+    payload: `<script>alert("xss" & '1')</script>`,
+  });
+  assertEquals(
+    out,
+    "<p>&lt;script&gt;alert(&quot;xss&quot; &amp; &#x27;1&#x27;)&lt;/script&gt;</p>",
+  );
+});
+
+Deno.test("renderer: {{ var | safe }} outputs unescaped HTML", async () => {
+  const out = await renderStr("<div>{{ html | safe }}</div>", {
+    html: "<strong>Bold</strong>",
+  });
+  assertEquals(out, "<div><strong>Bold</strong></div>");
+});
+
+Deno.test("renderer: markSafe() outputs unescaped HTML without | safe filter", async () => {
+  const out = await renderStr("<div>{{ html }}</div>", {
+    html: markSafe("<em>Trusted</em>"),
+  });
+  assertEquals(out, "<div><em>Trusted</em></div>");
+});
+
+Deno.test("renderer: {% autoescape off %} disables escaping and {% autoescape on %} re-enables it", async () => {
+  const tpl =
+    "{{ a }}|{% autoescape off %}{{ a }}|{{ a | escape }}|{% autoescape on %}{{ a }}{% endautoescape %}{% endautoescape %}|{{ a }}";
+  const out = await renderStr(tpl, { a: "<b>x</b>" });
+  assertEquals(
+    out,
+    "&lt;b&gt;x&lt;/b&gt;|<b>x</b>|&lt;b&gt;x&lt;/b&gt;|&lt;b&gt;x&lt;/b&gt;|&lt;b&gt;x&lt;/b&gt;",
+  );
+});
+
+Deno.test("renderer: {% csrf_token %} renders hidden input unescaped with escaped value", async () => {
+  const out = await renderStr("<form>{% csrf_token %}</form>", {
+    csrf_token: "tok_12345",
+  });
+  assertEquals(
+    out,
+    '<form><input type="hidden" name="csrfmiddlewaretoken" value="tok_12345"></form>',
+  );
+
+  // Attribute-escapes special characters in token value
+  const escaped = await renderStr("{% csrf_token %}", {
+    csrf_token: 'bad"value',
+  });
+  assertEquals(
+    escaped,
+    '<input type="hidden" name="csrfmiddlewaretoken" value="bad&quot;value">',
+  );
+
+  // Renders empty string when csrf_token is absent
+  assertEquals(await renderStr("{% csrf_token %}", {}), "");
 });

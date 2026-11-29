@@ -7,7 +7,7 @@
  * @module @alexi/restframework/authentication/authentication
  */
 
-import { verifyJWT } from "@alexi/auth/jwt";
+import { getSecretKey, verifyJWT } from "@alexi/auth/jwt";
 import type { ViewSetContext } from "../viewsets/viewset.ts";
 
 export type { ViewSetContext } from "../viewsets/viewset.ts";
@@ -117,9 +117,10 @@ export abstract class BaseAuthentication {
 export class JWTAuthentication extends BaseAuthentication {
   /**
    * Secret key used to verify JWT signatures.
-   * Defaults to the SECRET_KEY environment variable.
+   * Defaults to `conf.SECRET_KEY` (when configured), falling back to the
+   * `SECRET_KEY` environment variable.
    */
-  secretKey: string = Deno.env.get("SECRET_KEY") ?? "";
+  secretKey: string = getSecretKey();
 
   /** Attempt JWT bearer authentication for the current request. */
   async authenticate(
@@ -134,6 +135,14 @@ export class JWTAuthentication extends BaseAuthentication {
     try {
       const payload = await verifyJWT(token, this.secretKey);
       if (!payload) return null;
+
+      // Reject refresh tokens (or any non-access tokenType) on API requests
+      if (
+        payload.tokenType !== undefined &&
+        payload.tokenType !== "access"
+      ) {
+        return null;
+      }
 
       const userId = payload.userId ?? payload.sub;
       if (userId == null) return null;

@@ -385,23 +385,11 @@ Deno.test(
 );
 
 // ---------------------------------------------------------------------------
-// Service Worker mode: decodeToken fallback (no SECRET_KEY)
-//
-// In a SW / browser environment verifyToken() returns null because either
-// Deno.env is unavailable or the secret key is not set. The middleware and
-// decorators must fall back to decodeToken() so that request.user is still
-// populated from the JWT payload.
-//
-// We simulate SW mode by:
-//   1. Creating an HS256-signed token with a specific secret ("sw-secret").
-//   2. Ensuring SECRET_KEY is NOT set in the test env (default in tests).
-//      verifyToken() → null  (HS256 token but no secret → rejected)
-//      decodeToken() → payload  (no signature check)
+// Server mode security: NEVER fall back to unverified decodeToken
 // ---------------------------------------------------------------------------
 
-/** Build a Request carrying an HS256-signed token whose secret is NOT the
- *  active SECRET_KEY, simulating a SW environment where only decodeToken()
- *  can decode the token. */
+/** Build a Request carrying an HS256-signed token whose secret does NOT match
+ *  the active SECRET_KEY. */
 async function swRequestWithToken(
   userId: number,
   email: string,
@@ -417,9 +405,6 @@ async function swRequestWithToken(
     iat: now,
     ...extra,
   };
-  // Sign with a secret that won't match Deno.env SECRET_KEY (which is unset
-  // in tests), so verifyToken() returns null and decodeToken() is the only
-  // path that succeeds.
   const token = await signJWT(payload, "sw-only-secret");
   return new Request("http://localhost/test", {
     headers: { Authorization: `Bearer ${token}` },
@@ -427,16 +412,55 @@ async function swRequestWithToken(
 }
 
 Deno.test(
-  "AuthenticationMiddleware (SW mode): sets request.user via decodeToken fallback",
+  "AuthenticationMiddleware (server mode): rejects forged/wrong-secret JWT (no decodeToken fallback)",
   async () => {
-    const request = await swRequestWithToken(30, "sw@example.com", false);
+    const request = await swRequestWithToken(30, "forged@example.com", true);
 
     const mw = new AuthenticationMiddleware(async (_req?) =>
       new Response("ok")
     );
     await mw.call(request);
 
-    // Must be populated via decodeToken() fallback
+    assertEquals(request.user, null);
+    assertEquals(getRequestUser(request), undefined);
+  },
+);
+
+Deno.test(
+  "AuthenticationMiddleware (server mode): rejects refresh token",
+  async () => {
+    const { refreshToken } = await createTokenPair(
+      30,
+      "user@example.com",
+      true,
+    );
+    const request = new Request("http://localhost/test", {
+      headers: { Authorization: `Bearer ${refreshToken}` },
+    });
+
+    const mw = new AuthenticationMiddleware(async (_req?) =>
+      new Response("ok")
+    );
+    await mw.call(request);
+
+    assertEquals(request.user, null);
+    assertEquals(getRequestUser(request), undefined);
+  },
+);
+
+// ---------------------------------------------------------------------------
+// Service Worker mode: explicit configure({ decodeOnly: true })
+// ---------------------------------------------------------------------------
+
+Deno.test(
+  "AuthenticationMiddleware (SW mode): sets request.user with explicit decodeOnly: true",
+  async () => {
+    const request = await swRequestWithToken(30, "sw@example.com", false);
+
+    const SwMW = AuthenticationMiddleware.configure({ decodeOnly: true });
+    const mw = new SwMW(async (_req?) => new Response("ok"));
+    await mw.call(request);
+
     assertEquals(request.user?.id, 30);
     assertEquals(request.user?.email, "sw@example.com");
     assertEquals(request.user?.isAdmin, false);
@@ -444,7 +468,7 @@ Deno.test(
 );
 
 Deno.test(
-  "AuthenticationMiddleware (SW mode): extra JWT claims available on request.user",
+  "AuthenticationMiddleware (SW mode): extra JWT claims available with decodeOnly: true",
   async () => {
     const request = await swRequestWithToken(
       31,
@@ -453,13 +477,11 @@ Deno.test(
       { firstName: "Service", lastName: "Worker" },
     );
 
-    const mw = new AuthenticationMiddleware(async (_req?) =>
-      new Response("ok")
-    );
+    const SwMW = AuthenticationMiddleware.configure({ decodeOnly: true });
+    const mw = new SwMW(async (_req?) => new Response("ok"));
     await mw.call(request);
 
     assertEquals(request.user?.id, 31);
-    // Extra claims spread from JWT payload — accessible via index signature
     assertEquals(request.user?.["firstName"], "Service");
     assertEquals(request.user?.["lastName"], "Worker");
   },
@@ -470,9 +492,8 @@ Deno.test(
   async () => {
     const request = new Request("http://localhost/test");
 
-    const mw = new AuthenticationMiddleware(async (_req?) =>
-      new Response("ok")
-    );
+    const SwMW = AuthenticationMiddleware.configure({ decodeOnly: true });
+    const mw = new SwMW(async (_req?) => new Response("ok"));
     await mw.call(request);
 
     assertEquals(request.user, null);

@@ -13,7 +13,7 @@
 import type { AdminSite } from "../site.ts";
 import type { ModelClass } from "../options.ts";
 import { baseTemplate } from "../templates/mpa/base.ts";
-import { verifyAdminToken } from "./auth_guard.ts";
+import { prepareAdminCsrf, requireAdminAuth } from "./auth_guard.ts";
 
 // =============================================================================
 // Types
@@ -132,20 +132,14 @@ export async function renderDashboard(
   let urlPrefix = adminSite.urlPrefix.replace(/\/$/, "");
   if (!urlPrefix.startsWith("/")) urlPrefix = `/${urlPrefix}`;
 
-  // --- Auth guard ---
-  const authResult = await verifyAdminToken(request, settings);
-  if (!authResult.authenticated) {
-    const loginUrl = `${urlPrefix}/login/`;
-    return new Response(null, {
-      status: 302,
-      headers: {
-        Location: loginUrl,
-        "HX-Redirect": loginUrl,
-      },
-    });
+  // --- Auth guard (requires valid JWT + isAdmin === true) ---
+  const access = await requireAdminAuth(request, urlPrefix, settings);
+  if (!access.allowed) {
+    return access.response;
   }
 
-  const userEmail = authResult.email;
+  const userEmail = access.authResult.email;
+  const { csrfToken, csrfCookieHeader } = prepareAdminCsrf(request, urlPrefix);
   const url = new URL(request.url);
   const models = adminSite.getRegisteredModels();
   const navItems = buildNavItems(adminSite, url.pathname);
@@ -168,10 +162,16 @@ export async function renderDashboard(
     userEmail,
     navItems,
     content,
+    csrfToken,
   });
+
+  const headers = new Headers({ "Content-Type": "text/html; charset=utf-8" });
+  if (csrfCookieHeader) {
+    headers.append("Set-Cookie", csrfCookieHeader);
+  }
 
   return new Response(html, {
     status: 200,
-    headers: { "Content-Type": "text/html; charset=utf-8" },
+    headers,
   });
 }

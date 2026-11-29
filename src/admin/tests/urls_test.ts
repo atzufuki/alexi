@@ -405,7 +405,8 @@ Deno.test({
       );
       const text = await res.text();
       assertEquals(text.length > 0, true);
-      assertStringIncludes(text, "adminToken");
+      assertStringIncludes(text, "X-CSRFToken");
+      assertEquals(text.includes("localStorage.setItem(TOKEN_KEY"), false);
     } finally {
       await reset();
       await backend.disconnect();

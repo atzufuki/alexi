@@ -13,8 +13,13 @@ import type { AdminSite } from "../site.ts";
 import type { ModelAdmin } from "../model_admin.ts";
 import type { DatabaseBackend } from "@alexi/db";
 import { getModelFields, getModelMeta } from "../introspection.ts";
+import { csrfInputHtml } from "@alexi/middleware";
 import { baseTemplate } from "../templates/mpa/base.ts";
-import { verifyAdminToken } from "./auth_guard.ts";
+import {
+  enforceAdminCsrf,
+  prepareAdminCsrf,
+  requireAdminAuth,
+} from "./auth_guard.ts";
 
 // =============================================================================
 // Types
@@ -406,17 +411,13 @@ export async function renderChangeList(
   let urlPrefix = adminSite.urlPrefix.replace(/\/$/, "");
   if (!urlPrefix.startsWith("/")) urlPrefix = `/${urlPrefix}`;
 
-  // --- Auth guard ---
-  const authResult = await verifyAdminToken(request, settings);
-  if (!authResult.authenticated) {
-    const loginUrl = `${urlPrefix}/login/`;
-    return new Response(null, {
-      status: 302,
-      headers: { Location: loginUrl, "HX-Redirect": loginUrl },
-    });
+  // --- Auth guard (requires valid JWT + isAdmin === true) ---
+  const access = await requireAdminAuth(request, urlPrefix, settings);
+  if (!access.allowed) {
+    return access.response;
   }
 
-  const userEmail = authResult.email;
+  const userEmail = access.authResult.email;
 
   // --- Find model admin ---
   const modelAdmin = adminSite.getModelAdminByName(modelName);
@@ -433,6 +434,15 @@ export async function renderChangeList(
   // --- Handle bulk action POST ---
   if (request.method === "POST") {
     const formData = await request.formData();
+    const csrfVal = formData.get("csrfmiddlewaretoken");
+    const csrfError = await enforceAdminCsrf(
+      request,
+      typeof csrfVal === "string" ? csrfVal : null,
+    );
+    if (csrfError) {
+      return csrfError;
+    }
+
     const action = formData.get("action");
     const selectedIds = formData.getAll("_selected_action").map(String);
 
@@ -703,6 +713,8 @@ export async function renderChangeList(
     }"`
     : `${totalCount} ${meta.verboseNamePlural.toLowerCase()}`;
 
+  const { csrfToken, csrfCookieHeader } = prepareAdminCsrf(request, urlPrefix);
+
   const content = `
   ${breadcrumbs}
   <div class="admin-changelist">
@@ -728,6 +740,7 @@ export async function renderChangeList(
         <form id="changelist-form" method="post" action="${
     escapeHtml(listUrl)
   }">
+          ${csrfInputHtml(csrfToken)}
           ${renderBulkActions(modelAdmin, listUrl)}
 
           <p class="admin-changelist-count">${countSummary}</p>
@@ -764,10 +777,18 @@ export async function renderChangeList(
     userEmail,
     navItems,
     content,
+    csrfToken,
   });
+
+  const responseHeaders = new Headers({
+    "Content-Type": "text/html; charset=utf-8",
+  });
+  if (csrfCookieHeader) {
+    responseHeaders.append("Set-Cookie", csrfCookieHeader);
+  }
 
   return new Response(html, {
     status: 200,
-    headers: { "Content-Type": "text/html; charset=utf-8" },
+    headers: responseHeaders,
   });
 }

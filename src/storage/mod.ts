@@ -35,6 +35,7 @@ export {
   type SaveOptions,
   type SignedUrlOptions,
   Storage,
+  SuspiciousFileOperation,
 } from "./storage.ts";
 
 // Setup functions

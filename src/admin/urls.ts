@@ -219,17 +219,17 @@ export function getAdminUrls(
           }
           const url = new URL(request.url);
           const next = url.searchParams.get("next") ?? undefined;
-          return renderLoginPage(site, { next });
+          return renderLoginPage(site, { next, request });
         },
         { name: "admin:login" },
       ),
     );
 
-    // Logout: GET|POST logout/
+    // Logout: POST logout/
     urls.push(
       path(
         `logout/`,
-        (_request, _params) => handleLogout(site),
+        (request, _params) => handleLogout(site, request),
         { name: "admin:logout" },
       ),
     );

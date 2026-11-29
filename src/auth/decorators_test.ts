@@ -220,14 +220,11 @@ Deno.test("loginRequired: extra JWT claims available via request.user", async ()
 });
 
 // ---------------------------------------------------------------------------
-// Service Worker mode: decodeToken fallback (no SECRET_KEY)
-//
-// Simulated by signing with a secret that doesn't match the active SECRET_KEY
-// (unset in tests). verifyToken() → null, decodeToken() → payload.
+// Server mode security: NEVER fall back to unverified decodeToken
 // ---------------------------------------------------------------------------
 
 /** Build a Request with an HS256 token signed under a secret that won't match
- *  the test environment's SECRET_KEY, simulating the SW decodeToken path. */
+ *  the active SECRET_KEY. */
 async function swRequestWithToken(
   userId: number,
   email: string,
@@ -249,26 +246,72 @@ async function swRequestWithToken(
   });
 }
 
-Deno.test("loginRequired (SW mode): allows request via decodeToken fallback", async () => {
-  const request = await swRequestWithToken(40, "sw@example.com", false);
+Deno.test("loginRequired (server mode): rejects unverified HS256 token without decodeOnly", async () => {
+  const request = await swRequestWithToken(40, "attacker@example.com", true);
   const view = loginRequired(okView);
+  const response = await view(request, {});
+  assertEquals(response.status, 401);
+  assertEquals(request.user, undefined);
+});
+
+Deno.test("permissionRequired (server mode): rejects unverified HS256 token without decodeOnly", async () => {
+  const request = await swRequestWithToken(40, "attacker@example.com", true);
+  const view = permissionRequired("admin", okView);
+  const response = await view(request, {});
+  assertEquals(response.status, 401);
+});
+
+Deno.test("loginRequired (server mode): rejects tampered JWT when SECRET_KEY is set", async () => {
+  const orig = Deno.env.get("SECRET_KEY");
+  Deno.env.set("SECRET_KEY", "server-secret");
+  try {
+    const request = await swRequestWithToken(40, "forged@example.com", true);
+    const view = loginRequired(okView);
+    const response = await view(request, {});
+    assertEquals(response.status, 401);
+  } finally {
+    if (orig === undefined) Deno.env.delete("SECRET_KEY");
+    else Deno.env.set("SECRET_KEY", orig);
+  }
+});
+
+Deno.test("loginRequired: rejects refresh token", async () => {
+  const { refreshToken } = await createTokenPair(1, "user@example.com", true);
+  const request = new Request("http://localhost/test", {
+    headers: { Authorization: `Bearer ${refreshToken}` },
+  });
+  const view = loginRequired(okView);
+  const response = await view(request, {});
+  assertEquals(response.status, 401);
+});
+
+// ---------------------------------------------------------------------------
+// Service Worker mode: explicit { decodeOnly: true }
+// ---------------------------------------------------------------------------
+
+Deno.test("loginRequired (SW mode): allows request with explicit decodeOnly: true", async () => {
+  const request = await swRequestWithToken(40, "sw@example.com", false);
+  const view = loginRequired(okView, { decodeOnly: true });
   const response = await view(request, {});
   assertEquals(response.status, 200);
 });
 
-Deno.test("loginRequired (SW mode): sets request.user via decodeToken fallback", async () => {
+Deno.test("loginRequired (SW mode): sets request.user with explicit decodeOnly: true", async () => {
   const request = await swRequestWithToken(41, "sw2@example.com", false);
 
-  const view = loginRequired(async (req, _params) => {
-    return new Response("ok");
-  });
+  const view = loginRequired(
+    async (_req, _params) => {
+      return new Response("ok");
+    },
+    { decodeOnly: true },
+  );
   await view(request, {});
 
   assertEquals(request.user?.id, 41);
   assertEquals(request.user?.email, "sw2@example.com");
 });
 
-Deno.test("loginRequired (SW mode): extra JWT claims available on request.user", async () => {
+Deno.test("loginRequired (SW mode): extra JWT claims available on request.user with decodeOnly: true", async () => {
   const request = await swRequestWithToken(
     42,
     "sw3@example.com",
@@ -276,9 +319,12 @@ Deno.test("loginRequired (SW mode): extra JWT claims available on request.user",
     { firstName: "Service", lastName: "Worker" },
   );
 
-  const view = loginRequired(async (req, _params) => {
-    return new Response("ok");
-  });
+  const view = loginRequired(
+    async (_req, _params) => {
+      return new Response("ok");
+    },
+    { decodeOnly: true },
+  );
   await view(request, {});
 
   assertEquals(request.user?.id, 42);
@@ -286,19 +332,23 @@ Deno.test("loginRequired (SW mode): extra JWT claims available on request.user",
   assertEquals(request.user?.["lastName"], "Worker");
 });
 
-Deno.test("permissionRequired (SW mode): allows admin via decodeToken fallback", async () => {
+Deno.test("permissionRequired (SW mode): allows admin with explicit decodeOnly: true", async () => {
   const request = await swRequestWithToken(43, "admin@example.com", true);
-  const view = permissionRequired("admin", okView);
+  const view = permissionRequired("admin", okView, { decodeOnly: true });
   const response = await view(request, {});
   assertEquals(response.status, 200);
 });
 
-Deno.test("permissionRequired (SW mode): sets request.user via decodeToken fallback", async () => {
+Deno.test("permissionRequired (SW mode): sets request.user with explicit decodeOnly: true", async () => {
   const request = await swRequestWithToken(44, "admin2@example.com", true);
 
-  const view = permissionRequired("admin", async (req, _params) => {
-    return new Response("ok");
-  });
+  const view = permissionRequired(
+    "admin",
+    async (_req, _params) => {
+      return new Response("ok");
+    },
+    { decodeOnly: true },
+  );
   await view(request, {});
 
   assertEquals(request.user?.id, 44);
