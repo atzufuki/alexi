@@ -14,7 +14,7 @@ permissions:
 jobs:
   verify:
     name: Verify Release & Dry-Run (All 6 Packages)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
