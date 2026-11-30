@@ -1,7 +1,7 @@
 # Getting Started with Alexi
 
-This guide walks you through creating your first Alexi v2 project and
-understanding its Django-aligned core concepts.
+This guide walks you through creating your first Alexi project and understanding
+its Django-aligned core concepts.
 
 ## Prerequisites
 
@@ -92,7 +92,7 @@ src/my-project/                  # Unified app (--template posts)
 
 ## Core Concepts
 
-Alexi v2 follows Django's MVT (Model-View-Template) architecture with consistent
+Alexi follows Django's MVT (Model-View-Template) architecture with consistent
 TypeScript `camelCase` public APIs and `UPPER_SNAKE_CASE` settings constants.
 
 ### App Configuration & `INSTALLED_APPS`
@@ -404,6 +404,6 @@ This creates `POST /api/posts/:id/publish/`.
 
 - [Tutorial: Build a Blog App](./tutorial.md)
 - [Django vs Alexi Comparison](./django-comparison.md)
-- [v2 Architecture](./architecture-v2.md)
+- [Architecture Overview](./architecture-v2.md)
 - [Native Desktop Apps (`deno desktop`)](./desktop.md)
 - [Deployment Guide](./deployment.md)

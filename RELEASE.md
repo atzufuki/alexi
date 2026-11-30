@@ -1,21 +1,22 @@
-# Alexi Release Process (v2)
+# Alexi Release Process
 
 This document describes the package layout, versioning policy, and release
-workflow for Alexi v2.
+workflow for Alexi (starting with the consolidated 6-package `v0.60.0`
+architecture).
 
 ## Package Structure
 
-Alexi v2 is a Deno workspace monorepo that publishes **6 focused packages** to
-JSR under the `@alexi` scope:
+Alexi is a Deno workspace monorepo that publishes **6 focused packages** to JSR
+under the `@alexi` scope:
 
-| Package                | Directory           | Description                                                                                                                                                                                                                                            |
-| ---------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `@alexi/core`          | `src/core`          | Pure-TypeScript Django-aligned core (`conf`, `apps`, `exceptions`, `signals`, `http`, `urls`, `middleware`, `management`, `db`, `views`, `forms`, `mail`, `storage`, `auth`, `admin`, `staticfiles`)                                                   |
-| `@alexi/restframework` | `src/restframework` | Django REST Framework-aligned API layer (`APIView`, `GenericAPIView`, `ViewSet`, `ModelViewSet`, `ReadOnlyModelViewSet`, `Serializer`, `ModelSerializer`, routers, auth, permissions, throttling, pagination, filters, versioning, parsers, renderers) |
-| `@alexi/db-postgres`   | `src/db-postgres`   | PostgreSQL ORM backend and migration schema editor (`npm:pg`)                                                                                                                                                                                          |
-| `@alexi/db-sqlite`     | `src/db-sqlite`     | SQLite native ORM backend and migration schema editor (`@db/sqlite`)                                                                                                                                                                                   |
-| `@alexi/bundler`       | `src/bundler`       | `esbuild` + `esbuild-deno-loader` client and Service Worker asset bundler                                                                                                                                                                              |
-| `@alexi/create`        | `src/create`        | Project scaffolding CLI (`deno run -A jsr:@alexi/create <name>`)                                                                                                                                                                                       |
+| Package                | Directory           | Description                                                                                                                                                                                                                                                                     |
+| ---------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@alexi/core`          | `src/core`          | Pure-TypeScript Django-aligned core (`conf`, `apps`, `exceptions`, `signals`, `http`, `urls`, `middleware`, `management`, `db`, `views`, `forms`, `mail`, `storage`, `cache`, `auth`, `sessions`, `messages`, `admin`, `staticfiles`, `test`)                                   |
+| `@alexi/restframework` | `src/restframework` | Django REST Framework-aligned API layer (`APIView`, `GenericAPIView`, `ViewSet`, `ModelViewSet`, `ReadOnlyModelViewSet`, `Serializer`, `ModelSerializer`, routers, OpenAPI 3.1 schema/docs, auth, permissions, throttling, pagination, filters, versioning, parsers, renderers) |
+| `@alexi/db-postgres`   | `src/db-postgres`   | PostgreSQL ORM backend and migration schema editor (`npm:pg`)                                                                                                                                                                                                                   |
+| `@alexi/db-sqlite`     | `src/db-sqlite`     | SQLite native ORM backend and migration schema editor (`@db/sqlite`)                                                                                                                                                                                                            |
+| `@alexi/bundler`       | `src/bundler`       | `esbuild` + `esbuild-deno-loader` client and Service Worker asset bundler                                                                                                                                                                                                       |
+| `@alexi/create`        | `src/create`        | Project scaffolding CLI (`deno run -A jsr:@alexi/create <name>`)                                                                                                                                                                                                                |
 
 > **Dependency invariant:** `@alexi/core` has zero native/FFI/npm dependencies
 > (`@std/path` only). All other packages depend strictly downward on
@@ -26,9 +27,10 @@ JSR under the `@alexi` scope:
 All workspace packages share a **synchronized version number** using Semantic
 Versioning (`MAJOR.MINOR.PATCH`):
 
-- `MAJOR` — Breaking architectural or API changes (e.g. `2.0.0`)
-- `MINOR` — Backward-compatible new features
-- `PATCH` — Backward-compatible bug fixes
+- `MAJOR` — Breaking architectural or API changes once `1.0.0` is reached
+- `MINOR` — New features (and breaking architectural milestones during `0.x`,
+  such as `0.60.0`)
+- `PATCH` — Backward-compatible bug fixes (e.g. `0.60.1`)
 
 ## Pre-Release Verification Checklist
 
@@ -60,7 +62,7 @@ Edit `version` in the root `deno.json`:
 ```json
 {
   "name": "@atzufuki/alexi",
-  "version": "2.0.0"
+  "version": "0.60.0"
 }
 ```
 
@@ -92,10 +94,10 @@ deno publish --dry-run --allow-dirty
 
 ```bash
 git add -A
-git commit -m "chore: release v2.0.0"
-git tag v2.0.0
+git commit -m "chore: release v0.60.0"
+git tag v0.60.0
 git push origin main
-git push origin v2.0.0
+git push origin v0.60.0
 ```
 
 ### 5. Automated Publishing (CI)
@@ -146,8 +148,8 @@ development while JSR resolves published version specifiers for external users.
 
 ### Package version already published
 
-JSR versions are immutable. Increment the patch version (e.g. `2.0.0` →
-`2.0.1`), run `deno task version:sync`, commit, and push a new tag.
+JSR versions are immutable. Increment the patch version (e.g. `0.60.0` →
+`0.60.1`), run `deno task version:sync`, commit, and push a new tag.
 
 ### Permission denied during CI publish
 

@@ -164,7 +164,7 @@ async function patchProjectForLocalAlexi(projectPath: string): Promise<void> {
 
   // Replace JSR imports with local file:// URLs
   const localImports: Record<string, string> = {
-    // Alexi v2 consolidated @alexi/core subpaths
+    // Alexi @alexi/core subpaths
     "@alexi/core": `${alexiRoot}src/core/mod.ts`,
     "@alexi/core/conf": `${alexiRoot}src/core/conf.ts`,
     "@alexi/core/apps": `${alexiRoot}src/core/apps/mod.ts`,

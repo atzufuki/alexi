@@ -10,7 +10,7 @@ import { DEFAULT_TEMPLATE, type ProjectTemplate } from "../../args.ts";
  * Generate deno.jsonc content for a new project.
  *
  * @param name - Project name
- * @param version - Alexi framework version (e.g. "0.53.6")
+ * @param version - Alexi framework version (e.g. "0.60.0")
  * @param template - Project template preset (`minimal`, `api`, or `posts`)
  */
 export function generateDenoJsonc(
@@ -77,7 +77,7 @@ export function generateDenoJsonc(
         "deno run -A --unstable-kv --unstable-bundle manage.ts collectstatic --no-input --settings ./project/settings.ts",
     },
     imports: {
-      // Alexi framework (v2 consolidated packages)
+      // Alexi framework packages
       "@alexi/core": `jsr:@alexi/core@${versionRange}`,
       "@alexi/core/management": `jsr:@alexi/core@${versionRange}/management`,
       "@alexi/restframework": `jsr:@alexi/restframework@${versionRange}`,

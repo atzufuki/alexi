@@ -4,10 +4,13 @@ A **Django-aligned full-stack framework for Deno**, written in TypeScript.
 
 Alexi brings Django's batteries-included architecture to the Deno ecosystem: one
 pure-TypeScript core package (`@alexi/core`) covering ORM, migrations,
-class-based views, Django Template Language (DTL), forms, auth, admin, mail,
-storage, staticfiles, URLs, middleware, and management commands — plus opt-in
-packages for REST APIs, PostgreSQL/SQLite drivers, and asset bundling. Native
-desktop packaging works directly via Deno 2.9+'s built-in `deno desktop`.
+class-based views, Django Template Language (DTL), real-time SSE & WebSockets,
+forms, auth, sessions, flash messages, caching, admin (with inline editing),
+mail, storage, staticfiles, URLs, middleware, testing (`TestClient`), and
+management commands (`check`, `dumpdata`, `loaddata`, and more) — plus opt-in
+packages for REST APIs & OpenAPI 3.1, PostgreSQL/SQLite drivers, and asset
+bundling. Native desktop packaging works directly via Deno 2.9+'s built-in
+`deno desktop`.
 
 ## Quick Start
 
@@ -37,21 +40,21 @@ deno run -A jsr:@alexi/create my-api --template api
 deno run -A jsr:@alexi/create my-blog --template posts
 ```
 
-## Package Architecture (v2)
+## Package Architecture
 
-Like Django's own ecosystem, Alexi ships **one zero-FFI, pure-TypeScript core
+Starting with **v0.60.0**, Alexi ships **one zero-FFI, pure-TypeScript core
 package (`@alexi/core`)** that runs cleanly on Deno, Deno Deploy, and Browser
 Service Workers, alongside focused addon packages for DRF, native database
 drivers, asset bundling, and project scaffolding (6 packages total):
 
-| Package                    | Django Equivalent             | Role                                                                                                                                                                                                                                                                                                                    |
-| -------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **`@alexi/core`**          | `django` (core + `contrib.*`) | Pure TS (`@std/path` only). Subpaths: `/conf`, `/apps`, `/exceptions`, `/signals`, `/http`, `/urls`, `/middleware`, `/management`, `/db` (ORM, migrations, DenoKV/IndexedDB/REST), `/views` (CBVs + DTL), `/forms`, `/mail`, `/storage`, `/cache`, `/auth`, `/sessions`, `/messages`, `/admin`, `/staticfiles`, `/test` |
-| **`@alexi/restframework`** | `djangorestframework`         | `APIView`, `GenericAPIView`, `GenericViewSet`, `ModelViewSet`, `ReadOnlyModelViewSet`, `Serializer`, `ModelSerializer`, `SimpleRouter`/`DefaultRouter`, auth, permissions, throttling, pagination, filters, versioning, parsers, renderers                                                                              |
-| **`@alexi/db-postgres`**   | `psycopg`                     | PostgreSQL ORM backend & migration schema editor (`npm:pg`)                                                                                                                                                                                                                                                             |
-| **`@alexi/db-sqlite`**     | SQLite driver                 | SQLite ORM backend & migration schema editor (`@db/sqlite`)                                                                                                                                                                                                                                                             |
-| **`@alexi/bundler`**       | `django-vite` / bundler       | `esbuild` client & Service Worker bundling (`ASSETFILES_DIRS`, `bundle` command)                                                                                                                                                                                                                                        |
-| **`@alexi/create`**        | `django-admin startproject`   | Full-stack project scaffolding CLI                                                                                                                                                                                                                                                                                      |
+| Package                    | Django Equivalent             | Role                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| -------------------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`@alexi/core`**          | `django` (core + `contrib.*`) | Pure TS (`@std/path` only). Subpaths: `/conf`, `/apps`, `/exceptions`, `/signals`, `/http`, `/urls`, `/middleware`, `/management` (`check`, `dumpdata`, `loaddata`, `startapp`, ...), `/db` (ORM, migrations, DenoKV/IndexedDB/REST), `/views` (CBVs, DTL, SSE & WebSockets), `/forms`, `/mail`, `/storage`, `/cache`, `/auth`, `/sessions`, `/messages`, `/admin` (with `TabularInline` & `StackedInline`), `/staticfiles`, `/test` (`TestClient`) |
+| **`@alexi/restframework`** | `djangorestframework`         | `APIView`, `GenericAPIView`, `GenericViewSet`, `ModelViewSet`, `ReadOnlyModelViewSet`, `Serializer`, `ModelSerializer`, `SimpleRouter`/`DefaultRouter`, OpenAPI 3.1 (`SchemaGenerator`, `OpenAPIView`, `SwaggerUIView`, `ScalarDocsView`), auth, permissions, throttling, pagination, filters, versioning, parsers, renderers                                                                                                                       |
+| **`@alexi/db-postgres`**   | `psycopg`                     | PostgreSQL ORM backend & migration schema editor (`npm:pg`)                                                                                                                                                                                                                                                                                                                                                                                         |
+| **`@alexi/db-sqlite`**     | SQLite driver                 | SQLite ORM backend & migration schema editor (`@db/sqlite`)                                                                                                                                                                                                                                                                                                                                                                                         |
+| **`@alexi/bundler`**       | `django-vite` / bundler       | `esbuild` client & Service Worker bundling (`ASSETFILES_DIRS`, `bundle` command)                                                                                                                                                                                                                                                                                                                                                                    |
+| **`@alexi/create`**        | `django-admin startproject`   | Full-stack project scaffolding CLI                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
 ## Installation
 
@@ -260,7 +263,7 @@ const results = await TodoModel.objects
 
 // Atomic transactions with nested savepoints
 await atomic(async () => {
-  const todo = await TodoModel.objects.create({ title: "Ship v2" });
+  const todo = await TodoModel.objects.create({ title: "Ship v0.60.0" });
   todo.completed.set(true);
   await todo.save({ updateFields: ["completed"] });
 });
@@ -366,7 +369,7 @@ See the [docs/](./docs/) directory for detailed guides:
 - [Getting Started](./docs/getting-started.md)
 - [Tutorial: Build a Blog App](./docs/tutorial.md)
 - [Django vs Alexi](./docs/django-comparison.md)
-- [v2 Architecture](./docs/architecture-v2.md)
+- [Architecture Overview](./docs/architecture-v2.md)
 - [Deployment Guide](./docs/deployment.md)
 
 ### Core & Modules
@@ -382,13 +385,14 @@ See the [docs/](./docs/) directory for detailed guides:
 - [REST Framework ViewSets](./docs/restframework/viewsets.md)
 - [REST Framework Serializers](./docs/restframework/serializers.md)
 - [REST Framework Filtering](./docs/restframework/filtering.md)
+- [REST Framework OpenAPI 3.1 & Docs](./docs/restframework/schema.md)
 - [Static Files](./docs/staticfiles/staticfiles.md)
 - [Authentication](./docs/auth/authentication.md)
 - [Sessions](./docs/core/sessions.md)
 - [Flash Messages](./docs/core/messages.md)
 - [Caching (`@alexi/core/cache`)](./docs/core/cache.md)
 - [Testing & `TestClient`](./docs/core/testing.md)
-- [Admin Panel](./docs/admin/admin.md)
+- [Admin Panel & Inlines](./docs/admin/admin.md)
 - [Native Desktop Apps (`deno desktop`)](./docs/desktop.md)
 
 ## License

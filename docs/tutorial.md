@@ -1,7 +1,7 @@
 # Tutorial: Build a Blog App
 
 This step-by-step tutorial walks you through building a full-stack blog
-application with **Alexi v2**. You'll explore the generated project layout,
+application with **Alexi**. You'll explore the generated project layout,
 customize the ORM model and REST API, work with class-based views and DTL
 templates, register the model in the admin panel, and run unit tests.
 
@@ -275,7 +275,7 @@ curl http://localhost:8000/api/posts/
 # Create a post
 curl -X POST http://localhost:8000/api/posts/ \
   -H "Content-Type: application/json" \
-  -d '{"title": "Hello Alexi v2", "content": "My first post.", "published": false}'
+  -d '{"title": "Hello Alexi", "content": "My first post.", "published": false}'
 
 # Retrieve a post
 curl http://localhost:8000/api/posts/1/

@@ -142,7 +142,7 @@ replaces the old `app.ts` file approach.
 
 ```ts
 // src/my-project/mod.ts
-import type { AppConfig } from "@alexi/types";
+import type { AppConfig } from "@alexi/core/apps";
 
 export const MyProjectConfig: AppConfig = {
   name: "my-project",
@@ -238,7 +238,7 @@ Include the app's URLs in your root URL configuration:
 
 ```ts
 // src/my-project/urls.ts
-import { include, path } from "@alexi/urls";
+import { include, path } from "@alexi/core/urls";
 import { urlpatterns as myappUrls } from "@myapp/urls.ts";
 
 export const urlpatterns = [
@@ -296,7 +296,7 @@ deno task lint
 
 ```ts
 // src/myapp/mod.ts
-import type { AppConfig } from "@alexi/types";
+import type { AppConfig } from "@alexi/core/apps";
 
 /**
  * App configuration for the Myapp app.
@@ -326,7 +326,7 @@ import {
   DateTimeField,
   Manager,
   Model,
-} from "@alexi/db";
+} from "@alexi/core/db";
 
 export class ItemModel extends Model {
   id = new AutoField({ primaryKey: true });
@@ -336,7 +336,7 @@ export class ItemModel extends Model {
 
   static objects = new Manager(ItemModel);
 
-  static meta = {
+  static override meta = {
     dbTable: "items",
     ordering: ["-createdAt"],
   };
@@ -352,11 +352,11 @@ import { ItemModel } from "./models.ts";
 import { ItemSerializer } from "./serializers.ts";
 
 export class ItemViewSet extends ModelViewSet {
-  model = ItemModel;
-  serializer_class = ItemSerializer;
-  filtersetFields = ["isActive"];
-  searchFields = ["name"];
-  orderingFields = ["name", "createdAt"];
+  override model = ItemModel;
+  override serializerClass = ItemSerializer;
+  override filtersetFields = ["isActive"];
+  override searchFields = ["name"];
+  override orderingFields = ["name", "createdAt"];
 }
 ```
 
