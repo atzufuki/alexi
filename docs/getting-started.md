@@ -3,6 +3,10 @@
 This guide walks you through creating your first Alexi project and understanding
 its Django-aligned core concepts.
 
+> **Upgrading from Alexi 0.53.x?** See the step-by-step
+> [Upgrading from 0.53.x to 0.60.0 Guide](./upgrading-to-0.60.md) for
+> `deno.jsonc` dependency updates, import path mappings, and breaking changes.
+
 ## Prerequisites
 
 - [Deno 2.0+](https://deno.land/) installed
@@ -402,6 +406,7 @@ This creates `POST /api/posts/:id/publish/`.
 
 ## Next Steps
 
+- [Upgrading from 0.53.x to 0.60.0](./upgrading-to-0.60.md)
 - [Tutorial: Build a Blog App](./tutorial.md)
 - [Django vs Alexi Comparison](./django-comparison.md)
 - [Architecture Overview](./architecture-v2.md)
