@@ -66,6 +66,14 @@
       {% endfor %}
     </div>
 
+    {% if inlines %}
+      <div class="admin-inlines">
+        {% for inline in inlines %}
+          {{ inline.renderedHtml }}
+        {% endfor %}
+      </div>
+    {% endif %}
+
     {% if canSubmit %}
       <div class="admin-submit-row">
         <input

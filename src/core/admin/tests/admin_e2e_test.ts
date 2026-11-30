@@ -44,7 +44,9 @@ import {
 import { createConsoleErrorCollector } from "../../../create/tests/console_errors.ts";
 import {
   type AdminE2EServer,
+  CommentModel,
   makeAdminToken,
+  NoteModel,
   PostModel,
   startAdminE2EServer,
 } from "./admin_e2e_server.ts";
@@ -269,5 +271,101 @@ describe("Admin Panel E2E Tests", {
     await page.waitForURL(`${BASE_URL}/admin/postmodel/`);
     const content = await page.content();
     assertStringIncludes(content, "Brand New Post");
+  });
+
+  // ---------------------------------------------------------------------------
+  // Inline model editing (TabularInline + StackedInline + HTMX "Add another")
+  // ---------------------------------------------------------------------------
+
+  it("inline editing: adds rows via HTMX, saves parent + inline children, then edits & deletes inline rows", async () => {
+    await withAdminToken(page);
+    await page.goto(`${BASE_URL}/admin/postmodel/add/`);
+    await page.waitForSelector("input[name='title']");
+    await page.waitForSelector("input[name='commentmodel_set-0-author']");
+    await page.waitForSelector("input[name='notemodel_set-0-text']");
+
+    // Fill parent post
+    await page.fill("input[name='title']", "Post With Inlines");
+    await page.fill("input[name='priority']", "5");
+
+    // Fill initial tabular inline row 0
+    await page.fill("input[name='commentmodel_set-0-author']", "Alice");
+    await page.fill(
+      "input[name='commentmodel_set-0-content']",
+      "First comment",
+    );
+
+    // Click "+ Add another Comment" to dynamically inject row 1 via vendored HTMX
+    await page.click(
+      "#inline-add-commentmodel_set button.admin-inline-add-btn",
+    );
+    await page.waitForSelector("input[name='commentmodel_set-1-author']");
+
+    // Verify HTMX OOB swap updated TOTAL_FORMS to 2
+    const totalFormsAfterAdd = await page.getAttribute(
+      "#id_commentmodel_set-TOTAL_FORMS",
+      "value",
+    );
+    assertEquals(totalFormsAfterAdd, "2");
+
+    // Fill newly added tabular inline row 1
+    await page.fill("input[name='commentmodel_set-1-author']", "Bob");
+    await page.fill(
+      "input[name='commentmodel_set-1-content']",
+      "Second comment",
+    );
+
+    // Fill stacked inline note row 0 and add another stacked row via HTMX
+    await page.fill("input[name='notemodel_set-0-text']", "Editorial note");
+    await page.click("#inline-add-notemodel_set button.admin-inline-add-btn");
+    await page.waitForSelector("input[name='notemodel_set-1-text']");
+    await page.fill("input[name='notemodel_set-1-text']", "Second note");
+
+    // Save parent + all inline children atomically
+    await page.click("input[value='Save']");
+    await page.waitForURL(`${BASE_URL}/admin/postmodel/`);
+
+    const savedPosts = (
+      await PostModel.objects.filter({ title: "Post With Inlines" }).fetch()
+    ).array();
+    assertEquals(savedPosts.length, 1);
+    const parentId = savedPosts[0].id.get();
+
+    const savedComments = (
+      await CommentModel.objects.filter({ post: parentId }).fetch()
+    ).array();
+    assertEquals(savedComments.length, 2);
+
+    const savedNotes = (
+      await NoteModel.objects.filter({ post: parentId }).fetch()
+    ).array();
+    assertEquals(savedNotes.length, 2);
+    assertEquals(
+      savedNotes.map((n) => n.text.get()).sort(),
+      ["Editorial note", "Second note"],
+    );
+
+    // Now open change form for this post, edit comment 0, and delete comment 1
+    await page.goto(`${BASE_URL}/admin/postmodel/${parentId}/`);
+    await page.waitForSelector("input[name='commentmodel_set-0-content']");
+    await page.waitForSelector("input[name='commentmodel_set-1-DELETE']");
+
+    await page.fill(
+      "input[name='commentmodel_set-0-content']",
+      "Edited first comment",
+    );
+    await page.check("input[name='commentmodel_set-1-DELETE']");
+
+    await page.click("input[value='Save']");
+    await page.waitForURL(`${BASE_URL}/admin/postmodel/`);
+
+    const remainingComments = (
+      await CommentModel.objects.filter({ post: parentId }).fetch()
+    ).array();
+    assertEquals(remainingComments.length, 1);
+    assertEquals(remainingComments[0].content.get(), "Edited first comment");
+
+    // Zero browser console / page errors throughout the flow
+    consoleErrors.assertNoCriticalErrors();
   });
 });

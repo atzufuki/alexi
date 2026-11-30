@@ -112,6 +112,9 @@ export interface ModelAdminOptions {
 
   /** Empty value display string */
   emptyValueDisplay?: string;
+
+  /** Inline model admins displayed on the change form */
+  inlines?: InlineModelAdminClass[];
 }
 
 /**
@@ -134,6 +137,64 @@ export const DEFAULT_MODEL_ADMIN_OPTIONS: Required<ModelAdminOptions> = {
   actions: ["delete_selected"],
   searchPlaceholder: "Search...",
   emptyValueDisplay: "-",
+  inlines: [],
+};
+
+// =============================================================================
+// InlineModelAdmin Options
+// =============================================================================
+
+/**
+ * Configuration options for InlineModelAdmin / TabularInline / StackedInline
+ */
+export interface InlineModelAdminOptions {
+  /** ForeignKey field name pointing to the parent model (auto-detected if unique) */
+  fkName?: string;
+  /** Fields to display in each inline form */
+  fields?: string[];
+  /** Fields to exclude from each inline form */
+  exclude?: string[];
+  /** Fields rendered read-only and ignored on POST */
+  readonlyFields?: string[];
+  /** Number of extra empty rows to display */
+  extra?: number;
+  /** Minimum number of filled inline rows required on submit */
+  minNum?: number;
+  /** Maximum number of inline rows allowed (null = unlimited) */
+  maxNum?: number | null;
+  /** Whether existing inline rows can be marked for deletion */
+  canDelete?: boolean;
+  /** Singular verbose name override */
+  verboseName?: string;
+  /** Plural verbose name override */
+  verboseNamePlural?: string;
+  /** Ordering applied to child queryset */
+  ordering?: string[];
+  /** Extra CSS classes for the inline container */
+  classes?: string[];
+  /** Display string for empty/null readonly values */
+  emptyValueDisplay?: string;
+}
+
+/**
+ * Default options for InlineModelAdmin
+ */
+export const DEFAULT_INLINE_MODEL_ADMIN_OPTIONS: Required<
+  InlineModelAdminOptions
+> = {
+  fkName: "",
+  fields: [],
+  exclude: [],
+  readonlyFields: [],
+  extra: 3,
+  minNum: 0,
+  maxNum: null,
+  canDelete: true,
+  verboseName: "",
+  verboseNamePlural: "",
+  ordering: [],
+  classes: [],
+  emptyValueDisplay: "-",
 };
 
 // =============================================================================
@@ -151,6 +212,39 @@ export type ModelClass<T extends Model = Model> = new () => T;
  */
 // deno-lint-ignore no-explicit-any
 export type ModelAdminClass = new () => any;
+
+/**
+ * Type for InlineModelAdmin constructor
+ */
+// deno-lint-ignore no-explicit-any
+export type InlineModelAdminClass = new (
+  parentModel?: ModelClass,
+  // deno-lint-ignore no-explicit-any
+  adminSite?: any,
+  // deno-lint-ignore no-explicit-any
+) => any;
+
+/**
+ * Base interface for InlineModelAdmin (used to avoid circular dependencies)
+ */
+export interface InlineModelAdminBase {
+  model: ModelClass;
+  parentModel: ModelClass;
+  fkName: string;
+  fields: string[];
+  exclude: string[];
+  readonlyFields: string[];
+  extra: number;
+  minNum: number;
+  maxNum: number | null;
+  canDelete: boolean;
+  verboseName: string;
+  verboseNamePlural: string;
+  ordering: string[];
+  classes: string[];
+  emptyValueDisplay: string;
+  template: string;
+}
 
 /**
  * Base interface for ModelAdmin (used to avoid circular dependencies)
@@ -174,6 +268,7 @@ export interface ModelAdminBase {
   actions: Array<string | ((...args: any[]) => any)>;
   searchPlaceholder: string;
   emptyValueDisplay: string;
+  inlines: InlineModelAdminClass[];
 
   // URL methods
   getListUrl(): string;

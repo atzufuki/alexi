@@ -10,8 +10,14 @@
 
 import type { DatabaseBackend, Model } from "../db/mod.ts";
 import { Q } from "../db/mod.ts";
-import type { Fieldset, ModelAdminBase, ModelClass } from "./options.ts";
+import type {
+  Fieldset,
+  InlineModelAdminClass,
+  ModelAdminBase,
+  ModelClass,
+} from "./options.ts";
 import { DEFAULT_MODEL_ADMIN_OPTIONS } from "./options.ts";
+import type { InlineModelAdmin } from "./inline.ts";
 import {
   getEditableFields,
   getModelFields,
@@ -243,6 +249,59 @@ export class ModelAdmin implements ModelAdminBase {
    * String to display for empty/null values.
    */
   emptyValueDisplay: string = DEFAULT_MODEL_ADMIN_OPTIONS.emptyValueDisplay;
+
+  /**
+   * Inline model admin classes (subclasses of `TabularInline` /
+   * `StackedInline` / `InlineModelAdmin`) rendered inside this model's
+   * add/change form.
+   */
+  inlines: InlineModelAdminClass[] = [...DEFAULT_MODEL_ADMIN_OPTIONS.inlines];
+
+  // ===========================================================================
+  // Inline Methods
+  // ===========================================================================
+
+  /**
+   * Instantiate configured `inlines` for a request and optional parent object,
+   * filtering out any inline where the user has no view, add, change, or
+   * delete permission.
+   *
+   * Mirrors Django's `ModelAdmin.get_inline_instances(request, obj)`.
+   */
+  getInlineInstances(
+    request?: Request,
+    obj?: Model | null,
+  ): InlineModelAdmin[] {
+    const instances: InlineModelAdmin[] = [];
+    for (const InlineClass of this.inlines) {
+      const inline = new InlineClass(
+        this.model,
+        this._site,
+      ) as InlineModelAdmin;
+      if (!inline.parentModel) {
+        inline.parentModel = this.model;
+      }
+      // deno-lint-ignore no-explicit-any
+      if (!(inline as any)._site && this._site) {
+        // deno-lint-ignore no-explicit-any
+        (inline as any)._site = this._site;
+      }
+
+      if (request !== undefined) {
+        const target = obj ?? undefined;
+        const hasAnyPerm = inline.hasViewPermission(request, target) ||
+          inline.hasAddPermission(request, target) ||
+          inline.hasChangePermission(request, target) ||
+          inline.hasDeletePermission(request, target);
+        if (!hasAnyPerm) {
+          continue;
+        }
+      }
+
+      instances.push(inline);
+    }
+    return instances;
+  }
 
   // ===========================================================================
   // URL Generation Methods

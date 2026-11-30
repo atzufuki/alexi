@@ -1,0 +1,76 @@
+<div
+  class="admin-inline-group admin-inline-tabular{% if inline.extraClasses %} {{ inline.extraClasses }}{% endif %}"
+  id="inline-group-{{ inline.prefix }}"
+  data-inline-prefix="{{ inline.prefix }}"
+>
+  <div class="admin-inline-header">
+    <h2 class="admin-inline-title">{{ inline.verboseNamePlural }}</h2>
+  </div>
+
+  {% if inline.nonFormErrors %}
+    <ul class="admin-errorlist admin-inline-nonform-errors">
+      {% for err in inline.nonFormErrors %}
+        <li>{{ err }}</li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+
+  <input
+    type="hidden"
+    name="{{ inline.prefix }}-TOTAL_FORMS"
+    id="id_{{ inline.prefix }}-TOTAL_FORMS"
+    value="{{ inline.totalForms }}"
+  >
+  <input
+    type="hidden"
+    name="{{ inline.prefix }}-INITIAL_FORMS"
+    id="id_{{ inline.prefix }}-INITIAL_FORMS"
+    value="{{ inline.initialForms }}"
+  >
+  <input
+    type="hidden"
+    name="{{ inline.prefix }}-MIN_NUM_FORMS"
+    id="id_{{ inline.prefix }}-MIN_NUM_FORMS"
+    value="{{ inline.minNum }}"
+  >
+  <input
+    type="hidden"
+    name="{{ inline.prefix }}-MAX_NUM_FORMS"
+    id="id_{{ inline.prefix }}-MAX_NUM_FORMS"
+    value="{{ inline.maxNum }}"
+  >
+
+  <div class="admin-inline-table-wrapper">
+    <table class="admin-table admin-inline-table">
+      <thead>
+        <tr>
+          {% for header in inline.headers %}
+            <th scope="col">
+              {{ header.label }}{% if header.required %}<span class="required"> *</span>{% endif %}
+            </th>
+          {% endfor %}
+          {% if inline.showDeleteColumn %}
+            <th scope="col" class="admin-inline-delete-header">Delete?</th>
+          {% endif %}
+        </tr>
+      </thead>
+      <tbody id="inline-rows-{{ inline.prefix }}">
+        {% for row in inline.rows %}
+          {% include "admin/edit_inline/tabular_row.html" %}
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <div class="admin-inline-add-row" id="inline-add-{{ inline.prefix }}">
+    {% if inline.canAddMore %}
+      <button
+        type="button"
+        class="admin-btn admin-btn-secondary admin-btn-sm admin-inline-add-btn"
+        hx-get="{{ inline.addRowUrl }}"
+        hx-target="#inline-rows-{{ inline.prefix }}"
+        hx-swap="beforeend"
+      >+ Add another {{ inline.verboseName }}</button>
+    {% endif %}
+  </div>
+</div>

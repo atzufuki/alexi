@@ -2640,6 +2640,144 @@ a:hover {
 }
 
 /* =========================================================================
+ * Inline Model Admin (TabularInline & StackedInline)
+ * ========================================================================= */
+
+.admin-inlines {
+  display: flex;
+  flex-direction: column;
+  gap: var(--admin-spacing-lg);
+  margin-bottom: var(--admin-spacing-base);
+}
+
+.admin-inline-group {
+  background-color: var(--admin-bg);
+  border: 1px solid var(--admin-border-light);
+  border-radius: var(--admin-radius-md);
+  overflow: hidden;
+}
+
+.admin-inline-header {
+  background-color: var(--admin-bg-dark);
+  color: var(--admin-text-inverse);
+  padding: var(--admin-spacing-sm) var(--admin-spacing-base);
+}
+
+.admin-inline-title {
+  margin: 0;
+  font-size: var(--admin-font-size-base);
+  font-weight: var(--admin-font-weight-semibold);
+  color: var(--admin-text-inverse);
+}
+
+.admin-inline-nonform-errors {
+  padding: var(--admin-spacing-sm) var(--admin-spacing-base);
+  margin: 0;
+}
+
+.admin-inline-table-wrapper {
+  overflow-x: auto;
+}
+
+.admin-inline-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.admin-inline-table th,
+.admin-inline-table td {
+  padding: var(--admin-spacing-sm) var(--admin-spacing-md);
+  border-bottom: 1px solid var(--admin-border-light);
+  vertical-align: top;
+}
+
+.admin-inline-table th {
+  background-color: var(--admin-bg-alt);
+  font-size: var(--admin-font-size-sm);
+  font-weight: var(--admin-font-weight-semibold);
+  text-align: left;
+  color: var(--admin-text);
+}
+
+.admin-inline-table th .required {
+  color: var(--admin-error);
+}
+
+.admin-inline-cell .admin-input,
+.admin-inline-cell .admin-select,
+.admin-inline-cell .admin-textarea {
+  width: 100%;
+  min-width: 120px;
+}
+
+.admin-inline-textarea {
+  min-height: 60px;
+  resize: vertical;
+}
+
+.admin-inline-cell.admin-error {
+  background-color: var(--admin-error-bg);
+}
+
+.admin-inline-delete-header,
+.admin-inline-delete-cell {
+  width: 72px;
+  text-align: center;
+}
+
+.admin-inline-stacked-items {
+  display: flex;
+  flex-direction: column;
+  gap: var(--admin-spacing-md);
+  padding: var(--admin-spacing-base);
+}
+
+.admin-inline-stacked-item {
+  border: 1px solid var(--admin-border-light);
+  border-radius: var(--admin-radius);
+  overflow: hidden;
+  background-color: var(--admin-bg);
+}
+
+.admin-inline-stacked-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--admin-spacing-sm) var(--admin-spacing-base);
+  background-color: var(--admin-bg-alt);
+  border-bottom: 1px solid var(--admin-border-light);
+  font-size: var(--admin-font-size-sm);
+  font-weight: var(--admin-font-weight-semibold);
+}
+
+.admin-inline-delete-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--admin-spacing-xs);
+  font-weight: var(--admin-font-weight-normal);
+  color: var(--admin-error);
+  cursor: pointer;
+}
+
+.admin-inline-stacked-fields {
+  padding: var(--admin-spacing-sm) var(--admin-spacing-base);
+}
+
+.admin-inline-add-row {
+  padding: var(--admin-spacing-sm) var(--admin-spacing-base);
+  background-color: var(--admin-bg-alt);
+  border-top: 1px solid var(--admin-border-light);
+}
+
+.admin-inline-add-row:empty {
+  display: none;
+}
+
+.admin-inline-errorlist {
+  margin-bottom: var(--admin-spacing-xs);
+}
+
+/* =========================================================================
  * btn-default (used for Search, Go, etc.)
  * ========================================================================= */
 

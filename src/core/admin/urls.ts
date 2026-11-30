@@ -14,7 +14,7 @@ import { conf, isSettingsConfigured } from "../conf.ts";
 import { getBackend, hasBackend } from "../db/mod.ts";
 import type { DatabaseBackend } from "../db/mod.ts";
 import type { AdminSite } from "./site.ts";
-import { renderChangeForm } from "./views/changeform_views.ts";
+import { renderChangeForm, renderInlineRow } from "./views/changeform_views.ts";
 import { renderChangeList } from "./views/changelist_views.ts";
 import { renderDashboard } from "./views/dashboard_views.ts";
 import { renderDeleteConfirmation } from "./views/delete_views.ts";
@@ -294,6 +294,25 @@ export function getAdminUrls(
         ),
       );
 
+      // HTMX inline row fragment: <model>/inline-row/
+      urls.push(
+        path(
+          `${modelName}/inline-row/`,
+          (request, params) =>
+            renderInlineRow(
+              {
+                request,
+                params,
+                adminSite: site,
+                backend,
+                settings: resolveSettings(settingsOverride),
+              },
+              modelName,
+            ),
+          { name: `admin:${modelName}_inline_row` },
+        ),
+      );
+
       // Change (detail): <model>/:id/
       urls.push(
         path(
@@ -363,6 +382,11 @@ export function getAdminUrls(
       urls.push(
         path(`${modelName}/add/`, placeholder, {
           name: `admin:${modelName}_add`,
+        }),
+      );
+      urls.push(
+        path(`${modelName}/inline-row/`, placeholder, {
+          name: `admin:${modelName}_inline_row`,
         }),
       );
       urls.push(
