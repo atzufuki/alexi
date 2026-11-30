@@ -1,143 +1,275 @@
 name: Publish to JSR
 
 on:
-  push:
-    tags:
-      - "v*" # Trigger on version tags like v0.6.3
+  release:
+    types: [published]
+
+concurrency:
+  group: publish-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
 
 jobs:
-  publish:
-    runs-on: ubuntu-latest
-
-    permissions:
-      contents: read
-      id-token: write # Required for JSR publishing
-
+  verify:
+    name: Verify Release & Dry-Run (All 6 Packages)
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
-      - name: Checkout
+      - name: Checkout tagged commit
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Get version from tag
-        id: version
+      - name: Guard 1 & 2 — Validate tag format and main ancestry
+        id: meta
+        env:
+          TAG_NAME: ${{ github.event.release.tag_name }}
         run: |
-          # Extract version from tag (remove 'v' prefix)
-          VERSION=${GITHUB_REF_NAME#v}
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-          echo "Publishing version: $VERSION"
+          if ! [[ "$TAG_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Release tag '$TAG_NAME' must match v<semver> (e.g. v0.60.0)."
+            exit 1
+          fi
+
+          VERSION="${TAG_NAME#v}"
+          echo "tag=$TAG_NAME" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Verified tag $TAG_NAME -> version $VERSION"
+
+          # Ensure the released commit is actually on main (never publish from develop or a feature branch)
+          git fetch origin main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::Refusing to publish: tagged commit $(git rev-parse --short HEAD) is NOT on main."
+            exit 1
+          fi
+          echo "Verified commit $(git rev-parse --short HEAD) is on main."
 
       - name: Setup Deno
         uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
 
-      - name: Verify formatting
-        run: deno fmt --check
+      - name: Guard 3 & 4 — Verify synchronized versions & pure-TS core
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          deno eval '
+            import { parse } from "jsr:@std/jsonc@^1.0.0";
+            const expected = Deno.env.get("VERSION")!;
+            const manifests = [
+              "deno.json",
+              "src/core/deno.jsonc",
+              "src/restframework/deno.jsonc",
+              "src/db-postgres/deno.jsonc",
+              "src/db-sqlite/deno.jsonc",
+              "src/bundler/deno.jsonc",
+              "src/create/deno.jsonc",
+            ];
+            for (const path of manifests) {
+              const data = parse(await Deno.readTextFile(path)) as {
+                version?: string;
+                imports?: Record<string, string>;
+              };
+              if (data.version !== expected) {
+                console.error(`Version mismatch in ${path}: expected ${expected}, found ${data.version}`);
+                Deno.exit(1);
+              }
+              if (path === "src/core/deno.jsonc") {
+                const disallowed = Object.keys(data.imports ?? {}).filter((k) => k !== "@std/path");
+                if (disallowed.length > 0) {
+                  console.error("@alexi/core pure-TS invariant violated:", disallowed);
+                  Deno.exit(1);
+                }
+              }
+            }
+            const versionTs = await Deno.readTextFile("src/create/version.ts");
+            if (!versionTs.includes(`export const VERSION = "${expected}";`)) {
+              console.error(`src/create/version.ts does not match expected version ${expected}`);
+              Deno.exit(1);
+            }
+            console.log(`All 6 packages and src/create/version.ts match ${expected}.`);
+          '
 
-      - name: Run linter
-        run: deno lint
-
-      - name: Run unit tests
-        run: deno task test:unit
+      - name: Guard 5 — Format, lint, typecheck & unit tests
+        run: |
+          deno fmt --check
+          deno lint
+          deno task check
+          deno task test:unit
 
       - name: Cache Deno dependencies for E2E
-        run: deno cache --unstable-kv src/create/tests/posts_e2e_test.ts
+        run: deno cache --unstable-kv src/create/tests/posts_e2e_test.ts src/core/admin/tests/admin_e2e_test.ts
 
       - name: Install Playwright browsers
-        run: deno run -A npm:playwright install chromium
+        run: |
+          PW_VERSION=$(deno eval '
+            const lock = JSON.parse(await Deno.readTextFile("deno.lock"));
+            const key = Object.keys(lock.npm ?? {}).find((k) => k.startsWith("playwright@"));
+            console.log(key ? key.slice("playwright@".length) : "latest");
+          ')
+          echo "Installing Playwright Chromium for playwright@${PW_VERSION}..."
+          npx --yes "playwright@${PW_VERSION}" install chromium
 
-      - name: Run E2E tests
-        run: deno task test:e2e
+      - name: Run Admin & Scaffold E2E tests
+        run: |
+          deno task test:admin:e2e
+          deno task test:e2e
         env:
           HEADLESS: "true"
 
-      - name: Publish packages
+      - name: Guard 6 — All-or-nothing JSR publish dry-run (6 packages)
         run: |
-          echo "## Publishing to JSR" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "**Version:** ${{ steps.version.outputs.version }}" >> $GITHUB_STEP_SUMMARY
-          echo "**Tag:** ${{ github.ref_name }}" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "### Published Packages" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
+          for dir in src/core src/restframework src/db-postgres src/db-sqlite src/bundler src/create; do
+            echo "=== Dry-run: $dir ==="
+            (cd "$dir" && deno publish --dry-run)
+          done
+
+  publish:
+    name: Publish 6 Packages to JSR
+    needs: verify
+    runs-on: ubuntu-latest
+    environment:
+      name: jsr-production
+      url: https://jsr.io/@alexi
+    permissions:
+      contents: read
+      id-token: write # Required for JSR OIDC publishing
+    steps:
+      - name: Checkout tagged commit
+        uses: actions/checkout@v4
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Publish packages in topological order
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          {
+            echo "## Published to JSR"
+            echo ""
+            echo "**Version:** \`${VERSION}\`"
+            echo "**Tag:** \`${TAG}\`"
+            echo ""
+            echo "### Packages"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
 
           SUCCESS_COUNT=0
           FAIL_COUNT=0
 
           publish_package() {
             local PKG_DIR="$1"
-            local PKG_PATH="$PKG_DIR/deno.jsonc"
+            local PKG_PATH="${PKG_DIR}/deno.jsonc"
             if [ ! -f "$PKG_PATH" ]; then
-              PKG_PATH="$PKG_DIR/deno.json"
+              PKG_PATH="${PKG_DIR}/deno.json"
             fi
 
             local PKG_NAME
             PKG_NAME=$(jq -r '.name' "$PKG_PATH")
 
-            echo "Publishing $PKG_NAME from $PKG_DIR..."
+            echo "Publishing ${PKG_NAME}@${VERSION} from ${PKG_DIR}..."
 
             local MAX_ATTEMPTS=5
             local ATTEMPT=0
-            local OUTPUT
-            local EXIT_CODE
+            local OUTPUT=""
+            local EXIT_CODE=1
 
-            while [ $ATTEMPT -lt $MAX_ATTEMPTS ]; do
+            while [ "$ATTEMPT" -lt "$MAX_ATTEMPTS" ]; do
               ATTEMPT=$((ATTEMPT + 1))
               set +e
-              OUTPUT=$(cd "$PKG_DIR" && deno publish --allow-dirty --allow-slow-types --no-check 2>&1)
+              OUTPUT=$(cd "$PKG_DIR" && deno publish 2>&1)
               EXIT_CODE=$?
               set -e
 
               echo "$OUTPUT"
 
-              if [ $EXIT_CODE -eq 0 ]; then
-                echo "- ✅ $PKG_NAME" >> $GITHUB_STEP_SUMMARY
+              if [ "$EXIT_CODE" -eq 0 ]; then
+                echo "- ✅ \`${PKG_NAME}@${VERSION}\`" >> "$GITHUB_STEP_SUMMARY"
                 SUCCESS_COUNT=$((SUCCESS_COUNT + 1))
                 return 0
               fi
 
-              # If the error is a missing dependency, wait and retry
               if echo "$OUTPUT" | grep -q "unresolvable 'jsr:' dependency"; then
-                echo "  Dependency not yet available, retrying in 15s (attempt $ATTEMPT/$MAX_ATTEMPTS)..."
+                echo "  Waiting 15s for JSR index to propagate @alexi/core@${VERSION} (attempt ${ATTEMPT}/${MAX_ATTEMPTS})..."
                 sleep 15
               else
                 break
               fi
             done
 
-            echo "- ❌ $PKG_NAME (exit code: $EXIT_CODE)" >> $GITHUB_STEP_SUMMARY
-            echo "  Error: $OUTPUT" >> $GITHUB_STEP_SUMMARY
+            echo "- ❌ \`${PKG_NAME}@${VERSION}\` (exit code: ${EXIT_CODE})" >> "$GITHUB_STEP_SUMMARY"
             FAIL_COUNT=$((FAIL_COUNT + 1))
+            return 1
           }
 
-          # Publish in explicit topological dependency order.
-          # Each package must be listed AFTER all packages it depends on.
-          # Layer 0 — Primitives (no @alexi/* deps)
-          publish_package "src/types"
-          publish_package "src/urls"
-          # Layer 1 — Data & Transport (depend on types/urls)
-          publish_package "src/middleware"
-          publish_package "src/mail"
-          publish_package "src/db"
-          publish_package "src/views"
-          publish_package "src/storage"
-          # Layer 2 — Application Logic (depend on layer 0/1)
-          # @alexi/core depends on @alexi/storage — must come after storage
-          publish_package "src/core"
-          publish_package "src/staticfiles"
-          publish_package "src/auth"
-          publish_package "src/restframework"
-          # Layer 3+ — Runtime Hosts & Infrastructure
-          publish_package "src/webui"
-          publish_package "src/admin"
-          publish_package "src/capacitor"
-          publish_package "src/create"
-
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "---" >> $GITHUB_STEP_SUMMARY
-          echo "**Summary:** $SUCCESS_COUNT succeeded, $FAIL_COUNT failed" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "[View on JSR](https://jsr.io/@alexi)" >> $GITHUB_STEP_SUMMARY
-
-          if [ $FAIL_COUNT -gt 0 ]; then
+          # Layer 0 — Pure-TS core (must succeed before publishing downstream packages)
+          if ! publish_package "src/core"; then
+            echo "::error::@alexi/core failed to publish; aborting downstream packages."
             exit 1
+          fi
+
+          # Layer 1 — Addon packages depending downward on @alexi/core
+          publish_package "src/restframework" || true
+          publish_package "src/db-postgres" || true
+          publish_package "src/db-sqlite" || true
+          publish_package "src/bundler" || true
+          publish_package "src/create" || true
+
+          {
+            echo ""
+            echo "---"
+            echo "**Summary:** ${SUCCESS_COUNT} succeeded, ${FAIL_COUNT} failed"
+            echo ""
+            echo "[View @alexi on JSR](https://jsr.io/@alexi)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$FAIL_COUNT" -gt 0 ]; then
+            exit 1
+          fi
+
+  sync-develop:
+    name: Back-Merge main → develop
+    needs: [verify, publish]
+    if: success()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Sync main back into develop
+        run: |
+          if ! git ls-remote --exit-code --heads origin develop >/dev/null 2>&1; then
+            echo "No develop branch found; skipping back-merge."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -B develop origin/develop
+          if git merge --no-edit origin/main && git push origin develop; then
+            echo "Synced origin/main into develop cleanly."
+          else
+            git merge --abort 2>/dev/null || true
+            echo "::warning::Automatic back-merge to develop could not complete directly; opening a sync PR."
+            gh pr create \
+              --base develop \
+              --head main \
+              --title "chore: sync develop with release v${VERSION}" \
+              --body "Automated back-merge of \`main\` into \`develop\` after publishing \`v${VERSION}\`." || true
           fi

@@ -1,0 +1,131 @@
+name: Prepare Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Target SemVer version to release (e.g. 0.60.0)"
+        required: true
+        type: string
+      base_branch:
+        description: "Source branch to cut the release from"
+        required: true
+        default: "develop"
+        type: choice
+        options:
+          - develop
+          - main
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  prepare:
+    name: Prepare Release PR
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.version }}
+      BASE_BRANCH: ${{ inputs.base_branch }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Validate version format
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid SemVer version '$VERSION'. Expected e.g. 0.60.0 or 0.60.0-rc.1 (without leading 'v')."
+            exit 1
+          fi
+          echo "Target version: $VERSION (from $BASE_BRANCH)"
+
+      - name: Checkout source branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.base_branch }}
+          fetch-depth: 0
+
+      - name: Check tag and release branch availability
+        run: |
+          if git rev-parse "refs/tags/v${VERSION}" >/dev/null 2>&1; then
+            echo "::error::Tag v${VERSION} already exists. JSR versions are immutable — choose a higher version."
+            exit 1
+          fi
+          if git ls-remote --exit-code --heads origin "release/${VERSION}" >/dev/null 2>&1; then
+            echo "::error::Branch release/${VERSION} already exists on origin. Delete or reuse it manually."
+            exit 1
+          fi
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Create release branch and bump versions
+        run: |
+          git checkout -b "release/${VERSION}"
+
+          # Update version in root deno.json
+          jq --arg v "$VERSION" '.version = $v' deno.json > deno.json.tmp
+          mv deno.json.tmp deno.json
+
+          # Sync all 6 subpackage manifests, internal @alexi/* ranges, src/create/version.ts, and deno.lock
+          deno task version:sync
+
+          # Normalize formatting on updated manifests and version file
+          deno fmt deno.json src/*/deno.jsonc src/create/version.ts
+
+      - name: Verify formatting, lint, typecheck, tests, and publish dry-run
+        run: |
+          deno fmt --check
+          deno lint
+          deno task check
+          deno task test:unit
+          for dir in src/core src/restframework src/db-postgres src/db-sqlite src/bundler src/create; do
+            echo "=== Dry-run: $dir ==="
+            (cd "$dir" && deno publish --dry-run --allow-dirty)
+          done
+
+      - name: Commit and push release branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add deno.json deno.lock src/*/deno.jsonc src/create/version.ts
+          git commit -m "chore(release): prepare v${VERSION}"
+          git push -u origin "release/${VERSION}"
+
+      - name: Open Release PR targeting main
+        run: |
+          PR_BODY=$(cat <<EOF
+          ## Release \`v${VERSION}\`
+
+          Prepared automatically from \`${BASE_BRANCH}\` by **Prepare Release** workflow.
+
+          ### Included Changes
+          - Bumped root \`deno.json\` and all 6 workspace packages (\`@alexi/core\`, \`@alexi/restframework\`, \`@alexi/db-postgres\`, \`@alexi/db-sqlite\`, \`@alexi/bundler\`, \`@alexi/create\`) to \`${VERSION}\`
+          - Updated \`src/create/version.ts\` and regenerated \`deno.lock\`
+          - Verified \`deno fmt --check\`, \`deno lint\`, \`deno task check\`, \`deno task test:unit\`, and \`deno publish --dry-run\` across all 6 packages
+
+          ### Next Steps to Publish
+          1. Review this PR diff and confirm all CI checks (including E2E) pass on \`main\`.
+          2. Merge this PR into \`main\`.
+          3. Create and publish a **GitHub Release** with tag \`v${VERSION}\` targeting \`main\`.
+          4. Approve the \`jsr-production\` deployment gate in GitHub Actions to publish all 6 packages to JSR and auto-sync \`main\` → \`develop\`.
+          EOF
+          )
+
+          if PR_URL=$(gh pr create \
+            --base main \
+            --head "release/${VERSION}" \
+            --title "chore(release): v${VERSION}" \
+            --body "$PR_BODY" 2>&1); then
+            echo "Opened Release PR: $PR_URL"
+            echo "### Release PR Created" >> "$GITHUB_STEP_SUMMARY"
+            echo "- PR: $PR_URL" >> "$GITHUB_STEP_SUMMARY"
+            echo "- Branch: \`release/${VERSION}\` → \`main\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::Branch release/${VERSION} was pushed, but automatic PR creation failed (enable 'Allow GitHub Actions to create and approve pull requests' in repository settings)."
+            echo "$PR_URL"
+            echo "### Release Branch Pushed (Open PR Manually)" >> "$GITHUB_STEP_SUMMARY"
+            echo "- Branch: \`release/${VERSION}\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "- Open PR: https://github.com/${GITHUB_REPOSITORY}/compare/main...release/${VERSION}?expand=1" >> "$GITHUB_STEP_SUMMARY"
+          fi

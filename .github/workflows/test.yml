@@ -2,12 +2,20 @@ name: Tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
-    branches: [main]
+    branches: [main, develop]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
-  lint:
+  lint-and-check:
+    name: Format, Lint & Typecheck
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -21,10 +29,30 @@ jobs:
       - name: Verify formatting
         run: deno fmt --check
 
-      - name: Run linter
+      - name: Run linter (includes no-slow-types)
         run: deno lint
 
+      - name: Type-check workspace exports
+        run: deno task check
+
+      - name: Enforce @alexi/core pure-TS dependency invariant
+        run: |
+          deno eval '
+            import { parse } from "jsr:@std/jsonc@^1.0.0";
+            const manifest = parse(await Deno.readTextFile("src/core/deno.jsonc")) as {
+              imports?: Record<string, string>;
+            };
+            const keys = Object.keys(manifest.imports ?? {});
+            const disallowed = keys.filter((k) => k !== "@std/path");
+            if (disallowed.length > 0) {
+              console.error("@alexi/core must stay 100% pure TS (@std/path only). Found:", disallowed);
+              Deno.exit(1);
+            }
+            console.log("Verified @alexi/core imports:", keys);
+          '
+
   unit-tests:
+    name: Unit Tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -38,8 +66,28 @@ jobs:
       - name: Run unit tests
         run: deno task test:unit
 
-  e2e-tests:
+  publish-dry-run:
+    name: JSR Publish Dry-Run (6 Packages)
     runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Dry-run publish all 6 packages
+        run: |
+          for dir in src/core src/restframework src/db-postgres src/db-sqlite src/bundler src/create; do
+            echo "=== Dry-run: $dir ==="
+            (cd "$dir" && deno publish --dry-run)
+          done
+
+  e2e-tests:
+    name: E2E Tests (Admin & Scaffold)
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Checkout
@@ -50,13 +98,25 @@ jobs:
         with:
           deno-version: v2.x
 
-      - name: Cache Deno dependencies
-        run: deno cache --unstable-kv src/create/tests/posts_e2e_test.ts
+      - name: Cache Deno dependencies for E2E
+        run: deno cache --unstable-kv src/create/tests/posts_e2e_test.ts src/core/admin/tests/admin_e2e_test.ts
 
       - name: Install Playwright browsers
-        run: deno run -A npm:playwright install chromium
+        run: |
+          PW_VERSION=$(deno eval '
+            const lock = JSON.parse(await Deno.readTextFile("deno.lock"));
+            const key = Object.keys(lock.npm ?? {}).find((k) => k.startsWith("playwright@"));
+            console.log(key ? key.slice("playwright@".length) : "latest");
+          ')
+          echo "Installing Playwright Chromium for playwright@${PW_VERSION}..."
+          npx --yes "playwright@${PW_VERSION}" install chromium
 
-      - name: Run E2E tests
+      - name: Run Admin E2E tests
+        run: deno task test:admin:e2e
+        env:
+          HEADLESS: "true"
+
+      - name: Run Scaffold & Posts E2E tests
         run: deno task test:e2e
         env:
           HEADLESS: "true"

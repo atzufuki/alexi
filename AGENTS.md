@@ -9,9 +9,10 @@
 > 2. **NEVER touch `main`:** Do NOT commit to, push to, merge into, or open PRs
 >    targeting `main`. `main` holds the current production release.
 > 3. **NEVER publish to JSR:** Do NOT run `deno publish`, do NOT create release
->    tags (`v*`), and do NOT bump/sync release versions.
->    `.github/workflows/publish.yml` triggers on `v*` tags, so never push
->    version tags unless explicitly instructed for a release.
+>    tags (`v*`) or GitHub Releases, and do NOT bump/sync release versions.
+>    Releases are cut strictly from `main` via
+>    `.github/workflows/release-prepare.yml` and
+>    `.github/workflows/publish.yml`.
 
 ---
 
