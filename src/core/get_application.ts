@@ -28,6 +28,8 @@ import { registerStaticAppPath } from "./staticfiles/finders.ts";
 import { registerTemplateDir } from "./views/mod.ts";
 import { configureStorages, setStorage } from "./storage/mod.ts";
 import type { Storage, StoragesConfig } from "./storage/mod.ts";
+import { configureCaches } from "./cache/mod.ts";
+import type { BaseCache, CacheEntry, CachesConfig } from "./cache/mod.ts";
 import { configureMailSettings } from "./mail/mod.ts";
 import type { EmailBackendSpec } from "./mail/mod.ts";
 import type { SessionBackendSpec } from "./sessions/types.ts";
@@ -36,6 +38,7 @@ export type { Middleware, MiddlewareClass } from "./middleware/mod.ts";
 export type { URLPattern } from "./urls/mod.ts";
 export type { AppConfig, InstalledApp, TemplatesConfig } from "./apps/mod.ts";
 export type { Storage, StoragesConfig } from "./storage/mod.ts";
+export type { BaseCache, CacheEntry, CachesConfig } from "./cache/mod.ts";
 
 // =============================================================================
 // Types
@@ -207,6 +210,23 @@ export interface GetApplicationSettings {
    * @deprecated Use Django 4.2+ `STORAGES = { default: ... }` instead.
    */
   DEFAULT_FILE_STORAGE?: Storage;
+
+  /**
+   * Django-style `CACHES` configuration mapping cache aliases (`default`,
+   * `throttles`, etc.) to {@link BaseCache} backend instances or
+   * `{ BACKEND: BaseCache }` descriptors.
+   *
+   * @example
+   * ```ts
+   * import { DenoKVCache, MemoryCache } from "@alexi/core/cache";
+   *
+   * export const CACHES = {
+   *   default: new DenoKVCache({ keyPrefix: "myapp", timeout: 300 }),
+   *   local: { BACKEND: new MemoryCache({ maxEntries: 500 }) },
+   * };
+   * ```
+   */
+  CACHES?: CachesConfig;
 
   /**
    * List of host/domain names that this Alexi site can serve.
@@ -686,6 +706,11 @@ async function _buildApplication(
     configureStorages(settings.STORAGES);
   } else if (settings.DEFAULT_FILE_STORAGE) {
     setStorage(settings.DEFAULT_FILE_STORAGE);
+  }
+
+  // 2b. Initialise cache backends (Django CACHES setting)
+  if (settings.CACHES) {
+    configureCaches(settings.CACHES);
   }
 
   // 3. Configure mail settings so @alexi/core/mail reads from the active settings

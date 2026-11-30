@@ -64,6 +64,8 @@ Alexi v2 therefore mirrors Django's own ecosystem split across **6 packages**:
 │  ./mail          EmailMessage, sendMail, SMTP/console/file/memory  │
 │  ./storage       Storage, FileSystemStorage, MemoryStorage,        │
 │                  S3Storage, FirebaseStorage                        │
+│  ./cache         BaseCache, MemoryCache, DenoKVCache, DummyCache,  │
+│                  CACHES/caches/cache, cachePage, CacheMiddleware   │
 │  ./auth          AbstractBaseUser, AbstractUser, PermissionsMixin, │
 │                  Group/Permission, JWT + Session auth, middleware  │
 │  ./sessions      SessionMiddleware, SignedCookie/DenoKV/DB/Memory, │

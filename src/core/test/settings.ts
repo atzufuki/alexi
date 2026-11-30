@@ -20,6 +20,11 @@ import {
   configureMailSettings,
   getConfiguredMailSettings,
 } from "../mail/settings.ts";
+import {
+  configureCaches,
+  getCacheRegistrySnapshot,
+  restoreCacheRegistrySnapshot,
+} from "../cache/setup.ts";
 
 /**
  * Temporarily override settings in the global `@alexi/core/conf` registry
@@ -78,6 +83,10 @@ export function overrideSettings<T>(
   }
 
   const previousMailSettings = getConfiguredMailSettings();
+  const hasCachesOverride = "CACHES" in overrides;
+  const previousCacheSnapshot = hasCachesOverride
+    ? getCacheRegistrySnapshot()
+    : null;
 
   const merged: Record<string, unknown> = { ...previousSnapshot };
   for (const [key, value] of Object.entries(overrides)) {
@@ -92,6 +101,12 @@ export function overrideSettings<T>(
   if (previousMailSettings !== null) {
     configureMailSettings({ ...previousMailSettings, ...overrides });
   }
+  if (hasCachesOverride) {
+    restoreCacheRegistrySnapshot(new Map());
+    if (overrides.CACHES) {
+      configureCaches(overrides.CACHES);
+    }
+  }
 
   const restore = (): void => {
     if (wasConfigured) {
@@ -100,6 +115,9 @@ export function overrideSettings<T>(
       resetSettings();
     }
     configureMailSettings(previousMailSettings);
+    if (previousCacheSnapshot !== null) {
+      restoreCacheRegistrySnapshot(previousCacheSnapshot);
+    }
   };
 
   try {

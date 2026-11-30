@@ -9,6 +9,7 @@
  * @module @alexi/restframework/views/api_view
  */
 
+import { BaseCache } from "@alexi/core/cache";
 import type { View } from "@alexi/core/urls";
 import type {
   AuthenticatedUser,
@@ -197,6 +198,13 @@ export class APIView {
   throttleRates?: Record<string, string>;
 
   /**
+   * Optional `@alexi/core/cache` backend instance or `CACHES` alias string
+   * applied to throttle instances created by {@link getThrottles} (unless the
+   * throttle class already sets its own `cache` or `cacheAlias`).
+   */
+  throttleCache?: BaseCache | string;
+
+  /**
    * Custom exception handler override for this view.
    * Falls back to the default centralized {@link exceptionHandler}.
    */
@@ -318,6 +326,7 @@ export class APIView {
       return [];
     }
     const rates = this.throttleRates;
+    const throttleCache = this.throttleCache;
     return classes.map((cls) => {
       const throttle = new cls();
       const scopedThrottle = throttle as BaseThrottle & {
@@ -328,6 +337,17 @@ export class APIView {
         const rate = rates[scopedThrottle.scope];
         if (rate) {
           scopedThrottle.setRate(rate);
+        }
+      }
+      if (
+        throttleCache !== undefined &&
+        throttle.cache === undefined &&
+        throttle.cacheAlias === undefined
+      ) {
+        if (throttleCache instanceof BaseCache) {
+          throttle.cache = throttleCache;
+        } else {
+          throttle.cacheAlias = throttleCache;
         }
       }
       return throttle;
@@ -464,15 +484,15 @@ export class APIView {
    * Returns a `429 Too Many Requests` {@link Response} with `Retry-After`
    * header if throttled, or `null` if allowed.
    */
-  checkThrottles(context: ViewSetContext): Response | null {
+  async checkThrottles(context: ViewSetContext): Promise<Response | null> {
     const throttles = this.getThrottles();
 
     for (const throttle of throttles) {
-      if (!throttle.allowRequest(context)) {
-        const retryAfter = throttle.waitTime(context);
+      if (!(await throttle.allowRequest(context))) {
+        const retryAfter = await throttle.waitTime(context);
         const throttledError = new Throttled(retryAfter, throttle.message);
         const handler = this.getExceptionHandler();
-        const response = handler(throttledError, {
+        const response = await handler(throttledError, {
           view: this,
           request: context.request,
           params: context.params,
@@ -481,7 +501,6 @@ export class APIView {
         if (response instanceof Response) {
           return response;
         }
-        // Fallback sync 429 response if a custom handler is async or returns null
         const headers: Record<string, string> = {
           "Content-Type": "application/json",
           ...(throttledError.headers ?? {}),
@@ -598,7 +617,7 @@ export class APIView {
       await this.checkPermissions(context);
 
       // 5. Check throttles after authentication & permissions
-      const throttleResponse = this.checkThrottles(context);
+      const throttleResponse = await this.checkThrottles(context);
       if (throttleResponse) {
         return throttleResponse;
       }

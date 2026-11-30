@@ -112,15 +112,16 @@ and features unique to each ecosystem.
 
 ### Admin, Mail, Storage & Static Files
 
-| Feature                    | Django                      | Alexi v2 | Notes                                                                                                                               |
-| -------------------------- | --------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| Auto-generated Admin       | `admin.site` + autodiscover | ✅       | `admin.site` singleton, `admin.ts` autodiscovery, DTL templates, vendored HTMX                                                      |
-| `ModelAdmin` hooks         | ✅                          | ✅       | `listDisplay`, `listFilter`, `searchFields`, `fieldsets`, `readonlyFields`, `actions`, `has*Permission`, `saveModel`, `deleteModel` |
-| Inline admin models        | ✅                          | ❌       | Planned                                                                                                                             |
-| Email (`@alexi/core/mail`) | ✅                          | ✅       | `EmailMessage`, `sendMail`, SMTP / console / file / memory / dummy backends                                                         |
-| `STORAGES` (Django 4.2+)   | ✅                          | ✅       | Unified `STORAGES = { default, staticfiles }`                                                                                       |
-| Storage backends           | Filesystem (+ pkgs)         | ✅       | `FileSystemStorage`, `MemoryStorage`, `S3Storage`, `FirebaseStorage`                                                                |
-| Static & Media files       | ✅                          | ✅       | `collectstatic`, finders, `StaticFilesMiddleware`, `mediaFilesMiddleware` with `safeJoin`                                           |
+| Feature                       | Django                      | Alexi v2 | Notes                                                                                                                               |
+| ----------------------------- | --------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Auto-generated Admin          | `admin.site` + autodiscover | ✅       | `admin.site` singleton, `admin.ts` autodiscovery, DTL templates, vendored HTMX                                                      |
+| `ModelAdmin` hooks            | ✅                          | ✅       | `listDisplay`, `listFilter`, `searchFields`, `fieldsets`, `readonlyFields`, `actions`, `has*Permission`, `saveModel`, `deleteModel` |
+| Inline admin models           | ✅                          | ❌       | Planned                                                                                                                             |
+| Email (`@alexi/core/mail`)    | ✅                          | ✅       | `EmailMessage`, `sendMail`, SMTP / console / file / memory / dummy backends                                                         |
+| `STORAGES` (Django 4.2+)      | ✅                          | ✅       | Unified `STORAGES = { default, staticfiles }`                                                                                       |
+| Storage backends              | Filesystem (+ pkgs)         | ✅       | `FileSystemStorage`, `MemoryStorage`, `S3Storage`, `FirebaseStorage`                                                                |
+| Caching (`@alexi/core/cache`) | `CACHES` + `@cache_page`    | ✅       | `BaseCache`, `MemoryCache`, `DenoKVCache`, `DummyCache`, `caches`/`cache`, `cachePage`, `CacheMiddleware`, DRF throttle backing     |
+| Static & Media files          | ✅                          | ✅       | `collectstatic`, finders, `StaticFilesMiddleware`, `mediaFilesMiddleware` with `safeJoin`                                           |
 
 ---
 
@@ -154,5 +155,6 @@ and features unique to each ecosystem.
 | `django.contrib.admin`                                  | `admin`, `AdminSite`, `ModelAdmin`, `register` from `@alexi/core/admin`                                                                                               |
 | `django.core.mail`                                      | `sendMail`, `EmailMessage` from `@alexi/core/mail`                                                                                                                    |
 | `django.core.files.storage`                             | `Storage`, `FileSystemStorage`, `S3Storage` from `@alexi/core/storage`                                                                                                |
+| `django.core.cache`                                     | `BaseCache`, `MemoryCache`, `DenoKVCache`, `DummyCache`, `caches`, `cache`, `cachePage`, `CacheMiddleware` from `@alexi/core/cache`                                   |
 | `rest_framework`                                        | `APIView`, `GenericAPIView`, `ModelViewSet`, `ModelSerializer`, `DefaultRouter` from `@alexi/restframework`                                                           |
 | `python manage.py <cmd>`                                | `deno run -A --unstable-kv manage.ts <cmd>`                                                                                                                           |

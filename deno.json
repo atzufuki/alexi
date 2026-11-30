@@ -45,6 +45,7 @@
     "./core/storage/backends/memory": "./src/core/storage/backends/memory.ts",
     "./core/storage/backends/s3": "./src/core/storage/backends/s3.ts",
     "./core/storage/backends/firebase": "./src/core/storage/backends/firebase.ts",
+    "./core/cache": "./src/core/cache/mod.ts",
     "./core/auth": "./src/core/auth/mod.ts",
     "./core/auth/jwt": "./src/core/auth/jwt.ts",
     "./core/auth/models": "./src/core/auth/models/mod.ts",
