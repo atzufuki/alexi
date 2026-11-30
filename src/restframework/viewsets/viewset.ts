@@ -13,6 +13,7 @@ import {
   type ActionType,
   APIView,
   type HttpMethod,
+  setViewMetadata,
   type ViewSetContext,
 } from "../views/api_view.ts";
 
@@ -215,7 +216,10 @@ export function ViewSetMixin<TBase extends APIViewConstructor>(
       // deno-lint-ignore no-explicit-any
       const ViewSetCtor = this as unknown as new () => APIView;
 
-      return async (request: Request, params: Record<string, string>) => {
+      const view: View = async (
+        request: Request,
+        params: Record<string, string>,
+      ) => {
         const method = request.method.toUpperCase() as HttpMethod;
         const actionName = actions[method];
         const allowedMethods = Object.keys(actions);
@@ -239,6 +243,12 @@ export function ViewSetMixin<TBase extends APIViewConstructor>(
 
         return await viewset.dispatch(context, actionName);
       };
+
+      setViewMetadata(view, {
+        viewClass: ViewSetCtor,
+        actions: { ...actions },
+      });
+      return view;
     }
 
     /**

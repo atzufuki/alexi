@@ -428,11 +428,14 @@ export async function renderResponse(
   renderer: BaseRenderer,
   context?: RenderContext,
 ): Promise<Response> {
-  // If already non-JSON (e.g., a redirect or file download), pass through
+  // If already non-JSON (e.g., an HTML page, redirect, or file download) and
+  // either the renderer is JSONRenderer or the response already carries the
+  // negotiated renderer's media type, pass it through without consuming body.
   const contentType = response.headers.get("Content-Type") ?? "";
   if (
     !contentType.includes("application/json") &&
-    renderer instanceof JSONRenderer
+    (renderer instanceof JSONRenderer ||
+      contentType.toLowerCase().includes(renderer.mediaType.toLowerCase()))
   ) {
     return response;
   }

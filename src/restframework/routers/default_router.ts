@@ -12,6 +12,7 @@
 
 import { path, type URLPattern, type View } from "@alexi/core/urls";
 import { HTTP_200_OK, HTTP_405_METHOD_NOT_ALLOWED } from "../status.ts";
+import { setViewMetadata } from "../views/api_view.ts";
 import {
   type ActionMetadata,
   getActions,
@@ -303,6 +304,13 @@ export class SimpleRouter {
   get registry(): ReadonlyArray<RegisteredViewSet> {
     return this._registry;
   }
+
+  /**
+   * Whether generated URLs end with a trailing slash.
+   */
+  get trailingSlash(): boolean {
+    return this._trailingSlash;
+  }
 }
 
 // ============================================================================
@@ -348,7 +356,10 @@ export class DefaultRouter extends SimpleRouter {
     const registry = this._registry;
     const slash = this.slash;
 
-    return async (request: Request, _params: Record<string, string>) => {
+    const view: View = async (
+      request: Request,
+      _params: Record<string, string>,
+    ) => {
       const method = request.method.toUpperCase();
       const allowed = "GET, HEAD, OPTIONS";
 
@@ -409,6 +420,9 @@ export class DefaultRouter extends SimpleRouter {
 
       return Response.json(endpoints, { status: HTTP_200_OK });
     };
+
+    setViewMetadata(view, { isApiRoot: true, excludeFromSchema: true });
+    return view;
   }
 
   /**
