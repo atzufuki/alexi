@@ -12,9 +12,18 @@
  * @module @alexi/create/tests/e2e_utils
  */
 
+import type { ProjectTemplate } from "../args.ts";
+
 // =============================================================================
 // Types
 // =============================================================================
+
+export interface CreateTestProjectOptions {
+  /** Optional `--template` value to pass to the CLI (omit to test default). */
+  template?: ProjectTemplate;
+  /** Whether to patch `deno.jsonc` to use local file:// Alexi imports (default: true). */
+  patchForLocalAlexi?: boolean;
+}
 
 export interface ServerProcess {
   process: Deno.ChildProcess;
@@ -71,8 +80,14 @@ export function generateProjectName(): string {
 export async function createTestProject(
   projectName: string,
   tempDir: string,
+  options: CreateTestProjectOptions = {},
 ): Promise<ScaffoldedProject> {
-  console.log(`[e2e] Creating test project "${projectName}" in ${tempDir}`);
+  const { template, patchForLocalAlexi = true } = options;
+  console.log(
+    `[e2e] Creating test project "${projectName}" in ${tempDir}${
+      template ? ` (template: ${template})` : ""
+    }`,
+  );
 
   const denoPath = Deno.execPath();
 
@@ -85,13 +100,18 @@ export async function createTestProject(
     ? createMainPath.replace(/^\//, "")
     : createMainPath;
 
+  const cliArgs = [
+    "run",
+    "-A",
+    normalizedPath,
+    projectName,
+  ];
+  if (template) {
+    cliArgs.push("--template", template);
+  }
+
   const command = new Deno.Command(denoPath, {
-    args: [
-      "run",
-      "-A",
-      normalizedPath,
-      projectName,
-    ],
+    args: cliArgs,
     cwd: tempDir,
     stdout: "piped",
     stderr: "piped",
@@ -108,7 +128,9 @@ export async function createTestProject(
   console.log(`[e2e] Project created at ${projectPath}`);
 
   // Patch the project to use local Alexi instead of JSR
-  await patchProjectForLocalAlexi(projectPath);
+  if (patchForLocalAlexi) {
+    await patchProjectForLocalAlexi(projectPath);
+  }
 
   return {
     name: projectName,
@@ -194,19 +216,34 @@ async function patchProjectForLocalAlexi(projectPath: string): Promise<void> {
       `${alexiRoot}src/core/mail/backends/memory.ts`,
     "@alexi/core/mail/backends/dummy":
       `${alexiRoot}src/core/mail/backends/dummy.ts`,
-    // Separate ecosystem & host packages
-    "@alexi/restframework": `${alexiRoot}src/restframework/mod.ts`,
-    "@alexi/restframework/authentication":
-      `${alexiRoot}src/restframework/authentication/mod.ts`,
-    "@alexi/bundler": `${alexiRoot}src/bundler/mod.ts`,
-    "@alexi/bundler/commands": `${alexiRoot}src/bundler/commands/mod.ts`,
-    "@alexi/db-postgres": `${alexiRoot}src/db-postgres/mod.ts`,
-    "@alexi/db-sqlite": `${alexiRoot}src/db-sqlite/mod.ts`,
-    "@alexi/webui": `${alexiRoot}src/webui/mod.ts`,
-    "@alexi/webui/launcher": `${alexiRoot}src/webui/launcher.ts`,
-    "@alexi/webui/bindings": `${alexiRoot}src/webui/bindings.ts`,
-    "@alexi/capacitor": `${alexiRoot}src/capacitor/mod.ts`,
   };
+
+  // Optional ecosystem packages — only patch those declared by the project template
+  if ("@alexi/restframework" in config.imports) {
+    localImports["@alexi/restframework"] =
+      `${alexiRoot}src/restframework/mod.ts`;
+    localImports["@alexi/restframework/authentication"] =
+      `${alexiRoot}src/restframework/authentication/mod.ts`;
+  }
+  if ("@alexi/bundler" in config.imports) {
+    localImports["@alexi/bundler"] = `${alexiRoot}src/bundler/mod.ts`;
+    localImports["@alexi/bundler/commands"] =
+      `${alexiRoot}src/bundler/commands/mod.ts`;
+  }
+  if ("@alexi/db-postgres" in config.imports) {
+    localImports["@alexi/db-postgres"] = `${alexiRoot}src/db-postgres/mod.ts`;
+  }
+  if ("@alexi/db-sqlite" in config.imports) {
+    localImports["@alexi/db-sqlite"] = `${alexiRoot}src/db-sqlite/mod.ts`;
+  }
+  if ("@alexi/webui" in config.imports) {
+    localImports["@alexi/webui"] = `${alexiRoot}src/webui/mod.ts`;
+    localImports["@alexi/webui/launcher"] = `${alexiRoot}src/webui/launcher.ts`;
+    localImports["@alexi/webui/bindings"] = `${alexiRoot}src/webui/bindings.ts`;
+  }
+  if ("@alexi/capacitor" in config.imports) {
+    localImports["@alexi/capacitor"] = `${alexiRoot}src/capacitor/mod.ts`;
+  }
 
   // Transitive dependencies required by local Alexi modules
   // These are defined in the Alexi repo's deno.json and must be available
@@ -214,10 +251,13 @@ async function patchProjectForLocalAlexi(projectPath: string): Promise<void> {
   const transitiveDependencies: Record<string, string> = {
     "@std/assert": "jsr:@std/assert@1",
     "@std/path": "jsr:@std/path@1",
-    "esbuild": "npm:esbuild@^0.24.0",
-    "esbuild-deno-loader": "jsr:@luca/esbuild-deno-loader@^0.11.1",
-    "fake-indexeddb": "npm:fake-indexeddb@^6.0.0",
   };
+  if ("@alexi/bundler" in config.imports) {
+    transitiveDependencies["esbuild"] = "npm:esbuild@^0.24.0";
+    transitiveDependencies["esbuild-deno-loader"] =
+      "jsr:@luca/esbuild-deno-loader@^0.11.1";
+    transitiveDependencies["fake-indexeddb"] = "npm:fake-indexeddb@^6.0.0";
+  }
 
   // Update Alexi imports to use local paths
   for (const [key, localPath] of Object.entries(localImports)) {

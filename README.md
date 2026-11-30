@@ -11,7 +11,7 @@ and mobile (Capacitor).
 
 ## Quick Start
 
-Create a new full-stack project in seconds:
+Create a new Django-style Alexi project in seconds:
 
 ```bash
 deno run -A jsr:@alexi/create my-project
@@ -19,15 +19,23 @@ cd my-project
 deno task dev
 ```
 
-This scaffolds a full-stack Posts application with:
+By default, `@alexi/create` generates a clean **minimal** starter project (just
+like `django-admin startproject`) with `@alexi/core`, `/admin/` pre-mounted, and
+a built-in welcome page at `http://localhost:8000/` when `DEBUG = true`. Add
+your first app anytime with `deno run -A manage.ts startapp myapp`.
 
-- **Server** — SSR + REST API on `http://localhost:8000`
-- **Service Worker** — shared DTL templates rendered in the browser via
-  offline-capable SW
-- **Admin panel** — auto-generated Django-style admin at `/admin/`
-- **Desktop** — native window via `deno task webui`
-- **Mobile** — iOS/Android via `deno task mobile:ios` /
-  `deno task mobile:android`
+Prefer a pre-wired starter? Pass `--template` (`-t`):
+
+| Template            | Description                                                                          |
+| ------------------- | ------------------------------------------------------------------------------------ |
+| `minimal` (default) | Clean Django-style project skeleton (`@alexi/core` only, `/admin/`, welcome page)    |
+| `api`               | REST API starter (`@alexi/core` + `@alexi/restframework`, `/admin/`, `/api/health/`) |
+| `posts`             | Full-stack Posts showcase (SSR + DRF + Service Worker + WebUI + Capacitor)           |
+
+```bash
+deno run -A jsr:@alexi/create my-api --template api
+deno run -A jsr:@alexi/create my-blog --template posts
+```
 
 ## Package Architecture (v2)
 
@@ -307,36 +315,25 @@ export class ArticleViewSet extends ModelViewSet {
 
 ## Project Structure
 
-Running `deno run -A jsr:@alexi/create my-project` creates a Django-aligned
-unified project:
+Running `deno run -A jsr:@alexi/create my-project` creates a minimal
+Django-aligned project ready for `deno task dev` and `manage.ts startapp`:
 
 ```text
 my-project/
 ├── manage.ts                    # Management CLI entry point
-├── deno.jsonc                   # Tasks, import map & compiler options
-├── project/
-│   ├── settings.ts              # Development settings (DATABASES, STORAGES, etc.)
-│   ├── production.ts            # Production settings (Deno Deploy)
-│   ├── urls.ts                  # Root URL configuration (mounts /admin/ + app)
-│   ├── http.ts                  # Production HTTP entrypoint (`deno serve`)
-│   ├── webui.ts                 # Desktop WebUI entrypoint
-│   └── capacitor.ts             # Mobile Capacitor entrypoint
-└── src/
-    └── my-project/              # Unified app
-        ├── mod.ts               # AppConfig & module exports
-        ├── admin.ts             # AdminSite & ModelAdmin registrations
-        ├── models.ts            # ORM models (UserModel, PostModel)
-        ├── serializers.ts       # REST serializers
-        ├── viewsets.ts          # REST viewsets
-        ├── urls.ts              # App URL routing
-        ├── views.ts             # Class-based & function views
-        ├── templates/           # Shared DTL templates (SSR + Service Worker)
-        ├── migrations/          # Schema migrations (`Migration` subclasses)
-        ├── tests/               # Unit & integration tests
-        ├── static/              # Built static output
-        ├── assets/              # Frontend TypeScript entry points
-        └── workers/             # Service Worker app (offline-capable)
+├── deno.jsonc                   # Tasks, import map (@alexi/core) & compiler options
+├── .gitignore
+├── README.md
+└── project/
+    ├── settings.ts              # Development settings (DEBUG = true, DATABASES, STORAGES)
+    ├── production.ts            # Production settings (Deno Deploy)
+    ├── urls.ts                  # Root URL configuration (mounts /admin/)
+    └── http.ts                  # Production HTTP entrypoint (`deno serve`)
 ```
+
+Running with `--template posts` adds desktop/mobile host entrypoints and a
+unified full-stack `src/my-project/` app (models, serializers, viewsets, views,
+DTL templates, migrations, tests, assets, and Service Worker).
 
 ## Management Commands
 

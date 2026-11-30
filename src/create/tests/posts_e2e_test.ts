@@ -52,7 +52,9 @@ let apiUrl: string;
 Deno.test.beforeAll(async () => {
   tempDir = await createTempDir();
   const projectName = generateProjectName();
-  project = await createTestProject(projectName, tempDir);
+  project = await createTestProject(projectName, tempDir, {
+    template: "posts",
+  });
 
   apiServer = await startApiServer(project.path, DEFAULT_API_PORT);
   baseUrl = apiServer.baseUrl;

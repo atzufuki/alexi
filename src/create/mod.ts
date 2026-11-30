@@ -34,8 +34,13 @@
  */
 
 // CLI
-export { parseArgs } from "./args.ts";
-export type { CreateArgs } from "./args.ts";
+export {
+  DEFAULT_TEMPLATE,
+  isValidTemplate,
+  parseArgs,
+  VALID_TEMPLATES,
+} from "./args.ts";
+export type { CreateArgs, ProjectTemplate } from "./args.ts";
 
 export { createProject } from "./project.ts";
 export type { ProjectOptions } from "./project.ts";

@@ -4,14 +4,66 @@
  * @module @alexi/create/templates/root/deno_jsonc
  */
 
+import { DEFAULT_TEMPLATE, type ProjectTemplate } from "../../args.ts";
+
 /**
- * Generate deno.jsonc content for a new full-stack project
+ * Generate deno.jsonc content for a new project.
  *
  * @param name - Project name
- * @param version - Alexi framework version (e.g. "0.29.0")
+ * @param version - Alexi framework version (e.g. "0.53.6")
+ * @param template - Project template preset (`minimal`, `api`, or `posts`)
  */
-export function generateDenoJsonc(name: string, version: string): string {
+export function generateDenoJsonc(
+  name: string,
+  version: string,
+  template: ProjectTemplate = DEFAULT_TEMPLATE,
+): string {
   const versionRange = `^${version}`;
+
+  if (template === "minimal") {
+    const config = {
+      tasks: {
+        dev:
+          "deno run -A --unstable-kv manage.ts runserver --settings ./project/settings.ts",
+        serve: "deno serve -A --unstable-kv project/http.ts",
+        test: "deno test -A --unstable-kv",
+        collectstatic:
+          "deno run -A --unstable-kv manage.ts collectstatic --no-input --settings ./project/settings.ts",
+      },
+      imports: {
+        "@alexi/core": `jsr:@alexi/core@${versionRange}`,
+        "@alexi/core/management": `jsr:@alexi/core@${versionRange}/management`,
+      },
+      compilerOptions: {
+        lib: ["deno.ns", "dom", "dom.iterable", "esnext"],
+        strict: true,
+      },
+    };
+    return JSON.stringify(config, null, 2) + "\n";
+  }
+
+  if (template === "api") {
+    const config = {
+      tasks: {
+        dev:
+          "deno run -A --unstable-kv manage.ts runserver --settings ./project/settings.ts",
+        serve: "deno serve -A --unstable-kv project/http.ts",
+        test: "deno test -A --unstable-kv",
+        collectstatic:
+          "deno run -A --unstable-kv manage.ts collectstatic --no-input --settings ./project/settings.ts",
+      },
+      imports: {
+        "@alexi/core": `jsr:@alexi/core@${versionRange}`,
+        "@alexi/core/management": `jsr:@alexi/core@${versionRange}/management`,
+        "@alexi/restframework": `jsr:@alexi/restframework@${versionRange}`,
+      },
+      compilerOptions: {
+        lib: ["deno.ns", "dom", "dom.iterable", "esnext"],
+        strict: true,
+      },
+    };
+    return JSON.stringify(config, null, 2) + "\n";
+  }
 
   const config = {
     tasks: {
