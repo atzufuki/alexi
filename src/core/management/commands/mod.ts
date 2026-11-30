@@ -10,6 +10,9 @@
  */
 
 export { HelpCommand } from "./help.ts";
+export { CheckCommand } from "./check.ts";
+export { DumpdataCommand } from "./dumpdata.ts";
+export { LoaddataCommand } from "./loaddata.ts";
 export { TestCommand } from "./test.ts";
 export type { TestConfig } from "./test.ts";
 export { StartAppCommand } from "./startapp.ts";

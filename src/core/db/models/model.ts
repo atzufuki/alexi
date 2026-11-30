@@ -118,6 +118,8 @@ export interface IndexDefinition {
  * Model metadata options
  */
 export interface ModelMeta {
+  /** Application label this model belongs to (e.g., "blog", "auth") */
+  appLabel?: string;
   /** Database table name */
   dbTable?: string;
   /** Default ordering for queries */
@@ -839,7 +841,11 @@ export abstract class Model {
         const dateField = field as DateField | DateTimeField;
         if (dateField.autoNow) {
           field.set(new Date() as never);
-        } else if (dateField.autoNowAdd && !this._persisted) {
+        } else if (
+          dateField.autoNowAdd &&
+          !this._persisted &&
+          field.get() === null
+        ) {
           field.set(new Date() as never);
         }
       }

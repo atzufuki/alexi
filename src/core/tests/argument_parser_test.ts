@@ -218,6 +218,21 @@ Deno.test("ArgumentParser - parses array type", () => {
   ]);
 });
 
+Deno.test("ArgumentParser - accumulates repeated array flags", () => {
+  const parser = new ArgumentParser();
+  parser.addArgument("--exclude", { type: "array", alias: "-e" });
+
+  const result = parser.parse([
+    "--exclude",
+    "auth",
+    "-e",
+    "sessions,admin",
+    "--exclude=contenttypes",
+  ]);
+
+  assertEquals(result.exclude, ["auth", "sessions", "admin", "contenttypes"]);
+});
+
 // =============================================================================
 // Help Generation Tests
 // =============================================================================

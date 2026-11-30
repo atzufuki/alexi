@@ -130,12 +130,15 @@ export class ArgumentParser implements IArgumentParser {
    */
   parse(args: string[]): ParsedArguments {
     const result: ParsedArguments = { _: [] };
+    const seenArrayArgs = new Set<string>();
     let positionalIndex = 0;
 
     // Apply defaults
     for (const [name, def] of this.arguments) {
       if (def.default !== undefined) {
-        result[name] = def.default;
+        result[name] = Array.isArray(def.default)
+          ? [...def.default]
+          : def.default;
       }
     }
 
@@ -146,10 +149,10 @@ export class ArgumentParser implements IArgumentParser {
 
       if (arg.startsWith("--")) {
         // Long form: --name=value or --name value
-        i = this.parseLongArg(args, i, result);
+        i = this.parseLongArg(args, i, result, seenArrayArgs);
       } else if (arg.startsWith("-") && arg.length > 1) {
         // Short form: -p value or -p=value or -v (boolean)
-        i = this.parseShortArg(args, i, result);
+        i = this.parseShortArg(args, i, result, seenArrayArgs);
       } else {
         // Positional argument
         if (positionalIndex < this.positionalOrder.length) {
@@ -177,6 +180,7 @@ export class ArgumentParser implements IArgumentParser {
     args: string[],
     index: number,
     result: ParsedArguments,
+    seenArrayArgs: Set<string>,
   ): number {
     const arg = args[index];
     let name: string;
@@ -215,7 +219,13 @@ export class ArgumentParser implements IArgumentParser {
     }
 
     const targetName = def?.name ?? name;
-    result[targetName] = this.coerceValue(value, def?.type ?? "string");
+    this.assignParsedValue(
+      result,
+      targetName,
+      value,
+      def?.type ?? "string",
+      seenArrayArgs,
+    );
 
     return index + 1;
   }
@@ -227,6 +237,7 @@ export class ArgumentParser implements IArgumentParser {
     args: string[],
     index: number,
     result: ParsedArguments,
+    seenArrayArgs: Set<string>,
   ): number {
     const arg = args[index];
     let name: string;
@@ -267,9 +278,39 @@ export class ArgumentParser implements IArgumentParser {
     }
 
     const targetName = def?.name ?? resolvedName;
-    result[targetName] = this.coerceValue(value, def?.type ?? "string");
+    this.assignParsedValue(
+      result,
+      targetName,
+      value,
+      def?.type ?? "string",
+      seenArrayArgs,
+    );
 
     return index + 1;
+  }
+
+  /**
+   * Assign a parsed value into the result map, accumulating repeated values
+   * for `array`-typed flags (e.g. `--exclude a --exclude b`).
+   */
+  private assignParsedValue(
+    result: ParsedArguments,
+    targetName: string,
+    rawValue: string,
+    type: ArgumentType,
+    seenArrayArgs: Set<string>,
+  ): void {
+    const coerced = this.coerceValue(rawValue, type);
+    if (type === "array" && Array.isArray(coerced)) {
+      if (seenArrayArgs.has(targetName) && Array.isArray(result[targetName])) {
+        (result[targetName] as unknown[]).push(...coerced);
+      } else {
+        result[targetName] = coerced;
+        seenArrayArgs.add(targetName);
+      }
+      return;
+    }
+    result[targetName] = coerced;
   }
 
   // ===========================================================================

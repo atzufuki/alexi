@@ -84,12 +84,96 @@ export type {
 } from "./types.ts";
 
 // =============================================================================
+// System Check Framework (Django-style django.core.checks)
+// =============================================================================
+
+export {
+  CHECK_LEVEL_NAMES,
+  CheckCritical,
+  checkDatabaseSettings,
+  CheckDebug,
+  CheckError,
+  CheckInfo,
+  CheckLevel,
+  CheckMessage,
+  checkModels,
+  CheckRegistry,
+  checkRegistry,
+  checkSecurityDeploy,
+  checkStorageSettings,
+  checkUrlSettings,
+  CheckWarning,
+  Critical,
+  Debug,
+  Error,
+  getRegisteredChecks,
+  Info,
+  registerBuiltinChecks,
+  registerCheck,
+  resolveCheckLevel,
+  runChecks,
+  runChecksWithSummary,
+  Tags,
+  tagsAvailable,
+  unregisterCheck,
+  Warning,
+} from "./checks/mod.ts";
+export type {
+  CheckContext,
+  CheckFunction,
+  CheckLevelName,
+  CheckLevelValue,
+  CheckMessageOptions,
+  CheckTag,
+  RegisterCheckOptions,
+  RegisteredCheck,
+  RunChecksOptions,
+  RunChecksResult,
+} from "./checks/mod.ts";
+
+// =============================================================================
+// JSON Fixtures (dumpdata / loaddata engine) & Model Discovery
+// =============================================================================
+
+export {
+  buildModelDescriptors,
+  dumpFixtures,
+  loadFixtures,
+  parseFixtureJson,
+  serializeModels,
+  sortModelsByDependencies,
+} from "./fixtures.ts";
+export type {
+  DumpFixturesOptions,
+  FixtureInput,
+  FixtureRecord,
+  LoadFixturesOptions,
+  LoadFixturesResult,
+  ModelDescriptor,
+  NaturalKeyManager,
+  NaturalKeyModel,
+} from "./fixtures.ts";
+
+export {
+  discoverAppModels,
+  flattenDiscoveredModels,
+  isConcreteModel,
+} from "./model_discovery.ts";
+export type {
+  ConcreteModelConstructor,
+  DiscoverModelsOptions,
+} from "./model_discovery.ts";
+
+// =============================================================================
 // Built-in Commands
 // =============================================================================
 
 export {
+  CheckCommand,
+  DumpdataCommand,
   FlushCommand,
   HelpCommand,
+  LoaddataCommand,
   MakemigrationsCommand,
   MigrateCommand,
   RunServerCommand,

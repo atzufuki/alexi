@@ -9,6 +9,9 @@
 import { BaseCommand } from "./base_command.ts";
 import { CommandRegistry, globalRegistry } from "./registry.ts";
 import { HelpCommand } from "./commands/help.ts";
+import { CheckCommand } from "./commands/check.ts";
+import { DumpdataCommand } from "./commands/dumpdata.ts";
+import { LoaddataCommand } from "./commands/loaddata.ts";
 import { TestCommand } from "./commands/test.ts";
 import { StartAppCommand } from "./commands/startapp.ts";
 import { FlushCommand } from "./commands/flush.ts";
@@ -845,6 +848,9 @@ export async function getCliApplication(
  */
 export const alexiManagementCommands: CommandConstructor[] = [
   HelpCommand,
+  CheckCommand,
+  DumpdataCommand,
+  LoaddataCommand,
   RunServerCommand,
   TestCommand,
   StartAppCommand,

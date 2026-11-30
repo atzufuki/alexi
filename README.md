@@ -343,6 +343,9 @@ deno task dev
 deno run -A --unstable-kv manage.ts startapp blog
 deno run -A --unstable-kv manage.ts makemigrations my-project --settings ./project/settings.ts
 deno run -A --unstable-kv manage.ts migrate --settings ./project/settings.ts
+deno run -A --unstable-kv manage.ts check --deploy --settings ./project/production.ts
+deno run -A --unstable-kv manage.ts dumpdata --indent 2 --output fixtures/data.json --settings ./project/settings.ts
+deno run -A --unstable-kv manage.ts loaddata fixtures/data.json --settings ./project/settings.ts
 deno run -A --unstable-kv manage.ts createsuperuser --settings ./project/settings.ts
 deno run -A --unstable-kv manage.ts collectstatic --no-input --settings ./project/settings.ts
 deno run -A --unstable-kv manage.ts bundle --settings ./project/settings.ts
