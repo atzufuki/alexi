@@ -1,8 +1,8 @@
 # Alexi Release Process
 
-This document describes the package layout, versioning policy, and release
-workflow for Alexi (starting with the consolidated 6-package `v0.60.0`
-architecture).
+This document describes the package layout, Git Flow branching model, safety
+gates, and automated release workflow for Alexi (starting with the consolidated
+6-package `v0.60.0` architecture).
 
 ## Package Structure
 
@@ -22,6 +22,17 @@ under the `@alexi` scope:
 > (`@std/path` only). All other packages depend strictly downward on
 > `@alexi/core` (and `@alexi/restframework` depends only on `@alexi/core`).
 
+## Branching Model (Git Flow)
+
+- **`develop`** — Default integration branch for all upcoming features,
+  refactors, and fixes. Every PR targets `develop`.
+- **`main`** — Protected production branch representing the latest published
+  release. Never push directly to `main`; merge only via reviewed Release PRs.
+- **CI (`test.yml`)** — Runs on every push and PR to both `develop` and `main`:
+  formatting, `deno lint` (including `no-slow-types`), `deno task check`,
+  `@alexi/core` pure-TS check, unit tests, Admin & Scaffold E2E tests, and
+  `deno publish --dry-run` across all 6 packages.
+
 ## Versioning Strategy
 
 All workspace packages share a **synchronized version number** using Semantic
@@ -32,94 +43,96 @@ Versioning (`MAJOR.MINOR.PATCH`):
   such as `0.60.0`)
 - `PATCH` — Backward-compatible bug fixes (e.g. `0.60.1`)
 
-## Pre-Release Verification Checklist
+## One-Time GitHub Repository Setup
 
-Before bumping a version or creating a release tag, confirm all checks pass from
-the repository root:
+To enforce all safety locks on GitHub:
 
-- [ ] `deno fmt --check`
-- [ ] `deno lint`
-- [ ] `deno task check`
-- [ ] `deno task test:unit`
-- [ ] `deno task test:scaffold`
-- [ ] `deno task test:e2e`
-- [ ] `deno task test:admin:e2e`
-- [ ] Verify `src/core/deno.jsonc` imports contain only `@std/path` (zero
-      FFI/npm deps)
-- [ ] Update `CHANGELOG.md` and document breaking changes for major releases
+1. **Protect `main`** (_Settings → Branches / Rulesets_): require Pull Requests,
+   require `Tests` workflow checks to pass, and block force-pushes.
+2. **Create the `jsr-production` Environment** (_Settings → Environments_): add
+   yourself under **Required reviewers** so every JSR publish pauses for a
+   1-click manual approval before uploading.
+3. **Allow Actions PR creation** (_Settings → Actions → General → Workflow
+   permissions_): enable _Allow GitHub Actions to create and approve pull
+   requests_ so `release-prepare.yml` can open the Release PR automatically.
+4. **Link all 6 packages on [jsr.io](https://jsr.io/@alexi)** to
+   `atzufuki/alexi` for GitHub OIDC publishing.
 
-## Release Steps
+## Automated Release Steps
 
-> **Important:** Releases are cut from the designated release branch only after
-> explicit maintainer approval. Never push `v*` tags while work is still in
-> progress — `.github/workflows/publish.yml` automatically publishes on `v*`
-> tags.
+> **Safety guarantees:** Pushing a `v*` tag or saving a Draft GitHub Release
+> never triggers publishing. `.github/workflows/publish.yml` runs **only** when
+> a GitHub Release is **published**, verifies the tagged commit is on `main`,
+> verifies all 6 package versions match the tag, runs the full test suite and an
+> all-or-nothing `deno publish --dry-run` across all 6 packages, and waits for
+> manual approval in the `jsr-production` environment before publishing.
 
-### 1. Update Root Version
+### 1. Run the `Prepare Release` Workflow
 
-Edit `version` in the root `deno.json`:
+In GitHub **Actions → Prepare Release → Run workflow**:
 
-```json
-{
-  "name": "@atzufuki/alexi",
-  "version": "0.60.0"
-}
-```
+- **version:** target SemVer without leading `v` (e.g. `0.60.0`)
+- **base_branch:** `develop` (or `main` for hotfixes)
 
-### 2. Synchronize Workspace Versions
+The workflow automatically:
 
-Run the version sync script to update all 6 `src/*/deno.jsonc` manifests,
-internal `@alexi/*` version ranges, and `src/create/version.ts`:
+1. Validates SemVer format and checks that tag `v0.60.0` does not already exist
+2. Creates branch `release/0.60.0`, updates root `deno.json`, runs
+   `deno task version:sync` (updating all 6 `src/*/deno.jsonc`,
+   `src/create/version.ts`, and `deno.lock`), and runs `deno fmt`
+3. Runs `deno fmt --check`, `deno lint`, `deno task check`,
+   `deno task test:unit`, and `deno publish --dry-run` on all 6 packages
+4. Pushes `release/0.60.0` and opens a Release PR targeting `main`
+
+### 2. Review & Merge the Release PR
+
+1. Inspect the PR diff (and optionally update `CHANGELOG.md` on the release
+   branch).
+2. Wait for all `Tests` CI checks (including Admin & Scaffold E2E and dry-run
+   publish) to turn green.
+3. Merge the Release PR into **`main`**.
+
+### 3. Publish a GitHub Release & Approve JSR Deployment
+
+1. In GitHub **Releases → Draft a new release**:
+   - **Tag:** `v0.60.0` (creating the tag on **`main`**)
+   - **Title & Notes:** summarize highlights and link to migration guides
+   - Click **Publish release**
+2. `.github/workflows/publish.yml` runs the `verify` job (all 6 guards: tag
+   format, `main` ancestry, version sync, pure-TS core, full tests + E2E, and
+   all-or-nothing publish dry-run).
+3. Approve the **`jsr-production`** deployment gate in GitHub Actions.
+4. The `publish` job publishes all 6 packages in topological order
+   (`@alexi/core` first, then downstream packages) with zero
+   `--allow-slow-types` overrides.
+5. Once publishing succeeds, `sync-develop` automatically back-merges `main`
+   into `develop` so versions stay synchronized.
+
+## Manual Fallback (Local CLI)
+
+If you ever need to prepare or publish manually from a local checkout:
 
 ```bash
+# 1. Bump version in deno.json, then synchronize all 6 packages + lockfile
 deno task version:sync
-```
+deno fmt
 
-Verify the diff before committing:
+# 2. Verify all gates locally
+deno fmt --check
+deno lint
+deno task check
+deno task test:unit
+deno task test:admin:e2e
+deno task test:e2e
 
-```bash
-git diff
-```
+# 3. Verify dry-run publish for all 6 packages
+for dir in src/core src/restframework src/db-postgres src/db-sqlite src/bundler src/create; do
+  (cd "$dir" && deno publish --dry-run)
+done
 
-### 3. Verify Publish Dry-Run
-
-Run a local dry-run publish across the workspace to verify JSR exports, module
-doc headers, and zero slow-type errors:
-
-```bash
-deno publish --dry-run --allow-dirty
-```
-
-### 4. Commit, Tag, and Push
-
-```bash
-git add -A
-git commit -m "chore: release v0.60.0"
-git tag v0.60.0
-git push origin main
-git push origin v0.60.0
-```
-
-### 5. Automated Publishing (CI)
-
-When a `v*` tag is pushed, `.github/workflows/publish.yml`:
-
-1. Checks out the tagged commit
-2. Runs formatting (`deno fmt --check`), lint (`deno lint`), type-check
-   (`deno task check`), and tests
-3. Publishes all 6 workspace packages to JSR under `@alexi/*` in dependency
-   order (`@alexi/core` first, followed by downstream packages)
-
-## Manual Publishing (Fallback)
-
-If manual publishing is ever needed, publish `@alexi/core` first so downstream
-packages resolve the new version:
-
-```bash
+# 4. Publish @alexi/core first, then downstream packages
 (cd src/core && deno publish)
-
-for dir in src/db-postgres src/db-sqlite src/bundler src/restframework src/create; do
-  echo "Publishing $dir..."
+for dir in src/restframework src/db-postgres src/db-sqlite src/bundler src/create; do
   (cd "$dir" && deno publish)
 done
 ```
@@ -149,19 +162,20 @@ development while JSR resolves published version specifiers for external users.
 ### Package version already published
 
 JSR versions are immutable. Increment the patch version (e.g. `0.60.0` →
-`0.60.1`), run `deno task version:sync`, commit, and push a new tag.
+`0.60.1`) and re-run **Prepare Release**.
 
 ### Permission denied during CI publish
 
 Verify:
 
-1. The GitHub repository is linked to each `@alexi/*` package on JSR
-2. The publish workflow has `id-token: write` permission for OIDC
+1. Each of the 6 `@alexi/*` packages is registered and linked to
+   `atzufuki/alexi` on JSR
+2. The `publish` job has `id-token: write` permission for OIDC
 3. No unexported subpath or slow-type error blocks `deno publish`
 
 ## Notes
 
 - The root `@atzufuki/alexi` package is a workspace container and is NOT
   published to JSR — only the 6 packages under `src/*/` are published.
-- `@alexi/admin` is now integrated as `@alexi/core/admin` and is published as
-  part of `@alexi/core`.
+- `@alexi/admin` is integrated as `@alexi/core/admin` and is published as part
+  of `@alexi/core`.
