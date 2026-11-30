@@ -8,8 +8,10 @@
 
 import { assertEquals, assertMatch, assertStringIncludes } from "@std/assert";
 import { join, toFileUrl } from "@std/path";
+import { LiveReloadHub } from "@alexi/core/management";
 import {
   buildSWBundle,
+  BundleCommand,
   collectTemplatesFromConfig,
   createBinaryAssetsPlugin,
   DEFAULT_ASSET_LOADERS,
@@ -1269,4 +1271,48 @@ Deno.test({
       await Deno.remove(tmpDir, { recursive: true });
     }
   },
+});
+
+// =============================================================================
+// BundleCommand — LiveReloadHub / HMR Integration
+// =============================================================================
+
+Deno.test("BundleCommand: wires into shared LiveReloadHub and broadcasts reload to /hmr clients", async () => {
+  const hub = new LiveReloadHub({
+    bootId: "bundler-boot-1",
+    keepAliveMs: false,
+  });
+  const cmd = new BundleCommand();
+  cmd.setLiveReloadHub(hub);
+
+  const res = cmd.createHmrResponse(new Request("http://localhost:8000/hmr"));
+  assertEquals(res.status, 200);
+  assertStringIncludes(
+    res.headers.get("Content-Type") ?? "",
+    "text/event-stream",
+  );
+  assertEquals(cmd.clientCount, 1);
+  assertEquals(hub.clientCount, 1);
+
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+
+  // Read initial connected event with bootId
+  let initial = "";
+  while (!initial.includes("bundler-boot-1")) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    if (value) initial += decoder.decode(value, { stream: true });
+  }
+  assertStringIncludes(initial, "event: connected\n");
+  assertStringIncludes(initial, '"bootId":"bundler-boot-1"');
+
+  // Broadcast reload through BundleCommand -> delivered via shared hub
+  cmd.broadcastReload();
+  const { value } = await reader.read();
+  assertEquals(decoder.decode(value), "data: reload\n\n");
+
+  await reader.cancel();
+  assertEquals(cmd.clientCount, 0);
+  hub.closeAll();
 });

@@ -19,6 +19,7 @@
 import {
   BaseCommand,
   failure,
+  LiveReloadHub,
   resolveSettingsPath,
   success,
   toImportUrl,
@@ -88,11 +89,6 @@ interface BuildTarget {
    */
   entryNames?: string;
 }
-
-/**
- * HMR client connection controller
- */
-type HmrClient = ReadableStreamDefaultController<Uint8Array>;
 
 /**
  * A discovered template: its Django-style name and source content.
@@ -894,9 +890,14 @@ export class BundleCommand extends BaseCommand {
   private projectRoot: string = Deno.cwd();
 
   /**
-   * HMR clients (for watch mode)
+   * Shared live-reload SSE hub (used in watch mode and runserver integration)
    */
-  private clients: Set<HmrClient> = new Set();
+  private liveReloadHub: LiveReloadHub = new LiveReloadHub();
+
+  /**
+   * Optional external reload hook invoked whenever a rebuild finishes
+   */
+  private onReloadCallback: (() => void) | null = null;
 
   /**
    * File watcher (for watch mode)
@@ -1443,53 +1444,37 @@ export class BundleCommand extends BaseCommand {
   // ===========================================================================
 
   /**
+   * Attach a shared {@link LiveReloadHub} (used by `runserver` so bundler
+   * rebuilds, template/CSS edits, and backend restarts all share one `/hmr`
+   * SSE stream).
+   */
+  setLiveReloadHub(hub: LiveReloadHub): void {
+    this.liveReloadHub = hub;
+  }
+
+  /**
    * Broadcast reload message to all connected HMR clients
    */
   broadcastReload(): void {
-    const msg = new TextEncoder().encode("data: reload\n\n");
-    for (const client of this.clients) {
-      try {
-        client.enqueue(msg);
-      } catch {
-        this.clients.delete(client);
-      }
-    }
-    if (this.clients.size > 0) {
-      this.debug(`Notified ${this.clients.size} HMR clients`, true);
+    const delivered = this.liveReloadHub.broadcastReload();
+    this.onReloadCallback?.();
+    if (delivered > 0) {
+      this.debug(`Notified ${delivered} HMR clients`, true);
     }
   }
 
   /**
-   * Create an HMR SSE response
+   * Create an HMR SSE response backed by {@link LiveReloadHub}
    */
-  createHmrResponse(): Response {
-    let controller: HmrClient;
-    const stream = new ReadableStream<Uint8Array>({
-      start: (c) => {
-        controller = c;
-        this.clients.add(controller);
-        controller.enqueue(new TextEncoder().encode(": connected\n\n"));
-      },
-      cancel: () => {
-        if (controller) this.clients.delete(controller);
-      },
-    });
-
-    return new Response(stream, {
-      headers: {
-        "Content-Type": "text/event-stream",
-        "Cache-Control": "no-cache",
-        "Connection": "keep-alive",
-        "Access-Control-Allow-Origin": "*",
-      },
-    });
+  createHmrResponse(request?: Request): Response {
+    return this.liveReloadHub.createResponse(request);
   }
 
   /**
    * Get number of connected HMR clients
    */
   get clientCount(): number {
-    return this.clients.size;
+    return this.liveReloadHub.clientCount;
   }
 
   // ===========================================================================
@@ -1506,6 +1491,9 @@ export class BundleCommand extends BaseCommand {
    *
    * @param options.settingsPath - Absolute path to the active settings file.
    *   When provided, only the apps from that file are bundled (fixes #169).
+   * @param options.liveReloadHub - Optional shared {@link LiveReloadHub} from
+   *   `runserver` so bundle rebuilds broadcast to the unified `/hmr` endpoint.
+   * @param options.onReload - Optional callback invoked after each rebuild.
    *
    * @returns Promise that resolves after initial bundle completes
    */
@@ -1513,9 +1501,16 @@ export class BundleCommand extends BaseCommand {
     minify?: boolean;
     debug?: boolean;
     settingsPath?: string;
+    liveReloadHub?: LiveReloadHub;
+    onReload?: () => void;
   } = {}): Promise<{ success: boolean; error?: string }> {
     const minify = options.minify ?? false;
     const debug = options.debug ?? false;
+
+    if (options.liveReloadHub) {
+      this.liveReloadHub = options.liveReloadHub;
+    }
+    this.onReloadCallback = options.onReload ?? null;
 
     try {
       // Load settings — restrict to the active settings file when provided
@@ -1586,6 +1581,22 @@ export class BundleCommand extends BaseCommand {
   ): void {
     // Collect all source directories to watch
     const watchDirs: string[] = [];
+    const outputDirs: string[] = [];
+    const seenWatch = new Set<string>();
+
+    const addWatchDir = (dir: string): void => {
+      const normalized = dir.replace(/\\/g, "/").replace(/\/+$/, "");
+      if (seenWatch.has(normalized)) return;
+      try {
+        const stat = Deno.statSync(normalized);
+        if (stat.isDirectory) {
+          seenWatch.add(normalized);
+          watchDirs.push(normalized);
+        }
+      } catch {
+        // Directory doesn't exist, skip
+      }
+    };
 
     for (const target of apps) {
       // Derive watch dir from entryPoint (e.g. "./src/my-app/worker.ts" → "<root>/src/my-app")
@@ -1593,15 +1604,22 @@ export class BundleCommand extends BaseCommand {
       const entryDir = entryRel.includes("/")
         ? entryRel.substring(0, entryRel.lastIndexOf("/"))
         : entryRel;
-      const appDir = `${this.projectRoot}/${entryDir}`;
+      addWatchDir(`${this.projectRoot}/${entryDir}`);
 
-      try {
-        const stat = Deno.statSync(appDir);
-        if (stat.isDirectory) {
-          watchDirs.push(appDir);
+      if (target.templatesDir) {
+        const resolvedTemplates = resolveTemplatesDir(
+          target.templatesDir,
+          this.projectRoot,
+        );
+        if (resolvedTemplates) {
+          addWatchDir(resolvedTemplates);
         }
-      } catch {
-        // Directory doesn't exist, skip
+      }
+
+      const outNorm = target.outputPath.replace(/\\/g, "/");
+      const outDir = outNorm.substring(0, outNorm.lastIndexOf("/"));
+      if (outDir) {
+        outputDirs.push(outDir);
       }
     }
 
@@ -1615,24 +1633,34 @@ export class BundleCommand extends BaseCommand {
 
     // Start watching in background (don't await)
     (async () => {
-      for await (const event of this.watcher!) {
-        // Filter out changes to static/ and bundle files to prevent infinite loop
-        const isSourceChange = event.paths.some((p) => {
-          const isStatic = p.includes("/static/") || p.includes("\\static\\");
-          const isBundle = p.includes("bundle.js") || p.includes("bundle.css");
-          return !isStatic && !isBundle;
-        });
+      try {
+        for await (const event of this.watcher!) {
+          // Filter out changes to static/, outputDirs, and bundle files to prevent infinite loop
+          const isSourceChange = event.paths.some((p) => {
+            const norm = p.replace(/\\/g, "/");
+            const isStatic = norm.includes("/static/");
+            const isBundle = norm.includes("bundle.js") ||
+              norm.includes("bundle.css") ||
+              norm.endsWith("staticfiles.json");
+            const isOutput = outputDirs.some(
+              (dir) => norm === dir || norm.startsWith(`${dir}/`),
+            );
+            return !isStatic && !isBundle && !isOutput;
+          });
 
-        if (!isSourceChange) continue;
+          if (!isSourceChange) continue;
 
-        if (this.debounceTimer) clearTimeout(this.debounceTimer);
-        this.debounceTimer = setTimeout(async () => {
-          console.log("");
-          this.info("File change detected, rebuilding...");
-          const results = await this.bundleApps(apps, options);
-          this.printResults(results);
-          this.broadcastReload();
-        }, 100);
+          if (this.debounceTimer) clearTimeout(this.debounceTimer);
+          this.debounceTimer = setTimeout(async () => {
+            console.log("");
+            this.info("File change detected, rebuilding...");
+            const results = await this.bundleApps(apps, options);
+            this.printResults(results);
+            this.broadcastReload();
+          }, 100);
+        }
+      } catch {
+        // Watcher closed on shutdown.
       }
     })();
   }

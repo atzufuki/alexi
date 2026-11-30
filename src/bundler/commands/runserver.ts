@@ -45,10 +45,25 @@ export class RunServerCommand extends StaticfilesRunServerCommand {
     });
   }
 
+  protected override isBundlerActive(
+    settings: Record<string, unknown>,
+  ): boolean {
+    if (this._noBundle) {
+      return false;
+    }
+
+    if (Deno.env.get("SKIP_BUNDLE") === "1") {
+      return false;
+    }
+
+    const assetfilesDirs = settings.ASSETFILES_DIRS;
+    return Array.isArray(assetfilesDirs) && assetfilesDirs.length > 0;
+  }
+
   protected override async startBundler(
     settings: Record<string, unknown>,
     settingsPath: string,
-  ): Promise<(() => Response) | undefined> {
+  ): Promise<((request?: Request) => Response) | undefined> {
     if (this._noBundle) {
       return undefined;
     }
@@ -72,6 +87,7 @@ export class RunServerCommand extends StaticfilesRunServerCommand {
 
       const result = await bundleCmd.bundleAndWatch({
         settingsPath,
+        liveReloadHub: this.liveReloadHub ?? undefined,
       });
 
       if (!result.success) {
@@ -79,7 +95,7 @@ export class RunServerCommand extends StaticfilesRunServerCommand {
         return undefined;
       }
 
-      return () => bundleCmd.createHmrResponse();
+      return (request?: Request) => bundleCmd.createHmrResponse(request);
     } catch (error) {
       this.warn(`Bundling failed: ${error}`);
       return undefined;

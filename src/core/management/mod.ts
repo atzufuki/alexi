@@ -165,6 +165,45 @@ export type {
 } from "./model_discovery.ts";
 
 // =============================================================================
+// Live-Reload (SSE /hmr) & Backend Auto-Reloader
+// =============================================================================
+
+export {
+  buildLiveReloadScript,
+  DEFAULT_LIVE_RELOAD_ENDPOINT,
+  injectLiveReloadScript,
+  LiveReloadHub,
+  liveReloadMiddleware,
+} from "./live_reload.ts";
+export type {
+  LiveReloadHubOptions,
+  LiveReloadMiddlewareOptions,
+} from "./live_reload.ts";
+
+export {
+  BackendReloader,
+  buildChildCommand,
+  classifyFileChange,
+  collectBackendWatchPaths,
+  collectLiveReloadWatchPaths,
+  DebouncedBatcher,
+  DEFAULT_RELOAD_DEBOUNCE_MS,
+  DEFAULT_STOP_TIMEOUT_MS,
+  extractAssetDirFilters,
+  isActionableFsEventKind,
+  normalizeFsPath,
+  resolveProjectPath,
+  RUNSERVER_CHILD_ENV,
+} from "./reloader.ts";
+export type {
+  BackendReloaderOptions,
+  BuildChildCommandOptions,
+  ChangeClassifierOptions,
+  ChildCommandSpec,
+  FileChangeKind,
+} from "./reloader.ts";
+
+// =============================================================================
 // Built-in Commands
 // =============================================================================
 
