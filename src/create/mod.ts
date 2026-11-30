@@ -50,6 +50,7 @@ export { printHelp, printVersion } from "./help.ts";
 // Root template generators
 export { generateDenoJsonc } from "./templates/root/deno_jsonc.ts";
 export { generateGitignore } from "./templates/root/gitignore.ts";
+export { generateHttpTs } from "./templates/root/http_ts.ts";
 export { generateManageTs } from "./templates/root/manage_ts.ts";
 export { generateReadme } from "./templates/root/readme.ts";
 

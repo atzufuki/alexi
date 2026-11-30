@@ -57,7 +57,7 @@ export class PostViewSet extends ModelViewSet {
    */
   @action({ detail: true, methods: ["POST"] })
   async publish(context: ViewSetContext): Promise<Response> {
-    const post = await this.getObject(context);
+    const post = (await this.getObject(context)) as PostModel;
     post.published.set(true);
     await post.save();
     return Response.json(await new PostSerializer({ instance: post }).data);

@@ -141,9 +141,9 @@ export class ManagementUtility {
    * Register built-in commands (only core commands: help, test)
    *
    * Other commands are provided by their respective modules via INSTALLED_APPS:
-   * - bundle, collectstatic → @alexi/staticfiles
-   * - runserver (desktop) → @alexi/webui
-   * - createsuperuser → @alexi/auth
+   * - collectstatic → @alexi/core/staticfiles
+   * - bundle → @alexi/bundler
+   * - createsuperuser → @alexi/core/auth
    */
   private registerBuiltinCommands(): void {
     // Register help command and set registry reference

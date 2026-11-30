@@ -41,10 +41,10 @@ export const adminSite = new AdminSite({
  */
 @register(PostModel, adminSite)
 export class PostAdmin extends ModelAdmin {
-  listDisplay = ["id", "title", "published", "createdAt"];
-  searchFields = ["title", "content"];
-  listFilter = ["published"];
-  ordering = ["-createdAt"];
+  override listDisplay = ["id", "title", "published", "createdAt"];
+  override searchFields = ["title", "content"];
+  override listFilter = ["published"];
+  override ordering = ["-createdAt"];
 }
 `;
 }

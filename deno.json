@@ -7,8 +7,6 @@
     "./src/db-sqlite",
     "./src/bundler",
     "./src/restframework",
-    "./src/webui",
-    "./src/capacitor",
     "./src/create"
   ],
   "exports": {
@@ -63,12 +61,6 @@
     "./bundler": "./src/bundler/mod.ts",
     "./bundler/commands": "./src/bundler/commands/mod.ts",
     "./restframework": "./src/restframework/mod.ts",
-    "./webui": "./src/webui/mod.ts",
-    "./webui/config": "./src/webui/app.ts",
-    "./webui/launcher": "./src/webui/launcher.ts",
-    "./webui/bindings": "./src/webui/bindings.ts",
-    "./capacitor": "./src/capacitor/mod.ts",
-    "./capacitor/config": "./src/capacitor/app.ts",
     "./create": "./src/create/mod.ts"
   },
   "tasks": {
@@ -81,7 +73,7 @@
     "test:admin:e2e": "deno test -A --unstable-kv --no-check src/core/admin/tests/admin_e2e_test.ts",
     "test:admin:e2e:headed": "HEADLESS=false deno test -A --unstable-kv --no-check src/core/admin/tests/admin_e2e_test.ts",
     "playwright:install": "npx playwright install chromium",
-    "check": "deno check src/**/mod.ts src/core/conf.ts src/core/auth/jwt.ts src/core/admin/urls.ts src/core/admin/introspection.ts src/core/admin/options.ts src/core/admin/templates/mpa/base.ts src/core/mail/backends/smtp.ts src/core/mail/backends/console.ts src/core/mail/backends/file.ts src/core/mail/backends/memory.ts src/core/mail/backends/dummy.ts src/core/storage/backends/filesystem.ts src/core/storage/backends/memory.ts src/core/storage/backends/s3.ts src/core/storage/backends/firebase.ts src/core/db/setup.ts src/db-postgres/migration_schema_editor.ts src/db-sqlite/migration_schema_editor.ts src/webui/launcher.ts src/webui/bindings.ts",
+    "check": "deno check src/**/mod.ts src/core/conf.ts src/core/auth/jwt.ts src/core/admin/urls.ts src/core/admin/introspection.ts src/core/admin/options.ts src/core/admin/templates/mpa/base.ts src/core/mail/backends/smtp.ts src/core/mail/backends/console.ts src/core/mail/backends/file.ts src/core/mail/backends/memory.ts src/core/mail/backends/dummy.ts src/core/storage/backends/filesystem.ts src/core/storage/backends/memory.ts src/core/storage/backends/s3.ts src/core/storage/backends/firebase.ts src/core/db/setup.ts src/db-postgres/migration_schema_editor.ts src/db-sqlite/migration_schema_editor.ts",
     "lint": "deno lint",
     "fmt": "deno fmt",
     "version:sync": "deno run --allow-read --allow-write --allow-run scripts/sync-versions.ts",

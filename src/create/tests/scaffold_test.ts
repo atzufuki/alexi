@@ -92,8 +92,6 @@ Deno.test({
         "README.md",
         "project/http.ts",
         "project/urls.ts",
-        "project/webui.ts",
-        "project/capacitor.ts",
       ];
 
       for (const file of expectedFiles) {
@@ -104,6 +102,13 @@ Deno.test({
         } catch {
           throw new Error(`File ${file} does not exist`);
         }
+      }
+
+      for (const dropped of ["project/webui.ts", "project/capacitor.ts"]) {
+        await assertPathNotFound(
+          `${project.path}/${dropped}`,
+          `Posts template must NOT create ${dropped}`,
+        );
       }
     });
 
@@ -116,18 +121,55 @@ Deno.test({
       );
     });
 
-    await t.step("deno.jsonc has required tasks", async () => {
-      const content = await Deno.readTextFile(`${project.path}/deno.jsonc`);
-      const requiredTasks = ["dev", "test"];
+    await t.step(
+      "deno.jsonc has required tasks and drops webui/capacitor",
+      async () => {
+        const content = await Deno.readTextFile(`${project.path}/deno.jsonc`);
+        const config = JSON.parse(content);
+        const requiredTasks = [
+          "dev",
+          "serve",
+          "test",
+          "bundle",
+          "collectstatic",
+        ];
 
-      for (const task of requiredTasks) {
+        for (const task of requiredTasks) {
+          assertEquals(
+            task in config.tasks,
+            true,
+            `deno.jsonc should have ${task} task`,
+          );
+        }
+
+        for (
+          const droppedTask of [
+            "webui",
+            "build:webui",
+            "mobile:sync",
+            "mobile:ios",
+            "mobile:android",
+          ]
+        ) {
+          assertEquals(
+            droppedTask in config.tasks,
+            false,
+            `deno.jsonc must NOT define ${droppedTask} task`,
+          );
+        }
+
         assertEquals(
-          content.includes(`"${task}"`),
-          true,
-          `deno.jsonc should have ${task} task`,
+          "@alexi/webui" in config.imports,
+          false,
+          "deno.jsonc must NOT import @alexi/webui",
         );
-      }
-    });
+        assertEquals(
+          "@alexi/capacitor" in config.imports,
+          false,
+          "deno.jsonc must NOT import @alexi/capacitor",
+        );
+      },
+    );
 
     await t.step("deno.jsonc has unified import map entries", async () => {
       const content = await Deno.readTextFile(`${project.path}/deno.jsonc`);
@@ -245,15 +287,35 @@ Deno.test({
     );
 
     await t.step(
-      "project/capacitor.ts parses --target flag for mobile tasks",
+      "project/http.ts statically imports defaultSettings for deno desktop / deno compile",
       async () => {
         const content = await Deno.readTextFile(
-          `${project.path}/project/capacitor.ts`,
+          `${project.path}/project/http.ts`,
         );
         assertEquals(
-          content.includes("--target"),
+          content.includes('import * as defaultSettings from "./settings.ts";'),
           true,
-          "capacitor.ts should parse --target flag passed by mobile:ios / mobile:android",
+          "project/http.ts should statically import defaultSettings from ./settings.ts",
+        );
+        assertEquals(
+          content.includes('await import("./settings.ts")'),
+          false,
+          "project/http.ts must NOT dynamically import ./settings.ts",
+        );
+        assertEquals(
+          content.includes("isSettingsConfigured()"),
+          true,
+          "project/http.ts should still respect isSettingsConfigured()",
+        );
+        assertEquals(
+          content.includes('Deno.env.get("ALEXI_SETTINGS_MODULE")'),
+          true,
+          "project/http.ts should still respect ALEXI_SETTINGS_MODULE",
+        );
+        assertEquals(
+          content.includes("getHttpApplication(defaultSettings)"),
+          true,
+          "project/http.ts should pass defaultSettings to getHttpApplication()",
         );
       },
     );
@@ -1126,6 +1188,63 @@ Deno.test({
         assertEquals(result.rootContentType.includes("text/html"), true);
         assertEquals(result.hasWelcome, true);
         assertEquals(result.missingStatus, 404);
+      },
+    );
+
+    await t.step(
+      "project/http.ts still respects ALEXI_SETTINGS_MODULE override with static defaultSettings import",
+      async () => {
+        await Deno.writeTextFile(
+          `${runtimeProject.path}/project/override_settings.ts`,
+          `
+import * as base from "./settings.ts";
+export const DEBUG = false;
+export const SECRET_KEY = base.SECRET_KEY;
+export const DATABASES = base.DATABASES;
+export const STORAGES = base.STORAGES;
+export const INSTALLED_APPS = base.INSTALLED_APPS;
+export const ROOT_URLCONF = base.ROOT_URLCONF;
+export const TEMPLATES = base.TEMPLATES;
+export const MIDDLEWARE = base.MIDDLEWARE;
+`,
+        );
+
+        const cmd = new Deno.Command(Deno.execPath(), {
+          args: [
+            "eval",
+            "--unstable-kv",
+            `
+          const mod = await import("./project/http.ts");
+          const app = mod.default;
+          const rootRes = await app.handler(new Request("http://localhost:8000/"));
+          console.log(JSON.stringify({
+            rootStatus: rootRes.status,
+          }));
+          Deno.exit(0);
+          `,
+          ],
+          cwd: runtimeProject.path,
+          env: {
+            ...Deno.env.toObject(),
+            ALEXI_SETTINGS_MODULE: "./project/override_settings.ts",
+          },
+          stdout: "piped",
+          stderr: "piped",
+        });
+
+        const output = await cmd.output();
+        const stderr = new TextDecoder().decode(output.stderr);
+        assertEquals(
+          output.success,
+          true,
+          `Minimal app failed to boot with ALEXI_SETTINGS_MODULE: ${stderr}`,
+        );
+
+        const stdout = new TextDecoder().decode(output.stdout).trim();
+        const lastLine = stdout.split("\n").pop()!;
+        const result = JSON.parse(lastLine);
+        // DEBUG = false disables the debug welcome page so GET / returns 404
+        assertEquals(result.rootStatus, 404);
       },
     );
 

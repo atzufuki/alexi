@@ -11,7 +11,7 @@ deno run -A jsr:@alexi/create my-project
 # REST API starter (@alexi/core + @alexi/restframework)
 deno run -A jsr:@alexi/create my-api --template api
 
-# Full-stack Posts showcase (SSR + DRF + Service Worker + WebUI + Capacitor)
+# Full-stack Posts showcase (SSR + DRF + Service Worker)
 deno run -A jsr:@alexi/create my-blog --template posts
 ```
 

@@ -26,8 +26,7 @@ You can also pick a starter preset using `--template` / `-t`:
   only, `/admin/`, welcome page)
 - **`api`** — REST API starter (`@alexi/core` + `@alexi/restframework`,
   `/admin/`, `DefaultRouter`, `/api/health/`)
-- **`posts`** — Full-stack Posts showcase (SSR + DRF + Service Worker + WebUI +
-  Capacitor)
+- **`posts`** — Full-stack Posts showcase (SSR + DRF + Service Worker)
 
 ### Quick Start
 
@@ -93,12 +92,10 @@ my-project/
 ├── README.md
 │
 ├── project/                               # Project-level configuration
-│   ├── http.ts                            # Production HTTP entry point (deno serve)
+│   ├── http.ts                            # Production HTTP & desktop entry point (deno serve / deno desktop)
 │   ├── urls.ts                            # Root URL configuration (/admin/ + app)
 │   ├── settings.ts                        # Development settings
-│   ├── production.ts                      # Production settings (Deno Deploy)
-│   ├── webui.ts                           # Desktop WebUI entry point
-│   └── capacitor.ts                       # Mobile Capacitor entry point
+│   └── production.ts                      # Production settings (Deno Deploy)
 │
 └── src/
     └── my-project/                        # Unified full-stack app

@@ -6,8 +6,8 @@ Alexi brings Django's batteries-included architecture to the Deno ecosystem: one
 pure-TypeScript core package (`@alexi/core`) covering ORM, migrations,
 class-based views, Django Template Language (DTL), forms, auth, admin, mail,
 storage, staticfiles, URLs, middleware, and management commands — plus opt-in
-packages for REST APIs, PostgreSQL/SQLite drivers, bundling, desktop (WebUI),
-and mobile (Capacitor).
+packages for REST APIs, PostgreSQL/SQLite drivers, and asset bundling. Native
+desktop packaging works directly via Deno 2.9+'s built-in `deno desktop`.
 
 ## Quick Start
 
@@ -30,7 +30,7 @@ Prefer a pre-wired starter? Pass `--template` (`-t`):
 | ------------------- | ------------------------------------------------------------------------------------ |
 | `minimal` (default) | Clean Django-style project skeleton (`@alexi/core` only, `/admin/`, welcome page)    |
 | `api`               | REST API starter (`@alexi/core` + `@alexi/restframework`, `/admin/`, `/api/health/`) |
-| `posts`             | Full-stack Posts showcase (SSR + DRF + Service Worker + WebUI + Capacitor)           |
+| `posts`             | Full-stack Posts showcase (SSR + DRF + Service Worker)                               |
 
 ```bash
 deno run -A jsr:@alexi/create my-api --template api
@@ -42,7 +42,7 @@ deno run -A jsr:@alexi/create my-blog --template posts
 Like Django's own ecosystem, Alexi ships **one zero-FFI, pure-TypeScript core
 package (`@alexi/core`)** that runs cleanly on Deno, Deno Deploy, and Browser
 Service Workers, alongside focused addon packages for DRF, native database
-drivers, asset bundling, and runtime hosts:
+drivers, asset bundling, and project scaffolding (6 packages total):
 
 | Package                    | Django Equivalent             | Role                                                                                                                                                                                                                                                                       |
 | -------------------------- | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -51,8 +51,6 @@ drivers, asset bundling, and runtime hosts:
 | **`@alexi/db-postgres`**   | `psycopg`                     | PostgreSQL ORM backend & migration schema editor (`npm:pg`)                                                                                                                                                                                                                |
 | **`@alexi/db-sqlite`**     | SQLite driver                 | SQLite ORM backend & migration schema editor (`@db/sqlite`)                                                                                                                                                                                                                |
 | **`@alexi/bundler`**       | `django-vite` / bundler       | `esbuild` client & Service Worker bundling (`ASSETFILES_DIRS`, `bundle` command)                                                                                                                                                                                           |
-| **`@alexi/webui`**         | —                             | Native desktop host via `@webui/deno-webui`                                                                                                                                                                                                                                |
-| **`@alexi/capacitor`**     | —                             | Mobile packaging for iOS and Android                                                                                                                                                                                                                                       |
 | **`@alexi/create`**        | `django-admin startproject`   | Full-stack project scaffolding CLI                                                                                                                                                                                                                                         |
 
 ## Installation
@@ -216,19 +214,22 @@ export const MIDDLEWARE = [
 ];
 ```
 
-### Production HTTP Entrypoint
+### Production HTTP & Desktop Entrypoint
 
 ```ts
 // project/http.ts
 import { getHttpApplication, isSettingsConfigured } from "@alexi/core";
+import * as defaultSettings from "./settings.ts";
 
 export default isSettingsConfigured() || Deno.env.get("ALEXI_SETTINGS_MODULE")
   ? await getHttpApplication()
-  : await getHttpApplication(await import("./settings.ts"));
+  : await getHttpApplication(defaultSettings);
 ```
 
 ```bash
 deno serve -A --unstable-kv project/http.ts
+# Or launch as a native desktop app (Deno 2.9+):
+deno desktop -A --unstable-kv project/http.ts
 ```
 
 Now you have a full REST API & SSR server:
@@ -331,9 +332,9 @@ my-project/
     └── http.ts                  # Production HTTP entrypoint (`deno serve`)
 ```
 
-Running with `--template posts` adds desktop/mobile host entrypoints and a
-unified full-stack `src/my-project/` app (models, serializers, viewsets, views,
-DTL templates, migrations, tests, assets, and Service Worker).
+Running with `--template posts` adds a unified full-stack `src/my-project/` app
+(models, serializers, viewsets, views, DTL templates, migrations, tests, assets,
+and Service Worker).
 
 ## Management Commands
 
@@ -349,9 +350,9 @@ deno run -A --unstable-kv manage.ts bundle --settings ./project/settings.ts
 
 ## Requirements
 
-- Deno 2.0+
+- Deno 2.0+ (Deno 2.9+ for native desktop packaging with `deno desktop`)
 - `--unstable-kv` flag when using the DenoKV backend
-- `--unstable-ffi` flag only when using `@alexi/db-sqlite` or `@alexi/webui`
+- `--unstable-ffi` flag only when using `@alexi/db-sqlite`
 
 ## Documentation
 
@@ -380,8 +381,7 @@ See the [docs/](./docs/) directory for detailed guides:
 - [Static Files](./docs/staticfiles/staticfiles.md)
 - [Authentication](./docs/auth/authentication.md)
 - [Admin Panel](./docs/admin/admin.md)
-- [WebUI (Desktop)](./docs/webui/webui.md)
-- [Capacitor (Mobile)](./docs/capacitor/capacitor.md)
+- [Native Desktop Apps (`deno desktop`)](./docs/desktop.md)
 
 ## License
 

@@ -24,7 +24,7 @@ OPTIONS:
   -t, --template <name>   Project template preset (default: minimal)
                           • minimal  Clean Django-style starter (@alexi/core only)
                           • api      REST API starter (@alexi/core + @alexi/restframework)
-                          • posts    Full-stack Posts showcase (SSR + DRF + SW + WebUI + Capacitor)
+                          • posts    Full-stack Posts showcase (SSR + DRF + Service Worker)
   -h, --help              Show this help message
   -v, --version           Show version number
 

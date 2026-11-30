@@ -44,7 +44,7 @@ ${name}/
     ├── settings.ts           # Development settings (DATABASES, STORAGES, INSTALLED_APPS)
     ├── production.ts         # Production settings (Deno Deploy)
     ├── urls.ts               # Root URL configuration (mounts /admin/)
-    └── http.ts               # Production HTTP entrypoint (\`deno serve\`)
+    └── http.ts               # Production HTTP & desktop entrypoint (\`deno serve\` / \`deno desktop\`)
 \`\`\`
 
 ## Next Steps
@@ -101,7 +101,7 @@ ${name}/
     ├── settings.ts           # Development settings (DATABASES, STORAGES, INSTALLED_APPS)
     ├── production.ts         # Production settings (Deno Deploy)
     ├── urls.ts               # Root URL configuration (/admin/, /api/, /api/health/)
-    └── http.ts               # Production HTTP entrypoint (\`deno serve\`)
+    └── http.ts               # Production HTTP & desktop entrypoint (\`deno serve\` / \`deno desktop\`)
 \`\`\`
 
 ## Next Steps
@@ -155,9 +155,7 @@ ${name}/
 │   ├── settings.ts           # Project settings
 │   ├── production.ts         # Production settings (Deno Deploy)
 │   ├── urls.ts               # Root URL configuration (mounts /admin/ + app)
-│   ├── http.ts               # Production HTTP entrypoint (\`deno serve\`)
-│   ├── webui.ts              # Desktop WebUI entrypoint
-│   └── capacitor.ts          # Mobile Capacitor entrypoint
+│   └── http.ts               # Production HTTP & desktop entrypoint (\`deno serve\` / \`deno desktop\`)
 │
 └── src/
     └── ${name}/              # Unified app

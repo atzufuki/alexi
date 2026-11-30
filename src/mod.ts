@@ -5,18 +5,17 @@
  * packages so applications and exploratory tooling can discover Alexi from a
  * single import. It brings together application setup, the ORM, URL routing,
  * middleware, views, REST framework primitives, admin helpers, staticfiles,
- * desktop integrations, and shared configuration types.
+ * and shared configuration types.
  *
  * This entrypoint is best suited for discovery, prototyping, and broad imports.
  * For production application code, package-specific imports such as
- * `@alexi/core`, `@alexi/db`, `@alexi/restframework`, and `@alexi/views`
- * usually provide clearer intent and smaller dependency surfaces.
+ * `@alexi/core` and `@alexi/restframework` usually provide clearer intent and
+ * smaller dependency surfaces.
  *
  * The export surface includes both current APIs and a few compatibility
  * re-exports where Alexi has moved functionality into more focused packages.
  * Runtime constraints still follow the underlying packages: some exports are
- * browser-safe, some are server-only, and others target desktop or mobile
- * tooling.
+ * browser-safe and others are server-only.
  *
  * @module @alexi
  *
@@ -443,28 +442,6 @@ export type {
   StaticServeOptions,
   StorageOptions,
 } from "./core/staticfiles/mod.ts";
-
-// =============================================================================
-// WebUI (Desktop)
-// =============================================================================
-
-export {
-  appConfig as webuiAppConfig,
-  createDefaultBindings,
-  WebUILauncher,
-} from "./webui/mod.ts";
-
-export type {
-  WebUIBindings,
-  WebUIConfig,
-  WebUILauncherOptions,
-} from "./webui/mod.ts";
-
-// =============================================================================
-// Capacitor (Mobile - placeholder)
-// =============================================================================
-
-export { default as capacitorAppConfig } from "./capacitor/app.ts";
 
 // =============================================================================
 // Types

@@ -18,7 +18,7 @@
 
 Alexi v2 is a **Django-aligned full-stack framework for Deno, written in
 TypeScript**, running across Server (Deno / Deno Deploy), Browser / Service
-Worker, Desktop (WebUI), and Mobile (Capacitor).
+Worker, and Native Desktop (`deno desktop`).
 
 See [docs/architecture-v2.md](./docs/architecture-v2.md) for the full
 architecture specification and phased migration roadmap.
@@ -28,7 +28,8 @@ architecture specification and phased migration roadmap.
 Instead of 15 tightly coupled micro-packages with inverted layering, Alexi v2
 follows Django's own ecosystem split: **one pure-TypeScript batteries-included
 core package (`@alexi/core`)**, plus **separate packages only for DRF,
-heavy/native drivers, build tooling, and runtime hosts**.
+heavy/native drivers, build tooling, and project scaffolding** (6 packages
+total).
 
 | Package                    | Django Ecosystem Equivalent   | Contents / Role                                                                                                                                                                                                                                                                                                                                                  |
 | -------------------------- | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -37,16 +38,13 @@ heavy/native drivers, build tooling, and runtime hosts**.
 | **`@alexi/db-postgres`**   | `psycopg`                     | PostgreSQL ORM backend & migration schema editor (`npm:pg`).                                                                                                                                                                                                                                                                                                     |
 | **`@alexi/db-sqlite`**     | SQLite native driver          | SQLite ORM backend & migration schema editor (`@db/sqlite` FFI).                                                                                                                                                                                                                                                                                                 |
 | **`@alexi/bundler`**       | `django-vite` / asset bundler | `esbuild` + `esbuild-deno-loader` client/SW bundling (`ASSETFILES_DIRS`, `bundle` command).                                                                                                                                                                                                                                                                      |
-| **`@alexi/webui`**         | —                             | Desktop host via `@webui/deno-webui` FFI.                                                                                                                                                                                                                                                                                                                        |
-| **`@alexi/capacitor`**     | —                             | Mobile host packaging (iOS / Android).                                                                                                                                                                                                                                                                                                                           |
 | **`@alexi/create`**        | `django-admin startproject`   | Project scaffolding CLI.                                                                                                                                                                                                                                                                                                                                         |
 
 ### Architectural Invariants
 
 1. **`@alexi/core` stays 100% pure TypeScript:** Never add `npm:pg`,
-   `@db/sqlite`, `esbuild`, `@webui/deno-webui`, or other FFI/native
-   dependencies to `@alexi/core`. It must run cleanly on Deno Deploy and in
-   Browser/Service Workers.
+   `@db/sqlite`, `esbuild`, or other FFI/native dependencies to `@alexi/core`.
+   It must run cleanly on Deno Deploy and in Browser/Service Workers.
 2. **No circular package dependencies:** Every external package depends downward
    on `@alexi/core` (and `@alexi/restframework` may only depend on
    `@alexi/core`).

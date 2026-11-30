@@ -236,14 +236,6 @@ async function patchProjectForLocalAlexi(projectPath: string): Promise<void> {
   if ("@alexi/db-sqlite" in config.imports) {
     localImports["@alexi/db-sqlite"] = `${alexiRoot}src/db-sqlite/mod.ts`;
   }
-  if ("@alexi/webui" in config.imports) {
-    localImports["@alexi/webui"] = `${alexiRoot}src/webui/mod.ts`;
-    localImports["@alexi/webui/launcher"] = `${alexiRoot}src/webui/launcher.ts`;
-    localImports["@alexi/webui/bindings"] = `${alexiRoot}src/webui/bindings.ts`;
-  }
-  if ("@alexi/capacitor" in config.imports) {
-    localImports["@alexi/capacitor"] = `${alexiRoot}src/capacitor/mod.ts`;
-  }
 
   // Transitive dependencies required by local Alexi modules
   // These are defined in the Alexi repo's deno.json and must be available

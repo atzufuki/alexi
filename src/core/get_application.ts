@@ -468,10 +468,11 @@ export interface GetApplicationSettings {
  * @example Deno Deploy / deno serve (project/http.ts)
  * ```ts
  * import { getHttpApplication, isSettingsConfigured } from "@alexi/core";
+ * import * as defaultSettings from "./settings.ts";
  *
  * export default isSettingsConfigured() || Deno.env.get("ALEXI_SETTINGS_MODULE")
  *   ? await getHttpApplication()
- *   : await getHttpApplication(await import("./settings.ts"));
+ *   : await getHttpApplication(defaultSettings);
  * ```
  *
  * @param explicitSettings - Optional settings module/object to configure and use
