@@ -4,11 +4,127 @@
  * @module @alexi/create/templates/root/readme
  */
 
+import { DEFAULT_TEMPLATE, type ProjectTemplate } from "../../args.ts";
+
 /**
- * Generate README.md content for a new project
+ * Generate README.md content for a new project.
+ *
+ * @param name - Project name
+ * @param template - Project template preset (`minimal`, `api`, or `posts`)
  */
-export function generateReadme(name: string): string {
+export function generateReadme(
+  name: string,
+  template: ProjectTemplate = DEFAULT_TEMPLATE,
+): string {
   const appName = toPascalCase(name);
+
+  if (template === "minimal") {
+    return `# ${appName}
+
+A Django-style web project built with [Alexi](https://github.com/atzufuki/alexi).
+
+## Quick Start
+
+\`\`\`bash
+# Start the development server
+deno task dev
+\`\`\`
+
+Open http://localhost:8000 in your browser (and http://localhost:8000/admin/ for the admin panel).
+
+## Project Structure
+
+\`\`\`text
+${name}/
+├── manage.ts                 # Django-style management entry point
+├── deno.jsonc                # Tasks, import map & compiler options
+├── .gitignore
+├── README.md
+└── project/
+    ├── settings.ts           # Development settings (DATABASES, STORAGES, INSTALLED_APPS)
+    ├── production.ts         # Production settings (Deno Deploy)
+    ├── urls.ts               # Root URL configuration (mounts /admin/)
+    └── http.ts               # Production HTTP entrypoint (\`deno serve\`)
+\`\`\`
+
+## Next Steps
+
+Create your first app:
+
+\`\`\`bash
+deno run -A manage.ts startapp myapp
+\`\`\`
+
+Then register \`MyappConfig\` in \`project/settings.ts\` and mount its URLs in \`project/urls.ts\`.
+
+## Testing
+
+\`\`\`bash
+deno task test
+\`\`\`
+
+## Learn More
+
+- [Alexi Documentation](https://github.com/atzufuki/alexi)
+`;
+  }
+
+  if (template === "api") {
+    return `# ${appName}
+
+A Django-style REST API project built with [Alexi](https://github.com/atzufuki/alexi) and \`@alexi/restframework\`.
+
+## Quick Start
+
+\`\`\`bash
+# Start the development server
+deno task dev
+\`\`\`
+
+Endpoints available out of the box:
+
+| Method | Endpoint      | Description            |
+| ------ | ------------- | ---------------------- |
+| GET    | /api/health/  | Health check JSON      |
+| GET    | /api/         | DRF DefaultRouter root |
+| GET    | /admin/       | Admin panel            |
+
+## Project Structure
+
+\`\`\`text
+${name}/
+├── manage.ts                 # Django-style management entry point
+├── deno.jsonc                # Tasks, import map & compiler options
+├── .gitignore
+├── README.md
+└── project/
+    ├── settings.ts           # Development settings (DATABASES, STORAGES, INSTALLED_APPS)
+    ├── production.ts         # Production settings (Deno Deploy)
+    ├── urls.ts               # Root URL configuration (/admin/, /api/, /api/health/)
+    └── http.ts               # Production HTTP entrypoint (\`deno serve\`)
+\`\`\`
+
+## Next Steps
+
+Create your first app:
+
+\`\`\`bash
+deno run -A manage.ts startapp items
+\`\`\`
+
+Then register your ViewSets on the \`DefaultRouter\` in \`project/urls.ts\`.
+
+## Testing
+
+\`\`\`bash
+deno task test
+\`\`\`
+
+## Learn More
+
+- [Alexi Documentation](https://github.com/atzufuki/alexi)
+`;
+  }
 
   return `# ${appName}
 

@@ -27,7 +27,7 @@ import {
 // =============================================================================
 
 Deno.test({
-  name: "Scaffold Tests",
+  name: "Scaffold Tests (--template posts)",
   ...TEST_OPTIONS,
   async fn(t) {
     let tempDir: string;
@@ -39,13 +39,18 @@ Deno.test({
       assertExists(tempDir, "Temp directory should be created");
     });
 
-    await t.step("create project with @alexi/create", async () => {
-      const projectName = generateProjectName();
-      project = await createTestProject(projectName, tempDir);
+    await t.step(
+      "create project with @alexi/create --template posts",
+      async () => {
+        const projectName = generateProjectName();
+        project = await createTestProject(projectName, tempDir, {
+          template: "posts",
+        });
 
-      assertExists(project.path, "Project path should exist");
-      assertEquals(project.name, projectName, "Project name should match");
-    });
+        assertExists(project.path, "Project path should exist");
+        assertEquals(project.name, projectName, "Project name should match");
+      },
+    );
 
     // ==========================================================================
     // Directory Structure Tests
@@ -311,32 +316,34 @@ Deno.test({
     await t.step("generateDenoJsonc produces correct Alexi versions", () => {
       // Test the template generator directly (before e2e patching replaces
       // JSR specifiers with file:// URLs)
-      const raw = generateDenoJsonc("test-app", "1.2.3");
-      const config = JSON.parse(raw);
+      for (const template of ["minimal", "api", "posts"] as const) {
+        const raw = generateDenoJsonc("test-app", "1.2.3", template);
+        const config = JSON.parse(raw);
 
-      // Should not contain old hardcoded 0.18
-      assertEquals(
-        raw.includes("@^0.18"),
-        false,
-        "should not contain old hardcoded @^0.18 versions",
-      );
-
-      // All @alexi/* imports should use ^1.2.3
-      const alexiImports = Object.entries(config.imports).filter(
-        ([key]) => key.startsWith("@alexi/"),
-      );
-      assertEquals(
-        alexiImports.length > 0,
-        true,
-        "should have @alexi/* imports",
-      );
-
-      for (const [key, value] of alexiImports) {
+        // Should not contain old hardcoded 0.18
         assertEquals(
-          (value as string).includes("@^1.2.3"),
-          true,
-          `${key} should use version @^1.2.3, got ${value}`,
+          raw.includes("@^0.18"),
+          false,
+          `(${template}) should not contain old hardcoded @^0.18 versions`,
         );
+
+        // All @alexi/* imports should use ^1.2.3
+        const alexiImports = Object.entries(config.imports).filter(
+          ([key]) => key.startsWith("@alexi/"),
+        );
+        assertEquals(
+          alexiImports.length > 0,
+          true,
+          `(${template}) should have @alexi/* imports`,
+        );
+
+        for (const [key, value] of alexiImports) {
+          assertEquals(
+            (value as string).includes("@^1.2.3"),
+            true,
+            `(${template}) ${key} should use version @^1.2.3, got ${value}`,
+          );
+        }
       }
     });
 
@@ -938,5 +945,380 @@ Deno.test({
     await t.step("cleanup", async () => {
       await cleanupTempDir(tempDir);
     });
+  },
+});
+
+// =============================================================================
+// Minimal Default Template Scaffold Tests
+// =============================================================================
+
+async function assertPathNotFound(
+  fullPath: string,
+  message: string,
+): Promise<void> {
+  try {
+    await Deno.stat(fullPath);
+    throw new Error(message);
+  } catch (error) {
+    if (!(error instanceof Deno.errors.NotFound)) {
+      throw error;
+    }
+  }
+}
+
+Deno.test({
+  name: "Scaffold Tests (default / --template minimal)",
+  ...TEST_OPTIONS,
+  async fn(t) {
+    let tempDir: string;
+    let project: ScaffoldedProject;
+    let runtimeProject: ScaffoldedProject;
+
+    await t.step(
+      "setup: create temp directory and default project",
+      async () => {
+        tempDir = await createTempDir();
+        const projectName = generateProjectName();
+        // Omit --template to verify minimal is the default; skip local patching
+        // so we can assert the exact generated deno.jsonc imports.
+        project = await createTestProject(projectName, tempDir, {
+          patchForLocalAlexi: false,
+        });
+        assertExists(project.path);
+      },
+    );
+
+    await t.step("creates only essential minimal files", async () => {
+      const expectedFiles = [
+        "deno.jsonc",
+        "manage.ts",
+        ".gitignore",
+        "README.md",
+        "project/settings.ts",
+        "project/production.ts",
+        "project/urls.ts",
+        "project/http.ts",
+      ];
+
+      for (const file of expectedFiles) {
+        const stat = await Deno.stat(`${project.path}/${file}`);
+        assertEquals(stat.isFile, true, `${file} should exist`);
+      }
+
+      // Must NOT create Posts, Service Worker, WebUI, or Capacitor files
+      const forbiddenPaths = [
+        "src",
+        "project/webui.ts",
+        "project/capacitor.ts",
+      ];
+      for (const rel of forbiddenPaths) {
+        await assertPathNotFound(
+          `${project.path}/${rel}`,
+          `Minimal template must NOT create ${rel}`,
+        );
+      }
+    });
+
+    await t.step(
+      "deno.jsonc imports only @alexi/core and @alexi/core/management with minimal tasks",
+      async () => {
+        const raw = await Deno.readTextFile(`${project.path}/deno.jsonc`);
+        const config = JSON.parse(raw);
+
+        assertEquals(
+          Object.keys(config.imports).sort(),
+          ["@alexi/core", "@alexi/core/management"],
+          "Minimal deno.jsonc must import only @alexi/core and @alexi/core/management",
+        );
+
+        assertEquals(
+          Object.keys(config.tasks).sort(),
+          ["collectstatic", "dev", "serve", "test"],
+          "Minimal deno.jsonc must only define dev, serve, test, collectstatic tasks",
+        );
+      },
+    );
+
+    await t.step(
+      "project/settings.ts matches Django-style minimal config",
+      async () => {
+        const content = await Deno.readTextFile(
+          `${project.path}/project/settings.ts`,
+        );
+        assertEquals(content.includes("export const DEBUG = true;"), true);
+        assertEquals(content.includes("DenoKVBackend"), true);
+        assertEquals(content.includes("STORAGES"), true);
+        assertEquals(content.includes("StaticfilesConfig"), true);
+        assertEquals(content.includes("DbConfig"), true);
+        assertEquals(content.includes("AuthConfig"), true);
+        assertEquals(content.includes("AdminConfig"), true);
+        assertEquals(content.includes('import("./urls.ts")'), true);
+        assertEquals(content.includes("BundlerConfig"), false);
+        assertEquals(content.includes("ASSETFILES_DIRS"), false);
+        assertEquals(content.includes("PostModel"), false);
+      },
+    );
+
+    await t.step(
+      "project/urls.ts mounts admin.site.urls with no root route",
+      async () => {
+        const content = await Deno.readTextFile(
+          `${project.path}/project/urls.ts`,
+        );
+        assertEquals(
+          content.includes('path("admin/", include(admin.site.urls))'),
+          true,
+          "Minimal project/urls.ts should mount admin.site.urls at admin/",
+        );
+        assertEquals(
+          content.includes('path("",'),
+          false,
+          "Minimal project/urls.ts should not define a root route so welcome page serves",
+        );
+      },
+    );
+
+    await t.step(
+      "minimal project boots and serves debug welcome page on GET /",
+      async () => {
+        const runtimeName = generateProjectName();
+        runtimeProject = await createTestProject(runtimeName, tempDir, {
+          template: "minimal",
+          patchForLocalAlexi: true,
+        });
+
+        const cmd = new Deno.Command(Deno.execPath(), {
+          args: [
+            "eval",
+            "--unstable-kv",
+            `
+          const mod = await import("./project/http.ts");
+          const app = mod.default;
+          const rootRes = await app.handler(new Request("http://localhost:8000/"));
+          const rootHtml = await rootRes.text();
+          const missingRes = await app.handler(new Request("http://localhost:8000/missing/"));
+          console.log(JSON.stringify({
+            rootStatus: rootRes.status,
+            rootContentType: rootRes.headers.get("content-type"),
+            hasWelcome: rootHtml.includes("Congratulations") && rootHtml.includes("startapp"),
+            missingStatus: missingRes.status,
+          }));
+          Deno.exit(0);
+          `,
+          ],
+          cwd: runtimeProject.path,
+          stdout: "piped",
+          stderr: "piped",
+        });
+
+        const output = await cmd.output();
+        const stderr = new TextDecoder().decode(output.stderr);
+        assertEquals(
+          output.success,
+          true,
+          `Minimal app failed to boot: ${stderr}`,
+        );
+
+        const stdout = new TextDecoder().decode(output.stdout).trim();
+        const lastLine = stdout.split("\n").pop()!;
+        const result = JSON.parse(lastLine);
+        assertEquals(result.rootStatus, 200);
+        assertEquals(result.rootContentType.includes("text/html"), true);
+        assertEquals(result.hasWelcome, true);
+        assertEquals(result.missingStatus, 404);
+      },
+    );
+
+    await t.step("cleanup", async () => {
+      if (project) await cleanupTestProject(project);
+      if (runtimeProject) await cleanupTestProject(runtimeProject);
+      if (tempDir) await cleanupTempDir(tempDir);
+    });
+  },
+});
+
+// =============================================================================
+// API Template Scaffold Tests
+// =============================================================================
+
+Deno.test({
+  name: "Scaffold Tests (--template api)",
+  ...TEST_OPTIONS,
+  async fn(t) {
+    let tempDir: string;
+    let project: ScaffoldedProject;
+    let runtimeProject: ScaffoldedProject;
+
+    await t.step("setup: create temp directory and api project", async () => {
+      tempDir = await createTempDir();
+      const projectName = generateProjectName();
+      project = await createTestProject(projectName, tempDir, {
+        template: "api",
+        patchForLocalAlexi: false,
+      });
+      assertExists(project.path);
+    });
+
+    await t.step(
+      "creates api starter files without SW/WebUI/Capacitor",
+      async () => {
+        const expectedFiles = [
+          "deno.jsonc",
+          "manage.ts",
+          ".gitignore",
+          "README.md",
+          "project/settings.ts",
+          "project/production.ts",
+          "project/urls.ts",
+          "project/http.ts",
+        ];
+
+        for (const file of expectedFiles) {
+          const stat = await Deno.stat(`${project.path}/${file}`);
+          assertEquals(stat.isFile, true, `${file} should exist`);
+        }
+
+        for (const rel of ["src", "project/webui.ts", "project/capacitor.ts"]) {
+          await assertPathNotFound(
+            `${project.path}/${rel}`,
+            `API template must NOT create ${rel}`,
+          );
+        }
+      },
+    );
+
+    await t.step(
+      "deno.jsonc imports @alexi/core, @alexi/core/management, and @alexi/restframework only",
+      async () => {
+        const raw = await Deno.readTextFile(`${project.path}/deno.jsonc`);
+        const config = JSON.parse(raw);
+
+        assertEquals(
+          Object.keys(config.imports).sort(),
+          ["@alexi/core", "@alexi/core/management", "@alexi/restframework"],
+        );
+        assertEquals(
+          Object.keys(config.tasks).sort(),
+          ["collectstatic", "dev", "serve", "test"],
+        );
+      },
+    );
+
+    await t.step(
+      "project/urls.ts wires admin, DefaultRouter, and /api/health/",
+      async () => {
+        const content = await Deno.readTextFile(
+          `${project.path}/project/urls.ts`,
+        );
+        assertEquals(content.includes("DefaultRouter"), true);
+        assertEquals(
+          content.includes('path("admin/", include(admin.site.urls))'),
+          true,
+        );
+        assertEquals(content.includes('path("health/"'), true);
+        assertEquals(
+          content.includes('path("api/", include(apiPatterns))'),
+          true,
+        );
+      },
+    );
+
+    await t.step(
+      "project/settings.ts includes RestFrameworkConfig and DEBUG = true",
+      async () => {
+        const content = await Deno.readTextFile(
+          `${project.path}/project/settings.ts`,
+        );
+        assertEquals(content.includes("export const DEBUG = true;"), true);
+        assertEquals(content.includes("RestFrameworkConfig"), true);
+        assertEquals(content.includes("BundlerConfig"), false);
+        assertEquals(content.includes("ASSETFILES_DIRS"), false);
+      },
+    );
+
+    await t.step(
+      "api project boots and serves /api/health/ and debug welcome page",
+      async () => {
+        const runtimeName = generateProjectName();
+        runtimeProject = await createTestProject(runtimeName, tempDir, {
+          template: "api",
+          patchForLocalAlexi: true,
+        });
+
+        const cmd = new Deno.Command(Deno.execPath(), {
+          args: [
+            "eval",
+            "--unstable-kv",
+            `
+          const mod = await import("./project/http.ts");
+          const app = mod.default;
+          const healthRes = await app.handler(new Request("http://localhost:8000/api/health/"));
+          const healthJson = await healthRes.json();
+          const rootRes = await app.handler(new Request("http://localhost:8000/"));
+          console.log(JSON.stringify({
+            healthStatus: healthRes.status,
+            healthOk: healthJson.status,
+            rootStatus: rootRes.status,
+          }));
+          Deno.exit(0);
+          `,
+          ],
+          cwd: runtimeProject.path,
+          stdout: "piped",
+          stderr: "piped",
+        });
+
+        const output = await cmd.output();
+        const stderr = new TextDecoder().decode(output.stderr);
+        assertEquals(output.success, true, `API app failed to boot: ${stderr}`);
+
+        const stdout = new TextDecoder().decode(output.stdout).trim();
+        const lastLine = stdout.split("\n").pop()!;
+        const result = JSON.parse(lastLine);
+        assertEquals(result.healthStatus, 200);
+        assertEquals(result.healthOk, "ok");
+        assertEquals(result.rootStatus, 200);
+      },
+    );
+
+    await t.step("cleanup", async () => {
+      if (project) await cleanupTestProject(project);
+      if (runtimeProject) await cleanupTestProject(runtimeProject);
+      if (tempDir) await cleanupTempDir(tempDir);
+    });
+  },
+});
+
+// =============================================================================
+// Invalid Template CLI Tests
+// =============================================================================
+
+Deno.test({
+  name: "Scaffold: rejects unknown --template names with helpful error",
+  ...TEST_OPTIONS,
+  async fn() {
+    const tempDir = await createTempDir();
+    try {
+      const createMainPath = new URL("../main.ts", import.meta.url).pathname;
+      const normalizedPath = Deno.build.os === "windows"
+        ? createMainPath.replace(/^\//, "")
+        : createMainPath;
+
+      const cmd = new Deno.Command(Deno.execPath(), {
+        args: ["run", "-A", normalizedPath, "my-app", "--template", "unknown"],
+        cwd: tempDir,
+        stdout: "piped",
+        stderr: "piped",
+      });
+      const result = await cmd.output();
+      assertEquals(result.success, false, "CLI must fail on unknown template");
+      const stderr = new TextDecoder().decode(result.stderr);
+      assertEquals(stderr.includes('Unknown template "unknown"'), true);
+      assertEquals(stderr.includes("minimal"), true);
+      assertEquals(stderr.includes("posts"), true);
+      assertEquals(stderr.includes("api"), true);
+    } finally {
+      await cleanupTempDir(tempDir);
+    }
   },
 });

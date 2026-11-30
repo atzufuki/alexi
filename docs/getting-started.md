@@ -10,15 +10,32 @@ understanding its Django-aligned core concepts.
 
 ## Create a New Project
 
-Use `@alexi/create` to scaffold a full-stack project:
+Use `@alexi/create` to scaffold a clean Django-style project (default
+`--template minimal`):
 
 ```bash
 deno run -A jsr:@alexi/create my-project
 ```
 
-This generates a complete application with a REST API backend, server-rendered
-Django Template Language (DTL) views, an auto-generated admin panel, a Service
-Worker for offline support, and desktop/mobile entry points.
+By default, this generates a minimal project skeleton with `@alexi/core` only,
+`/admin/` pre-mounted, and `DEBUG = true` — just like
+`django-admin startproject`.
+
+You can also choose a pre-wired starter template via `--template` (`-t`):
+
+| Template            | Description                                                                          |
+| ------------------- | ------------------------------------------------------------------------------------ |
+| `minimal` (default) | Clean Django-style project skeleton (`@alexi/core` only, `/admin/`, welcome page)    |
+| `api`               | REST API starter (`@alexi/core` + `@alexi/restframework`, `/admin/`, `/api/health/`) |
+| `posts`             | Full-stack Posts showcase (SSR + DRF + Service Worker + WebUI + Capacitor)           |
+
+```bash
+# REST API starter
+deno run -A jsr:@alexi/create my-api --template api
+
+# Full-stack Posts showcase
+deno run -A jsr:@alexi/create my-blog --template posts
+```
 
 ### Start Development
 
@@ -27,37 +44,51 @@ cd my-project
 deno task dev
 ```
 
-Open `http://localhost:8000` in your browser (and `/admin/` for the admin
-panel).
+Open `http://localhost:8000` in your browser to see the built-in Alexi welcome
+page (automatically disabled once you define a root `""` route or set
+`DEBUG = false`), and visit `/admin/` for the admin panel.
+
+Create your first app anytime with:
+
+```bash
+deno run -A manage.ts startapp blog
+```
 
 ## Project Structure
+
+Default (`--template minimal`):
 
 ```text
 my-project/
 ├── manage.ts                    # Management CLI entry point
-├── deno.jsonc                   # Tasks, import map & compiler options
-├── project/
-│   ├── settings.ts              # Development settings
-│   ├── production.ts            # Production settings (Deno Deploy)
-│   ├── urls.ts                  # Root URL configuration (/admin/ + app)
-│   ├── http.ts                  # Production HTTP entry point (`deno serve`)
-│   ├── webui.ts                 # Desktop WebUI entry point
-│   └── capacitor.ts             # Mobile Capacitor entry point
-└── src/
-    └── my-project/              # Unified app
-        ├── mod.ts               # Exports + MyProjectConfig
-        ├── admin.ts             # AdminSite & ModelAdmin registrations
-        ├── models.ts            # Database models (UserModel, PostModel)
-        ├── serializers.ts       # REST serializers
-        ├── viewsets.ts          # REST viewsets
-        ├── urls.ts              # App URL routing
-        ├── views.ts             # Class-based & function views
-        ├── templates/           # Shared DTL HTML templates
-        ├── migrations/          # Schema migrations (`Migration` subclasses)
-        ├── tests/               # Tests
-        ├── static/              # Bundled static output
-        ├── assets/              # Frontend TypeScript source
-        └── workers/             # Service Worker source
+├── deno.jsonc                   # Tasks, import map (@alexi/core) & compiler options
+├── .gitignore
+├── README.md
+└── project/
+    ├── settings.ts              # Development settings (DEBUG = true)
+    ├── production.ts            # Production settings (Deno Deploy)
+    ├── urls.ts                  # Root URL configuration (mounts /admin/)
+    └── http.ts                  # Production HTTP entry point (`deno serve`)
+```
+
+Full-stack showcase (`--template posts`) adds `project/webui.ts`,
+`project/capacitor.ts`, and a unified `src/my-project/` app:
+
+```text
+src/my-project/                  # Unified app (--template posts)
+├── mod.ts                       # Exports + MyProjectConfig
+├── admin.ts                     # AdminSite & ModelAdmin registrations
+├── models.ts                    # Database models (UserModel, PostModel)
+├── serializers.ts               # REST serializers
+├── viewsets.ts                  # REST viewsets
+├── urls.ts                      # App URL routing
+├── views.ts                     # Class-based & function views
+├── templates/                   # Shared DTL HTML templates
+├── migrations/                  # Schema migrations (`Migration` subclasses)
+├── tests/                       # Tests
+├── static/                      # Bundled static output
+├── assets/                      # Frontend TypeScript source
+└── workers/                     # Service Worker source
 ```
 
 ## Core Concepts

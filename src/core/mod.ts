@@ -42,6 +42,8 @@
 // =============================================================================
 
 export { Application } from "./application.ts";
+export { defaultUrlconf, renderDefaultUrlconfHtml } from "./default_urlconf.ts";
+export type { DefaultUrlconfOptions } from "./default_urlconf.ts";
 export type {
   ApplicationOptions,
   ErrorHandler,

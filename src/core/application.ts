@@ -24,6 +24,7 @@
 
 import { resolve, setUrlConf } from "./urls/mod.ts";
 import type { URLPattern } from "./urls/mod.ts";
+import { defaultUrlconf } from "./default_urlconf.ts";
 import { BaseMiddleware, HttpError } from "./middleware/mod.ts";
 import type {
   Middleware,
@@ -307,6 +308,16 @@ export class Application {
     const result = resolve(pathname, this.urls);
 
     if (!result) {
+      // Mirror Django's django.views.debug.default_urlconf:
+      // when DEBUG is enabled and no root route is configured, serve the
+      // built-in welcome page on GET / and HEAD /.
+      if (
+        this.debug &&
+        pathname === "/" &&
+        (request.method === "GET" || request.method === "HEAD")
+      ) {
+        return defaultUrlconf(request);
+      }
       return await this.handleNotFound(request);
     }
 

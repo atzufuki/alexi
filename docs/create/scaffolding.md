@@ -9,23 +9,35 @@ Alexi provides two scaffolding tools for creating new projects and apps:
 
 ## Creating a New Project
 
-Use `@alexi/create` to scaffold a complete full-stack Alexi project:
+Use `@alexi/create` to scaffold a new Alexi project (mirrors
+`django-admin startproject`):
 
 ```bash
 deno run -A jsr:@alexi/create my-project
 ```
 
-This creates a working blog-style application with:
+By default, this creates a clean **minimal** project skeleton with only
+`@alexi/core`, `/admin/` mounted, and a built-in welcome page at `/` when
+`DEBUG = true`.
 
-- **Server app** — REST API backend + SSR views (Django-style)
-- **Service Worker** — Offline-capable frontend running in the browser
-- **Static assets** — TypeScript frontend bundle (esbuild)
+You can also pick a starter preset using `--template` / `-t`:
+
+- **`minimal`** _(default)_ — Clean Django-style project skeleton (`@alexi/core`
+  only, `/admin/`, welcome page)
+- **`api`** — REST API starter (`@alexi/core` + `@alexi/restframework`,
+  `/admin/`, `DefaultRouter`, `/api/health/`)
+- **`posts`** — Full-stack Posts showcase (SSR + DRF + Service Worker + WebUI +
+  Capacitor)
 
 ### Quick Start
 
 ```bash
-# Create project
+# Create minimal project (default)
 deno run -A jsr:@alexi/create my-project
+
+# Or use a starter preset
+deno run -A jsr:@alexi/create my-api --template api
+deno run -A jsr:@alexi/create my-blog --template posts
 
 # Enter project directory
 cd my-project
@@ -42,10 +54,11 @@ This starts the HTTP server on `http://localhost:8000`.
 deno run -A jsr:@alexi/create [options] <project-name>
 ```
 
-| Option          | Description         |
-| --------------- | ------------------- |
-| `-h, --help`    | Show help message   |
-| `-v, --version` | Show version number |
+| Option                  | Description                                             |
+| ----------------------- | ------------------------------------------------------- |
+| `-t, --template <name>` | Template preset: `minimal` (default), `api`, or `posts` |
+| `-h, --help`            | Show help message                                       |
+| `-v, --version`         | Show version number                                     |
 
 ### Project Name Requirements
 
@@ -55,7 +68,24 @@ deno run -A jsr:@alexi/create [options] <project-name>
 
 ### Generated Project Structure
 
+Default (`--template minimal`):
+
+```text
+my-project/
+├── manage.ts                              # Management CLI entry point
+├── deno.jsonc                             # Tasks & import map (@alexi/core)
+├── .gitignore
+├── README.md
+└── project/                               # Project-level configuration
+    ├── settings.ts                        # Development settings (DEBUG = true)
+    ├── production.ts                      # Production settings (Deno Deploy)
+    ├── urls.ts                            # Root URL configuration (mounts /admin/)
+    └── http.ts                            # Production HTTP entry point (deno serve)
 ```
+
+Full-stack showcase (`--template posts`):
+
+```text
 my-project/
 ├── manage.ts                              # Management CLI entry point
 ├── deno.jsonc                             # Workspace configuration & import map
@@ -64,13 +94,17 @@ my-project/
 │
 ├── project/                               # Project-level configuration
 │   ├── http.ts                            # Production HTTP entry point (deno serve)
+│   ├── urls.ts                            # Root URL configuration (/admin/ + app)
 │   ├── settings.ts                        # Development settings
-│   └── production.ts                      # Production settings (Deno Deploy)
+│   ├── production.ts                      # Production settings (Deno Deploy)
+│   ├── webui.ts                           # Desktop WebUI entry point
+│   └── capacitor.ts                       # Mobile Capacitor entry point
 │
 └── src/
     └── my-project/                        # Unified full-stack app
         ├── mod.ts                         # App exports + MyProjectConfig
-        ├── models.ts                      # ORM models (PostModel)
+        ├── admin.ts                       # AdminSite & ModelAdmin registrations
+        ├── models.ts                      # ORM models (UserModel, PostModel)
         ├── serializers.ts                 # REST serializers
         ├── viewsets.ts                    # REST viewsets
         ├── urls.ts                        # Server URL routing
