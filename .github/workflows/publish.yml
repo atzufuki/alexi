@@ -104,7 +104,14 @@ jobs:
         run: deno cache --unstable-kv src/create/tests/posts_e2e_test.ts src/core/admin/tests/admin_e2e_test.ts
 
       - name: Install Playwright browsers
-        run: deno run -A npm:playwright install chromium
+        run: |
+          PW_VERSION=$(deno eval '
+            const lock = JSON.parse(await Deno.readTextFile("deno.lock"));
+            const key = Object.keys(lock.npm ?? {}).find((k) => k.startsWith("playwright@"));
+            console.log(key ? key.slice("playwright@".length) : "latest");
+          ')
+          echo "Installing Playwright Chromium for playwright@${PW_VERSION}..."
+          npx --yes "playwright@${PW_VERSION}" install chromium
 
       - name: Run Admin & Scaffold E2E tests
         run: |
