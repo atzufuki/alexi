@@ -44,14 +44,14 @@ package (`@alexi/core`)** that runs cleanly on Deno, Deno Deploy, and Browser
 Service Workers, alongside focused addon packages for DRF, native database
 drivers, asset bundling, and project scaffolding (6 packages total):
 
-| Package                    | Django Equivalent             | Role                                                                                                                                                                                                                                                                       |
-| -------------------------- | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **`@alexi/core`**          | `django` (core + `contrib.*`) | Pure TS (`@std/path` only). Subpaths: `/conf`, `/apps`, `/exceptions`, `/signals`, `/http`, `/urls`, `/middleware`, `/management`, `/db` (ORM, migrations, DenoKV/IndexedDB/REST), `/views` (CBVs + DTL), `/forms`, `/mail`, `/storage`, `/auth`, `/admin`, `/staticfiles` |
-| **`@alexi/restframework`** | `djangorestframework`         | `APIView`, `GenericAPIView`, `GenericViewSet`, `ModelViewSet`, `ReadOnlyModelViewSet`, `Serializer`, `ModelSerializer`, `SimpleRouter`/`DefaultRouter`, auth, permissions, throttling, pagination, filters, versioning, parsers, renderers                                 |
-| **`@alexi/db-postgres`**   | `psycopg`                     | PostgreSQL ORM backend & migration schema editor (`npm:pg`)                                                                                                                                                                                                                |
-| **`@alexi/db-sqlite`**     | SQLite driver                 | SQLite ORM backend & migration schema editor (`@db/sqlite`)                                                                                                                                                                                                                |
-| **`@alexi/bundler`**       | `django-vite` / bundler       | `esbuild` client & Service Worker bundling (`ASSETFILES_DIRS`, `bundle` command)                                                                                                                                                                                           |
-| **`@alexi/create`**        | `django-admin startproject`   | Full-stack project scaffolding CLI                                                                                                                                                                                                                                         |
+| Package                    | Django Equivalent             | Role                                                                                                                                                                                                                                                                                                 |
+| -------------------------- | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`@alexi/core`**          | `django` (core + `contrib.*`) | Pure TS (`@std/path` only). Subpaths: `/conf`, `/apps`, `/exceptions`, `/signals`, `/http`, `/urls`, `/middleware`, `/management`, `/db` (ORM, migrations, DenoKV/IndexedDB/REST), `/views` (CBVs + DTL), `/forms`, `/mail`, `/storage`, `/auth`, `/sessions`, `/messages`, `/admin`, `/staticfiles` |
+| **`@alexi/restframework`** | `djangorestframework`         | `APIView`, `GenericAPIView`, `GenericViewSet`, `ModelViewSet`, `ReadOnlyModelViewSet`, `Serializer`, `ModelSerializer`, `SimpleRouter`/`DefaultRouter`, auth, permissions, throttling, pagination, filters, versioning, parsers, renderers                                                           |
+| **`@alexi/db-postgres`**   | `psycopg`                     | PostgreSQL ORM backend & migration schema editor (`npm:pg`)                                                                                                                                                                                                                                          |
+| **`@alexi/db-sqlite`**     | SQLite driver                 | SQLite ORM backend & migration schema editor (`@db/sqlite`)                                                                                                                                                                                                                                          |
+| **`@alexi/bundler`**       | `django-vite` / bundler       | `esbuild` client & Service Worker bundling (`ASSETFILES_DIRS`, `bundle` command)                                                                                                                                                                                                                     |
+| **`@alexi/create`**        | `django-admin startproject`   | Full-stack project scaffolding CLI                                                                                                                                                                                                                                                                   |
 
 ## Installation
 
@@ -380,6 +380,8 @@ See the [docs/](./docs/) directory for detailed guides:
 - [REST Framework Filtering](./docs/restframework/filtering.md)
 - [Static Files](./docs/staticfiles/staticfiles.md)
 - [Authentication](./docs/auth/authentication.md)
+- [Sessions](./docs/core/sessions.md)
+- [Flash Messages](./docs/core/messages.md)
 - [Admin Panel](./docs/admin/admin.md)
 - [Native Desktop Apps (`deno desktop`)](./docs/desktop.md)
 

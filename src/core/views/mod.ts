@@ -99,6 +99,7 @@ export {
   getContextProcessors,
   getTemplateAutoescape,
   mediaContextProcessor,
+  messagesContextProcessor,
   registerContextProcessor,
   requestContextProcessor,
   setContextProcessors,

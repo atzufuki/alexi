@@ -208,3 +208,5 @@ export function mediaContextProcessor(
     : "/media/";
   return { MEDIA_URL: mediaUrl };
 }
+
+export { messagesContextProcessor } from "../messages/context_processor.ts";

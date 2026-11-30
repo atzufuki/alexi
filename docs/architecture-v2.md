@@ -66,6 +66,10 @@ Alexi v2 therefore mirrors Django's own ecosystem split across **6 packages**:
 │                  S3Storage, FirebaseStorage                        │
 │  ./auth          AbstractBaseUser, AbstractUser, PermissionsMixin, │
 │                  Group/Permission, JWT + Session auth, middleware  │
+│  ./sessions      SessionMiddleware, SignedCookie/DenoKV/DB/Memory, │
+│                  login(), logout(), SessionAuthentication          │
+│  ./messages      MessageMiddleware, Cookie/Session/FallbackStorage,│
+│                  messages.*, messagesContextProcessor              │
 │  ./admin         AdminSite, admin.site, ModelAdmin, autodiscover,  │
 │                  @alexi/core/views templates, @alexi/core/auth     │
 │  ./staticfiles   Finders, StaticFilesStorage, middleware,          │

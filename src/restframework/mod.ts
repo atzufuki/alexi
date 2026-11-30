@@ -375,7 +375,11 @@ export type { VersioningClass, VersioningConfig } from "./versioning/mod.ts";
 // Authentication
 // ============================================================================
 
-export { BaseAuthentication, JWTAuthentication } from "./authentication/mod.ts";
+export {
+  BaseAuthentication,
+  JWTAuthentication,
+  SessionAuthentication,
+} from "./authentication/mod.ts";
 
 export type {
   AuthenticatedUser,

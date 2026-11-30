@@ -65,6 +65,21 @@ export const globalSettings: Readonly<GetApplicationSettings> = Object.freeze({
   ADMINS: [] as Array<[string, string]>,
   MANAGERS: [] as Array<[string, string]>,
   EMAIL_FILE_PATH: "/tmp/alexi-messages",
+
+  // Sessions (mirrors django.contrib.sessions)
+  SESSION_ENGINE: "signed_cookie" as const,
+  SESSION_COOKIE_NAME: "sessionid",
+  SESSION_COOKIE_AGE: 1_209_600,
+  SESSION_COOKIE_PATH: "/",
+  SESSION_COOKIE_SECURE: false,
+  SESSION_COOKIE_HTTPONLY: true,
+  SESSION_COOKIE_SAMESITE: "Lax" as const,
+  SESSION_EXPIRE_AT_BROWSER_CLOSE: false,
+  SESSION_SAVE_EVERY_REQUEST: false,
+
+  // Messages (mirrors django.contrib.messages)
+  MESSAGE_STORAGE: "fallback" as const,
+  MESSAGE_LEVEL: 20,
 });
 
 /**

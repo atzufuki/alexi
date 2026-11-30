@@ -125,5 +125,18 @@ export type {
   UserModelClass,
 } from "./middleware.ts";
 
+// Session-backed authentication helpers (Django django.contrib.auth parity)
+export {
+  getSessionUser,
+  login,
+  logout,
+  SessionAuthentication,
+} from "../sessions/auth.ts";
+export type {
+  SessionAuthenticationOptions,
+  SessionAuthModelLike,
+  SessionLoginUser,
+} from "../sessions/auth.ts";
+
 // Commands are contributed via AuthConfig.appPath — the management loader
 // discovers commands/mod.ts relative to the app directory.

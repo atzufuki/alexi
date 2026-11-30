@@ -30,6 +30,7 @@ import { configureStorages, setStorage } from "./storage/mod.ts";
 import type { Storage, StoragesConfig } from "./storage/mod.ts";
 import { configureMailSettings } from "./mail/mod.ts";
 import type { EmailBackendSpec } from "./mail/mod.ts";
+import type { SessionBackendSpec } from "./sessions/types.ts";
 
 export type { Middleware, MiddlewareClass } from "./middleware/mod.ts";
 export type { URLPattern } from "./urls/mod.ts";
@@ -438,6 +439,78 @@ export interface GetApplicationSettings {
    * @default "/tmp/alexi-messages"
    */
   EMAIL_FILE_PATH?: string;
+
+  // ---------------------------------------------------------------------------
+  // Session settings (mirrors django.contrib.sessions)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Session storage backend key (`"signed_cookie"`, `"memory"`, `"denokv"`,
+   * `"database"`) or a pre-constructed {@link SessionStore} instance.
+   *
+   * Mirrors Django's `SESSION_ENGINE`.
+   *
+   * @default "signed_cookie"
+   */
+  SESSION_ENGINE?: SessionBackendSpec;
+
+  /** Alias for {@link SESSION_ENGINE}. */
+  SESSION_BACKEND?: SessionBackendSpec;
+
+  /** Session cookie name. Mirrors Django's `SESSION_COOKIE_NAME`. @default "sessionid" */
+  SESSION_COOKIE_NAME?: string;
+
+  /** Session cookie lifetime in seconds. Mirrors Django's `SESSION_COOKIE_AGE`. @default 1209600 */
+  SESSION_COOKIE_AGE?: number;
+
+  /** Session cookie `Path` attribute. Mirrors Django's `SESSION_COOKIE_PATH`. @default "/" */
+  SESSION_COOKIE_PATH?: string;
+
+  /** Session cookie `Domain` attribute. Mirrors Django's `SESSION_COOKIE_DOMAIN`. */
+  SESSION_COOKIE_DOMAIN?: string;
+
+  /** Whether to set `Secure` on session cookies. Mirrors Django's `SESSION_COOKIE_SECURE`. @default false */
+  SESSION_COOKIE_SECURE?: boolean;
+
+  /** Whether to set `HttpOnly` on session cookies. Mirrors Django's `SESSION_COOKIE_HTTPONLY`. @default true */
+  SESSION_COOKIE_HTTPONLY?: boolean;
+
+  /** Session cookie `SameSite` attribute. Mirrors Django's `SESSION_COOKIE_SAMESITE`. @default "Lax" */
+  SESSION_COOKIE_SAMESITE?: "Strict" | "Lax" | "None";
+
+  /** Expire session cookie when browser closes. Mirrors Django's `SESSION_EXPIRE_AT_BROWSER_CLOSE`. @default false */
+  SESSION_EXPIRE_AT_BROWSER_CLOSE?: boolean;
+
+  /** Save session & refresh cookie on every request. Mirrors Django's `SESSION_SAVE_EVERY_REQUEST`. @default false */
+  SESSION_SAVE_EVERY_REQUEST?: boolean;
+
+  // ---------------------------------------------------------------------------
+  // Messages settings (mirrors django.contrib.messages)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Flash message storage backend key (`"fallback"`, `"cookie"`, `"session"`)
+   * or a custom storage constructor/factory.
+   *
+   * Mirrors Django's `MESSAGE_STORAGE`.
+   *
+   * @default "fallback"
+   */
+  MESSAGE_STORAGE?: unknown;
+
+  /**
+   * Minimum flash message level recorded by `MessageMiddleware`.
+   * Mirrors Django's `MESSAGE_LEVEL` (`DEBUG=10`, `INFO=20`, `SUCCESS=25`, `WARNING=30`, `ERROR=40`).
+   *
+   * @default 20
+   */
+  MESSAGE_LEVEL?: number;
+
+  /**
+   * Custom mapping from message level numbers to CSS tag strings.
+   * Mirrors Django's `MESSAGE_TAGS`.
+   */
+  MESSAGE_TAGS?: Record<number, string>;
 
   /**
    * Custom application settings keys are preserved without stripping.
