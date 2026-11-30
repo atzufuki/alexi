@@ -140,6 +140,7 @@ export {
   TemplateView,
   UpdateView,
   View,
+  WebSocketView,
 } from "./views/mod.ts";
 
 export type {
@@ -148,6 +149,9 @@ export type {
   Page,
   PaginatorInfo,
   ViewFunction,
+  WebSocketContext,
+  WebSocketUpgradeOptions,
+  WebSocketUpgradeResult,
 } from "./views/mod.ts";
 
 // Re-export Http404 convenience

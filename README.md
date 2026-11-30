@@ -373,6 +373,7 @@ See the [docs/](./docs/) directory for detailed guides:
 
 - [URL Routing](./docs/urls.md)
 - [Views & Templates](./docs/views.md)
+- [Real-Time: SSE & WebSockets](./docs/core/realtime.md)
 - [Offline MPA Guide](./docs/offline-mpa.md)
 - [Middleware](./docs/middleware/middleware.md)
 - [Management Commands](./docs/core/management.md)

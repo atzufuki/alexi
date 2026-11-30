@@ -67,6 +67,7 @@ function formatDuration(ms: number): string {
  */
 function getStatusText(status: number): string {
   const texts: Record<number, string> = {
+    101: "Switching Protocols",
     200: "OK",
     201: "Created",
     204: "No Content",
@@ -78,7 +79,9 @@ function getStatusText(status: number): string {
     403: "Forbidden",
     404: "Not Found",
     405: "Method Not Allowed",
+    426: "Upgrade Required",
     500: "Internal Server Error",
+    501: "Not Implemented",
     502: "Bad Gateway",
     503: "Service Unavailable",
   };

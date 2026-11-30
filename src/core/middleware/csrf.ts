@@ -431,6 +431,11 @@ export class CsrfViewMiddleware extends BaseMiddleware {
 
     const response = await this.getResponse(request);
 
+    // Preserve 101 Switching Protocols (WebSocket upgrade) responses verbatim.
+    if (response.status === 101) {
+      return response;
+    }
+
     // Ensure the client receives the CSRF cookie if it wasn't already set
     if (!hadCookie) {
       const headers = new Headers(response.headers);

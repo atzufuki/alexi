@@ -200,6 +200,9 @@ export class CorsMiddleware extends BaseMiddleware {
     response: Response,
     origin: string | null,
   ): Response {
+    // Preserve 101 Switching Protocols (WebSocket upgrade) responses verbatim.
+    if (response.status === 101) return response;
+
     const allowOrigin = this._getAllowOrigin(origin);
     if (!allowOrigin) return response;
 
