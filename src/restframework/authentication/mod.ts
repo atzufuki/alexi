@@ -34,7 +34,11 @@
  * ```
  */
 
-export { BaseAuthentication, JWTAuthentication } from "./authentication.ts";
+export {
+  BaseAuthentication,
+  JWTAuthentication,
+  SessionAuthentication,
+} from "./authentication.ts";
 
 export type {
   AuthenticatedUser,

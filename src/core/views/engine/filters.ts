@@ -544,7 +544,15 @@ export const builtinFilters: Record<string, TemplateFilterFn> = {
     if (value === null || value === undefined) return 0;
     if (typeof value === "string" || Array.isArray(value)) return value.length;
     if (value instanceof Map || value instanceof Set) return value.size;
-    if (typeof value === "object") return Object.keys(value as object).length;
+    if (typeof value === "object") {
+      if (Symbol.iterator in value) {
+        const len = (value as unknown as { length?: unknown }).length;
+        if (typeof len === "number") {
+          return len;
+        }
+      }
+      return Object.keys(value as object).length;
+    }
     return 0;
   },
 

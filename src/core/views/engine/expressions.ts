@@ -178,7 +178,15 @@ export function isTruthy(value: unknown): boolean {
   if (Array.isArray(value)) return value.length > 0;
   if (value instanceof Date) return true;
   if (value instanceof Map || value instanceof Set) return value.size > 0;
-  if (typeof value === "object") return Object.keys(value as object).length > 0;
+  if (typeof value === "object") {
+    if (Symbol.iterator in value) {
+      const len = (value as unknown as { length?: unknown }).length;
+      if (typeof len === "number") {
+        return len > 0;
+      }
+    }
+    return Object.keys(value as object).length > 0;
+  }
   return true;
 }
 

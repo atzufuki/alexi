@@ -8,6 +8,7 @@
  */
 
 import { getSecretKey, verifyJWT } from "@alexi/core/auth/jwt";
+import { SessionAuthentication as CoreSessionAuthentication } from "@alexi/core/sessions";
 import type { ViewSetContext } from "../viewsets/viewset.ts";
 
 export type { ViewSetContext } from "../viewsets/viewset.ts";
@@ -156,5 +157,39 @@ export class JWTAuthentication extends BaseAuthentication {
     } catch {
       return null;
     }
+  }
+}
+
+/**
+ * Session-backed authentication for DRF views and ViewSets.
+ *
+ * Mirrors Django REST Framework's `rest_framework.authentication.SessionAuthentication`:
+ * - Uses the active session populated by `SessionMiddleware` and `login()`.
+ * - Enforces CSRF validation on unsafe HTTP methods (`POST`, `PUT`, `PATCH`,
+ *   `DELETE`) by default (`enforceCsrf = true`).
+ *
+ * @example
+ * ```ts
+ * class ArticleViewSet extends ModelViewSet {
+ *   override authenticationClasses = [SessionAuthentication, JWTAuthentication];
+ *   override permissionClasses = [IsAuthenticated];
+ * }
+ * ```
+ */
+export class SessionAuthentication extends BaseAuthentication {
+  /**
+   * Whether to enforce CSRF verification on unsafe HTTP methods.
+   * @default true
+   */
+  enforceCsrf: boolean = true;
+
+  /** Attempt session-based authentication for the current request. */
+  async authenticate(
+    context: ViewSetContext,
+  ): Promise<AuthenticatedUser | null> {
+    const coreAuth = new CoreSessionAuthentication({
+      enforceCsrf: this.enforceCsrf,
+    });
+    return await coreAuth.authenticate(context);
   }
 }

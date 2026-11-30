@@ -19,6 +19,8 @@
  * @module @alexi/core/context
  */
 
+import type { Session } from "./sessions/session.ts";
+
 // =============================================================================
 // Types
 // =============================================================================
@@ -63,6 +65,17 @@ export interface RequestContext {
    * `fromJWT`) when `AuthenticationMiddleware` is configured with `userModel`.
    */
   userInstance?: unknown;
+
+  /**
+   * The active per-request {@link Session} attached by `SessionMiddleware`.
+   */
+  session?: Session;
+
+  /**
+   * The active per-request flash message storage attached by
+   * `MessageMiddleware`.
+   */
+  messages?: unknown;
 
   /**
    * Arbitrary key/value pairs added by custom middleware or views.

@@ -49,6 +49,8 @@
     "./core/auth/jwt": "./src/core/auth/jwt.ts",
     "./core/auth/models": "./src/core/auth/models/mod.ts",
     "./core/auth/commands": "./src/core/auth/commands/mod.ts",
+    "./core/sessions": "./src/core/sessions/mod.ts",
+    "./core/messages": "./src/core/messages/mod.ts",
     "./core/admin": "./src/core/admin/mod.ts",
     "./core/admin/urls": "./src/core/admin/urls.ts",
     "./core/admin/introspection": "./src/core/admin/introspection.ts",

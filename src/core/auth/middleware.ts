@@ -86,6 +86,12 @@
 import { BaseMiddleware } from "../middleware/mod.ts";
 import type { NextFunction } from "../middleware/mod.ts";
 import { setRequestContext } from "../http/mod.ts";
+import {
+  getSession,
+  getSessionUser,
+  SESSION_AUTH_USER_HASH_KEY,
+  verifySessionAuthHash,
+} from "../sessions/mod.ts";
 import { decodeToken, verifyToken } from "./jwt.ts";
 import type { AuthenticatedUser } from "./decorators.ts";
 
@@ -363,17 +369,24 @@ export class AuthenticationMiddleware extends BaseMiddleware {
    */
   override async call(request: Request): Promise<Response> {
     const Ctor = this.constructor as typeof AuthenticationMiddleware;
-    const user = await _resolveUser(request, Ctor._decodeOnly);
+    let user = await _resolveUser(request, Ctor._decodeOnly);
+    let fromSession = false;
+
+    if (!user) {
+      const sessionUser = getSessionUser(request);
+      if (sessionUser) {
+        user = sessionUser;
+        fromSession = true;
+      }
+    }
+
     const req = request as unknown as Record<string, unknown>;
     if (user) {
-      setRequestContext(request, { user });
-      req["user"] = user; // default: plain AuthenticatedUser
-
       // If a userModel is configured, resolve the full ORM instance and
       // use it as request.user (Django parity).
       if (Ctor._userModel) {
         let instance: unknown = null;
-        if (Ctor._fromJWT) {
+        if (Ctor._fromJWT && !fromSession) {
           // Service Worker path: construct from payload, no DB call.
           instance = Ctor._fromJWT(user);
         } else {
@@ -382,10 +395,52 @@ export class AuthenticationMiddleware extends BaseMiddleware {
             .filter({ id: user.id })
             .first();
         }
+
+        // If authenticated via session and the session carries a password auth
+        // hash, verify it against the DB user's current password hash so
+        // password changes invalidate old sessions (Django parity).
+        if (fromSession && instance != null) {
+          const session = getSession(request);
+          const storedHash = session?.get<string>(SESSION_AUTH_USER_HASH_KEY);
+          const pwField = (instance as Record<string, unknown>)["password"] as
+            | { get?: () => unknown }
+            | undefined;
+          const currentPwHash = typeof pwField?.get === "function"
+            ? pwField.get()
+            : undefined;
+          if (
+            storedHash &&
+            typeof currentPwHash === "string" &&
+            currentPwHash.length > 0
+          ) {
+            const hashValid = await verifySessionAuthHash(
+              currentPwHash,
+              storedHash,
+            );
+            if (!hashValid) {
+              await session?.flush();
+              req["user"] = null;
+              return this.getResponse(request);
+            }
+          }
+        }
+
+        if (fromSession && instance == null) {
+          // User was deleted from the database — invalidate session
+          await getSession(request)?.flush();
+          req["user"] = null;
+          return this.getResponse(request);
+        }
+
+        setRequestContext(request, { user });
+        req["user"] = user;
         if (instance != null) {
           setRequestContext(request, { userInstance: instance });
           req["user"] = instance; // override with ORM instance
         }
+      } else {
+        setRequestContext(request, { user });
+        req["user"] = user; // default: plain AuthenticatedUser
       }
     } else {
       req["user"] = null;

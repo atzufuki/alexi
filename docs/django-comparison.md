@@ -96,17 +96,19 @@ and features unique to each ecosystem.
 
 ### Authentication, Middleware & Security (`@alexi/core/auth`, `@alexi/core/middleware`)
 
-| Feature                | Django                                                 | Alexi v2                             | Notes                                                                                      |
-| ---------------------- | ------------------------------------------------------ | ------------------------------------ | ------------------------------------------------------------------------------------------ |
-| User models            | `AbstractBaseUser`, `AbstractUser`, `PermissionsMixin` | ✅                                   | Same hierarchy + `AUTH_USER_MODEL`                                                         |
-| Groups & Permissions   | ✅                                                     | ✅                                   | `Group`, `Permission`, `PermissionsMixin`                                                  |
-| JWT & Session auth     | Session built-in                                       | ✅ Both built-in                     | Cryptographic JWT verification (no unverified fallback) + session auth                     |
-| Auth decorators        | `@login_required`                                      | `loginRequired()`, `adminRequired()` | Unified `RequestContext` `WeakMap`                                                         |
-| Middleware lifecycle   | ✅                                                     | ✅                                   | Instantiated once at startup; `processView` & `processException`                           |
-| `SecurityMiddleware`   | ✅                                                     | ✅                                   | `ALLOWED_HOSTS`, security headers                                                          |
-| `CsrfViewMiddleware`   | ✅                                                     | ✅                                   | Double-submit CSRF + `{% csrf_token %}`                                                    |
-| `CommonMiddleware`     | ✅                                                     | ✅                                   | `APPEND_SLASH`                                                                             |
-| CORS / Logging / Error | Packages / custom                                      | ✅ Built-in                          | `corsMiddleware`, `loggingMiddleware`, `errorHandlerMiddleware`, `handler404`/`handler500` |
+| Feature                                 | Django                                                 | Alexi v2                             | Notes                                                                                                                       |
+| --------------------------------------- | ------------------------------------------------------ | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| User models                             | `AbstractBaseUser`, `AbstractUser`, `PermissionsMixin` | ✅                                   | Same hierarchy + `AUTH_USER_MODEL`                                                                                          |
+| Groups & Permissions                    | ✅                                                     | ✅                                   | `Group`, `Permission`, `PermissionsMixin`                                                                                   |
+| JWT & Session auth                      | Session built-in                                       | ✅ Both built-in                     | Cryptographic JWT verification (no unverified fallback) + `login()`/`logout()`/`SessionAuthentication`                      |
+| Sessions (`@alexi/core/sessions`)       | `django.contrib.sessions`                              | ✅ Built-in                          | `SessionMiddleware`, `SignedCookieSessionBackend`, `DenoKVSessionBackend`, `DatabaseSessionBackend`, `MemorySessionBackend` |
+| Flash messages (`@alexi/core/messages`) | `django.contrib.messages`                              | ✅ Built-in                          | `MessageMiddleware`, `CookieStorage`, `SessionStorage`, `FallbackStorage`, `messages.*`, `messagesContextProcessor`         |
+| Auth decorators                         | `@login_required`                                      | `loginRequired()`, `adminRequired()` | Unified `RequestContext` `WeakMap`                                                                                          |
+| Middleware lifecycle                    | ✅                                                     | ✅                                   | Instantiated once at startup; `processView` & `processException`                                                            |
+| `SecurityMiddleware`                    | ✅                                                     | ✅                                   | `ALLOWED_HOSTS`, security headers                                                                                           |
+| `CsrfViewMiddleware`                    | ✅                                                     | ✅                                   | Double-submit CSRF + `{% csrf_token %}`                                                                                     |
+| `CommonMiddleware`                      | ✅                                                     | ✅                                   | `APPEND_SLASH`                                                                                                              |
+| CORS / Logging / Error                  | Packages / custom                                      | ✅ Built-in                          | `corsMiddleware`, `loggingMiddleware`, `errorHandlerMiddleware`, `handler404`/`handler500`                                  |
 
 ### Admin, Mail, Storage & Static Files
 
@@ -137,18 +139,20 @@ and features unique to each ecosystem.
 
 ## Quick Import Mapping for Django Developers
 
-| Django Import                                           | Alexi v2 Equivalent                                                                                                             |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `django.conf.settings`                                  | `conf` from `@alexi/core/conf`                                                                                                  |
-| `django.apps.apps` / `AppConfig`                        | `apps`, `AppConfig` from `@alexi/core/apps`                                                                                     |
-| `django.db.models`                                      | `Model`, `Manager`, fields, `Q`, `F`, `atomic` from `@alexi/core/db`                                                            |
-| `django.urls` (`path`, `re_path`, `include`, `reverse`) | `path`, `rePath`, `include`, `reverse` from `@alexi/core/urls`                                                                  |
-| `django.http` (`Http404`, `redirect`, `render`)         | `Http404` from `@alexi/core/exceptions`; `redirect`, `render`, `getObjectOr404` from `@alexi/core/http`                         |
-| `django.views.generic`                                  | `View`, `TemplateView`, `ListView`, `DetailView`, `FormView`, `CreateView`, `UpdateView`, `DeleteView` from `@alexi/core/views` |
-| `django.forms`                                          | `Form`, `ModelForm`, fields, widgets from `@alexi/core/forms`                                                                   |
-| `django.contrib.auth`                                   | `AbstractUser`, `Group`, `Permission`, `AuthenticationMiddleware` from `@alexi/core/auth`                                       |
-| `django.contrib.admin`                                  | `admin`, `AdminSite`, `ModelAdmin`, `register` from `@alexi/core/admin`                                                         |
-| `django.core.mail`                                      | `sendMail`, `EmailMessage` from `@alexi/core/mail`                                                                              |
-| `django.core.files.storage`                             | `Storage`, `FileSystemStorage`, `S3Storage` from `@alexi/core/storage`                                                          |
-| `rest_framework`                                        | `APIView`, `GenericAPIView`, `ModelViewSet`, `ModelSerializer`, `DefaultRouter` from `@alexi/restframework`                     |
-| `python manage.py <cmd>`                                | `deno run -A --unstable-kv manage.ts <cmd>`                                                                                     |
+| Django Import                                           | Alexi v2 Equivalent                                                                                                                                                   |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `django.conf.settings`                                  | `conf` from `@alexi/core/conf`                                                                                                                                        |
+| `django.apps.apps` / `AppConfig`                        | `apps`, `AppConfig` from `@alexi/core/apps`                                                                                                                           |
+| `django.db.models`                                      | `Model`, `Manager`, fields, `Q`, `F`, `atomic` from `@alexi/core/db`                                                                                                  |
+| `django.urls` (`path`, `re_path`, `include`, `reverse`) | `path`, `rePath`, `include`, `reverse` from `@alexi/core/urls`                                                                                                        |
+| `django.http` (`Http404`, `redirect`, `render`)         | `Http404` from `@alexi/core/exceptions`; `redirect`, `render`, `getObjectOr404` from `@alexi/core/http`                                                               |
+| `django.views.generic`                                  | `View`, `TemplateView`, `ListView`, `DetailView`, `FormView`, `CreateView`, `UpdateView`, `DeleteView` from `@alexi/core/views`                                       |
+| `django.forms`                                          | `Form`, `ModelForm`, fields, widgets from `@alexi/core/forms`                                                                                                         |
+| `django.contrib.auth`                                   | `AbstractUser`, `Group`, `Permission`, `AuthenticationMiddleware`, `login`, `logout` from `@alexi/core/auth`                                                          |
+| `django.contrib.sessions`                               | `SessionMiddleware`, `getSession`, `SignedCookieSessionBackend`, `DenoKVSessionBackend`, `DatabaseSessionBackend`, `MemorySessionBackend` from `@alexi/core/sessions` |
+| `django.contrib.messages`                               | `MessageMiddleware`, `messages`, `getMessages`, `CookieStorage`, `SessionStorage`, `FallbackStorage`, `messagesContextProcessor` from `@alexi/core/messages`          |
+| `django.contrib.admin`                                  | `admin`, `AdminSite`, `ModelAdmin`, `register` from `@alexi/core/admin`                                                                                               |
+| `django.core.mail`                                      | `sendMail`, `EmailMessage` from `@alexi/core/mail`                                                                                                                    |
+| `django.core.files.storage`                             | `Storage`, `FileSystemStorage`, `S3Storage` from `@alexi/core/storage`                                                                                                |
+| `rest_framework`                                        | `APIView`, `GenericAPIView`, `ModelViewSet`, `ModelSerializer`, `DefaultRouter` from `@alexi/restframework`                                                           |
+| `python manage.py <cmd>`                                | `deno run -A --unstable-kv manage.ts <cmd>`                                                                                                                           |
