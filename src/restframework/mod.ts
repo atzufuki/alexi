@@ -387,3 +387,55 @@ export type {
   AuthenticatedUser,
   AuthenticationClass,
 } from "./authentication/mod.ts";
+
+// ============================================================================
+// OpenAPI 3.1 Schema Generation & Interactive Docs Views
+// ============================================================================
+
+export {
+  deriveSerializerComponentName,
+  extendSchema,
+  getClassSchemaMetadata,
+  getMethodSchemaMetadata,
+  getOperationSchemaMetadata,
+  HTMLDocsRenderer,
+  inspectModelFieldType,
+  makeSchemaNullable,
+  OpenAPIJSONRenderer,
+  OpenAPIView,
+  ScalarDocsView,
+  SchemaGenerator,
+  SerializerInspector,
+  SwaggerUIView,
+} from "./schema/mod.ts";
+
+export type {
+  ExtendSchemaOptions,
+  OpenAPIComponents,
+  OpenAPIContact,
+  OpenAPIDocument,
+  OpenAPIExternalDocs,
+  OpenAPIHeader,
+  OpenAPIHttpMethod,
+  OpenAPIInfo,
+  OpenAPILicense,
+  OpenAPIMediaType,
+  OpenAPIOperation,
+  OpenAPIParameter,
+  OpenAPIParameterLocation,
+  OpenAPIPathItem,
+  OpenAPIRequestBody,
+  OpenAPIResponse,
+  OpenAPISchema,
+  OpenAPISecurityRequirement,
+  OpenAPISecurityScheme,
+  OpenAPIServer,
+  OpenAPIServerVariable,
+  OpenAPITag,
+  OpenAPIViewOptions,
+  ScalarDocsViewOptions,
+  SchemaGeneratorOptions,
+  SchemaRequestSpec,
+  SchemaResponseSpec,
+  SwaggerUIViewOptions,
+} from "./schema/mod.ts";

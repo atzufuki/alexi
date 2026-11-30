@@ -118,6 +118,44 @@ export interface ViewSetContext {
 /** Alias for {@link ViewSetContext} when authoring standalone `APIView` classes. */
 export type APIViewContext = ViewSetContext;
 
+/**
+ * Introspection metadata attached to view functions created by
+ * {@link APIView.asView}, `ViewSetMixin.asView`, and router root views.
+ */
+export interface ViewMetadata {
+  /** View or ViewSet constructor associated with this URL handler. */
+  // deno-lint-ignore no-explicit-any
+  viewClass?: new (...args: any[]) => APIView;
+  /** HTTP method -> action mapping when created via `ViewSetMixin.asView(actions)`. */
+  actions?: Partial<Record<HttpMethod, ActionType>>;
+  /** Whether this handler is the router's API root view. */
+  isApiRoot?: boolean;
+  /** Whether this view should be excluded from OpenAPI schema generation. */
+  excludeFromSchema?: boolean;
+}
+
+const VIEW_METADATA_KEY: unique symbol = Symbol(
+  "alexi:restframework:viewMetadata",
+);
+
+/**
+ * Attach introspection metadata to a URL-mountable {@link View} function.
+ */
+export function setViewMetadata(view: View, metadata: ViewMetadata): void {
+  (view as View & { [VIEW_METADATA_KEY]?: ViewMetadata })[VIEW_METADATA_KEY] =
+    metadata;
+}
+
+/**
+ * Retrieve introspection metadata attached to a {@link View} function, if any.
+ */
+export function getViewMetadata(view: unknown): ViewMetadata | undefined {
+  if (typeof view !== "function") {
+    return undefined;
+  }
+  return (view as { [VIEW_METADATA_KEY]?: ViewMetadata })[VIEW_METADATA_KEY];
+}
+
 // ============================================================================
 // APIView Class
 // ============================================================================
@@ -674,7 +712,10 @@ export class APIView {
   static asView(): View {
     const ViewClass = this;
 
-    return async (request: Request, params: Record<string, string>) => {
+    const view: View = async (
+      request: Request,
+      params: Record<string, string>,
+    ) => {
       const view = new ViewClass();
       const method = request.method.toUpperCase() as HttpMethod;
       const allowedMethods = view.getAllowedMethods();
@@ -707,6 +748,9 @@ export class APIView {
 
       return await view.dispatch(context, handlerName);
     };
+
+    setViewMetadata(view, { viewClass: ViewClass });
+    return view;
   }
 
   /**
