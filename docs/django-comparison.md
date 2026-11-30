@@ -37,6 +37,8 @@ and features unique to each ecosystem.
 | `annotate()` & aggregations         | ✅     | ✅       | `Count`, `Sum`, `Avg`, `Min`, `Max` with `GROUP BY`                                                     |
 | Transactions & savepoints           | ✅     | ✅       | Context-bound `atomic()` via `AsyncLocalStorage` + `onCommit()`                                         |
 | Migrations                          | ✅     | ✅       | `Migration` subclasses, `makemigrations`, `migrate`, `showmigrations`, `sqlmigrate`                     |
+| JSON fixtures                       | ✅     | ✅       | `dumpdata` (`--indent`, `--output`, `--exclude`, `--natural-foreign`) & transactional `loaddata`        |
+| System check framework              | ✅     | ✅       | `manage.ts check` (`--deploy`, `--tag`, `--fail-level`), `registerCheck()`, `SILENCED_SYSTEM_CHECKS`    |
 | Signals                             | ✅     | ✅       | `preSave`, `postSave`, `preDelete`, `postDelete` (`@alexi/core/signals`)                                |
 | Model validation                    | ✅     | ✅       | `clean()` / `fullClean()`                                                                               |
 | Multiple databases                  | ✅     | ✅       | `DATABASES` dict + `.using()`                                                                           |
@@ -157,4 +159,5 @@ and features unique to each ecosystem.
 | `django.core.files.storage`                             | `Storage`, `FileSystemStorage`, `S3Storage` from `@alexi/core/storage`                                                                                                |
 | `django.core.cache`                                     | `BaseCache`, `MemoryCache`, `DenoKVCache`, `DummyCache`, `caches`, `cache`, `cachePage`, `CacheMiddleware` from `@alexi/core/cache`                                   |
 | `rest_framework`                                        | `APIView`, `GenericAPIView`, `ModelViewSet`, `ModelSerializer`, `DefaultRouter` from `@alexi/restframework`                                                           |
+| `django.core.checks`                                    | `registerCheck`, `runChecks`, `CheckMessage`, `Tags`, `CheckCommand` from `@alexi/core/management`                                                                    |
 | `python manage.py <cmd>`                                | `deno run -A --unstable-kv manage.ts <cmd>`                                                                                                                           |

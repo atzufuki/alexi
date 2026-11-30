@@ -154,6 +154,180 @@ deno run -A --unstable-kv manage.ts flush --database ./data/myapp.db
 > ⚠️ **Warning:** This action is irreversible. All data will be permanently
 > deleted.
 
+### check
+
+Run Alexi's Django-style system check framework to detect model, settings,
+database, storage, and (with `--deploy`) production security issues.
+
+```bash
+# Run all standard system checks
+deno run -A --unstable-kv manage.ts check --settings ./project/settings.ts
+
+# Include production deployment security checks
+deno run -A --unstable-kv manage.ts check --deploy --settings ./project/production.ts
+
+# Run only checks with specific tags
+deno run -A --unstable-kv manage.ts check --tag models --settings ./project/settings.ts
+deno run -A --unstable-kv manage.ts check --deploy --tag security --settings ./project/production.ts
+
+# List available check tags
+deno run -A manage.ts check --list-tags
+deno run -A manage.ts check --deploy --list-tags
+
+# Exit non-zero on warnings (useful in CI)
+deno run -A --unstable-kv manage.ts check --deploy --fail-level WARNING --settings ./project/production.ts
+```
+
+| Option           | Type      | Default   | Description                                                                              |
+| ---------------- | --------- | --------- | ---------------------------------------------------------------------------------------- |
+| `--settings, -s` | `string`  | -         | Settings module path                                                                     |
+| `--deploy`       | `boolean` | `false`   | Include production security checks (`Tags.security`)                                     |
+| `--tag, -t`      | `array`   | -         | Run only checks with the given tag(s) (repeatable or comma-separated)                    |
+| `--list-tags`    | `boolean` | `false`   | Print all available check tags and exit                                                  |
+| `--fail-level`   | `string`  | `"ERROR"` | Minimum severity causing non-zero exit (`CRITICAL`, `ERROR`, `WARNING`, `INFO`, `DEBUG`) |
+| `--database`     | `array`   | -         | Database alias(es) to pass to database checks                                            |
+
+#### Built-in System Checks
+
+- **Models (`models`):** duplicate `dbTable` names (`models.E028`), multiple
+  `primaryKey: true` fields (`models.E026`), nonexistent or `ManyToManyField`
+  references in `meta.ordering` (`models.E015`), `meta.indexes`
+  (`models.E012`/`E013`), and `meta.uniqueTogether` (`models.E012`/`E013`),
+  invalid `CharField.maxLength` (`fields.E121`), `ForeignKey` with
+  `OnDelete.SET_NULL` without `null: true` (`fields.E320`), and unresolved
+  string relation targets (`fields.E300`).
+- **Databases & Storages (`database`, `files`, `staticfiles`, `settings`):**
+  unconfigured `DATABASES` (`databases.W001`) or missing `default` alias
+  (`databases.W002`), unconfigured `STORAGES` (`files.W001`) or missing
+  `default` alias (`files.W002`), deprecated `DEFAULT_FILE_STORAGE`
+  (`files.W003`), and missing trailing slash on `STATIC_URL` / `MEDIA_URL`
+  (`staticfiles.W001` / `files.W004`).
+- **Deployment Security (`security`, `--deploy` only):** missing
+  `SecurityMiddleware` (`security.W001`), missing `CsrfViewMiddleware`
+  (`security.W003`), unset `SECURE_HSTS_SECONDS` (`security.W004`), unset
+  `SECURE_HSTS_INCLUDE_SUBDOMAINS` / `SECURE_HSTS_PRELOAD` (`security.W005` /
+  `security.W021`), disabled `SECURE_CONTENT_TYPE_NOSNIFF` (`security.W006`),
+  unset `SECURE_SSL_REDIRECT` (`security.W008`), missing or weak `SECRET_KEY`
+  (`security.W009`), unset `SESSION_COOKIE_SECURE` (`security.W012`),
+  `DEBUG === true` (`security.W018`), and empty or wildcard `ALLOWED_HOSTS`
+  (`security.W020` / `security.W025`).
+
+#### Registering Custom Checks & Silencing Warnings
+
+Register custom checks (for example, inside `AppConfig.ready()`) with
+`registerCheck(fn, ...tags)`:
+
+```ts
+import {
+  CheckError,
+  CheckWarning,
+  registerCheck,
+  Tags,
+} from "@alexi/core/management";
+
+registerCheck((context) => {
+  const errors = [];
+  if (!context.settings?.DEFAULT_FROM_EMAIL) {
+    errors.push(
+      new CheckWarning("DEFAULT_FROM_EMAIL is empty.", {
+        hint: "Set DEFAULT_FROM_EMAIL in project/settings.ts.",
+        obj: "settings.DEFAULT_FROM_EMAIL",
+        id: "myapp.W001",
+      }),
+    );
+  }
+  return errors;
+}, Tags.settings);
+
+// Deployment-only custom check (runs only with --deploy)
+registerCheck(
+  (context) => {
+    if (!context.settings?.CACHES) {
+      return [
+        new CheckError("Production requires a configured cache backend.", {
+          id: "myapp.E001",
+        }),
+      ];
+    }
+    return [];
+  },
+  Tags.caches,
+  { deploy: true },
+);
+```
+
+Known check IDs can be silenced in settings via `SILENCED_SYSTEM_CHECKS`:
+
+```ts
+// project/production.ts
+export const SILENCED_SYSTEM_CHECKS = ["security.W004", "security.W008"];
+```
+
+### dumpdata
+
+Serialize database records to deterministic Django-style JSON fixtures.
+
+```bash
+# Dump all models to stdout (compact JSON)
+deno run -A --unstable-kv manage.ts dumpdata --settings ./project/settings.ts
+
+# Pretty-print with 2-space indentation to a file
+deno run -A --unstable-kv manage.ts dumpdata --indent 2 --output fixtures/all.json --settings ./project/settings.ts
+
+# Dump a single app or app.Model
+deno run -A --unstable-kv manage.ts dumpdata blog --indent 2 --settings ./project/settings.ts
+deno run -A --unstable-kv manage.ts dumpdata blog.Author blog.Post --indent 2 --settings ./project/settings.ts
+
+# Exclude apps or models and serialize foreign keys via naturalKey()
+deno run -A --unstable-kv manage.ts dumpdata --exclude auth --exclude sessions --natural-foreign --indent 2 --settings ./project/settings.ts
+```
+
+| Option              | Type       | Default   | Description                                                         |
+| ------------------- | ---------- | --------- | ------------------------------------------------------------------- |
+| `[app[.Model] ...]` | positional | (all)     | Restrict dump to the specified app(s) or `app.Model` label(s)       |
+| `--settings, -s`    | `string`   | -         | Settings module path                                                |
+| `--database`        | `string`   | `default` | Named database backend from `DATABASES`                             |
+| `--indent`          | `number`   | -         | Pretty-print JSON with this many indentation spaces                 |
+| `--output, -o`      | `string`   | (stdout)  | Write JSON fixture output to a file path                            |
+| `--exclude, -e`     | `array`    | -         | Exclude app or `app.Model` label(s) (repeatable or comma-separated) |
+| `--natural-foreign` | `boolean`  | `false`   | Emit `naturalKey()` arrays for FK/O2O/M2M relations when supported  |
+| `--natural-primary` | `boolean`  | `false`   | Omit `pk` for models implementing `naturalKey()`                    |
+| `--pks`             | `array`    | -         | Dump only objects with these primary keys (single model only)       |
+
+Output is fully deterministic: models are ordered topologically by `ForeignKey`
+dependencies (tie-broken alphabetically), records are sorted by primary key, and
+field keys are sorted alphabetically.
+
+### loaddata
+
+Load one or more Django-style JSON fixture files into the database inside an
+`atomic()` transaction, automatically ordering models and self-referential
+records so `ForeignKey` targets exist before dependents are saved.
+
+```bash
+# Load a single fixture
+deno run -A --unstable-kv manage.ts loaddata fixtures/initial.json --settings ./project/settings.ts
+
+# Load multiple fixture files in one atomic transaction
+deno run -A --unstable-kv manage.ts loaddata fixtures/authors.json fixtures/posts.json --settings ./project/settings.ts
+
+# Filter by app or ignore fields removed from a model
+deno run -A --unstable-kv manage.ts loaddata fixtures/all.json --app blog --ignorenonexistent --settings ./project/settings.ts
+```
+
+| Option                    | Type       | Default   | Description                                                 |
+| ------------------------- | ---------- | --------- | ----------------------------------------------------------- |
+| `<fixture.json ...>`      | positional | required  | One or more JSON fixture file paths to load                 |
+| `--settings, -s`          | `string`   | -         | Settings module path                                        |
+| `--database`              | `string`   | `default` | Named database backend from `DATABASES`                     |
+| `--app`                   | `string`   | -         | Load only records belonging to the specified app label      |
+| `--exclude, -e`           | `array`    | -         | Skip records matching app or `app.Model` label(s)           |
+| `--ignorenonexistent, -i` | `boolean`  | `false`   | Ignore fixture fields that do not exist on the target model |
+
+Existing primary keys are updated in place (upsert semantics), and natural
+foreign keys emitted by `dumpdata --natural-foreign` are resolved automatically
+via the target model's `objects.getByNaturalKey()` (or `naturalKey()` lookup).
+
 ---
 
 ## Creating Custom Commands

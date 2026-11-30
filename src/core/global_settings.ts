@@ -21,6 +21,7 @@ export const globalSettings: Readonly<GetApplicationSettings> = Object.freeze({
   DEBUG: false,
   SECRET_KEY: "",
   ALLOWED_HOSTS: [] as string[],
+  SILENCED_SYSTEM_CHECKS: [] as string[],
   APPEND_SLASH: true,
 
   // Apps & middleware
@@ -91,6 +92,7 @@ export function createGlobalSettings(): GetApplicationSettings {
   return {
     ...globalSettings,
     ALLOWED_HOSTS: [...(globalSettings.ALLOWED_HOSTS ?? [])],
+    SILENCED_SYSTEM_CHECKS: [...(globalSettings.SILENCED_SYSTEM_CHECKS ?? [])],
     INSTALLED_APPS: [...(globalSettings.INSTALLED_APPS ?? [])],
     MIDDLEWARE: [...(globalSettings.MIDDLEWARE ?? [])],
     TEMPLATES: [...(globalSettings.TEMPLATES ?? [])],

@@ -228,11 +228,17 @@ export interface GetApplicationSettings {
    */
   CACHES?: CachesConfig;
 
-  /**
-   * List of host/domain names that this Alexi site can serve.
+  /** Allowed host/domain names that this Alexi site can serve.
    * Mirrors Django's `ALLOWED_HOSTS`. Used by `SecurityMiddleware`.
    */
   ALLOWED_HOSTS?: string[];
+
+  /**
+   * List of system check message IDs (e.g. `["security.W004"]`) to silence
+   * when running `manage.ts check` or `runChecks()`.
+   * Mirrors Django's `SILENCED_SYSTEM_CHECKS`.
+   */
+  SILENCED_SYSTEM_CHECKS?: string[];
 
   /**
    * When `true` (default), `CommonMiddleware` redirects URLs without a
