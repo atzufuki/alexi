@@ -6,15 +6,15 @@ and features unique to each ecosystem.
 
 ## Overview
 
-| Aspect              | Django                        | Alexi v2                                          |
-| ------------------- | ----------------------------- | ------------------------------------------------- |
-| **Language**        | Python                        | TypeScript                                        |
-| **Runtime**         | Python (CPython, PyPy)        | Deno / Deno Deploy / Browser Service Workers      |
-| **Architecture**    | MVT (Model-View-Template)     | MVT + unified pure-TS core (`@alexi/core`)        |
-| **Package Manager** | pip / PyPI                    | `deno add` / JSR                                  |
-| **Type System**     | Dynamic (optional type hints) | Static strict TypeScript                          |
-| **API Naming**      | `snake_case`                  | `camelCase` (`UPPER_SNAKE_CASE` for settings)     |
-| **Targets**         | Server-side web apps          | Server, Edge, Browser/SW, Desktop (WebUI), Mobile |
+| Aspect              | Django                        | Alexi v2                                                  |
+| ------------------- | ----------------------------- | --------------------------------------------------------- |
+| **Language**        | Python                        | TypeScript                                                |
+| **Runtime**         | Python (CPython, PyPy)        | Deno / Deno Deploy / Browser Service Workers              |
+| **Architecture**    | MVT (Model-View-Template)     | MVT + unified pure-TS core (`@alexi/core`)                |
+| **Package Manager** | pip / PyPI                    | `deno add` / JSR                                          |
+| **Type System**     | Dynamic (optional type hints) | Static strict TypeScript                                  |
+| **API Naming**      | `snake_case`                  | `camelCase` (`UPPER_SNAKE_CASE` for settings)             |
+| **Targets**         | Server-side web apps          | Server, Edge, Browser/SW, Native Desktop (`deno desktop`) |
 
 ---
 

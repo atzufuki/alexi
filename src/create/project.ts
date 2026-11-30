@@ -4,7 +4,7 @@
  * Supports three project template presets:
  * - `minimal` (default) — clean Django-style skeleton with only `@alexi/core`
  * - `api` — REST API starter with `@alexi/core` + `@alexi/restframework`
- * - `posts` — full-stack Posts showcase app (SSR + DRF + SW + WebUI + Capacitor)
+ * - `posts` — full-stack Posts showcase app (SSR + DRF + Service Worker)
  *
  * @module @alexi/create/project
  */
@@ -19,8 +19,6 @@ import {
 // Template imports - Root files
 import { generateDenoJsonc } from "./templates/root/deno_jsonc.ts";
 import { generateHttpTs } from "./templates/root/http_ts.ts";
-import { generateWebuiTs } from "./templates/root/webui_ts.ts";
-import { generateCapacitorTs } from "./templates/root/capacitor_ts.ts";
 import { generateManageTs } from "./templates/root/manage_ts.ts";
 import { generateGitignore } from "./templates/root/gitignore.ts";
 import { generateReadme } from "./templates/root/readme.ts";
@@ -202,17 +200,6 @@ async function generateFiles(
 
   if (template === "posts") {
     files.push(
-      // ========================================================================
-      // Desktop & Mobile host entrypoints (posts showcase only)
-      // ========================================================================
-      {
-        path: `${name}/project/webui.ts`,
-        content: generateWebuiTs(name),
-      },
-      {
-        path: `${name}/project/capacitor.ts`,
-        content: generateCapacitorTs(name),
-      },
       // ========================================================================
       // Unified app — server-side (root level)
       // ========================================================================

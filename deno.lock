@@ -12,16 +12,12 @@
     "jsr:@std/encoding@^1.0.5": "1.0.11",
     "jsr:@std/fmt@1": "1.0.10",
     "jsr:@std/fs@1": "1.0.24",
-    "jsr:@std/fs@^1.0.19": "1.0.24",
     "jsr:@std/internal@^1.0.12": "1.0.14",
     "jsr:@std/internal@^1.0.14": "1.0.14",
     "jsr:@std/path@0.217": "0.217.0",
     "jsr:@std/path@1": "1.1.6",
     "jsr:@std/path@^1.0.6": "1.1.6",
-    "jsr:@std/path@^1.1.2": "1.1.6",
     "jsr:@std/path@^1.1.5": "1.1.6",
-    "jsr:@webui/deno-webui@^2.5.13": "2.5.15",
-    "jsr:@zip-js/zip-js@^2.8.7": "2.25.0",
     "npm:esbuild@0.24": "0.24.2",
     "npm:fake-indexeddb@6": "6.2.5",
     "npm:pg@8": "8.20.0",
@@ -40,7 +36,7 @@
       "dependencies": [
         "jsr:@std/encoding@1",
         "jsr:@std/fmt",
-        "jsr:@std/fs@1",
+        "jsr:@std/fs",
         "jsr:@std/path@1"
       ]
     },
@@ -91,17 +87,6 @@
       "dependencies": [
         "jsr:@std/internal@^1.0.14"
       ]
-    },
-    "@webui/deno-webui@2.5.15": {
-      "integrity": "1d4e16d9df0984e1fd85fb9ab9e67c9a156a42b1e56a3d36eb5b8e31b774b4bc",
-      "dependencies": [
-        "jsr:@std/fs@^1.0.19",
-        "jsr:@std/path@^1.1.2",
-        "jsr:@zip-js/zip-js"
-      ]
-    },
-    "@zip-js/zip-js@2.25.0": {
-      "integrity": "0ec676ff123341238b78e135e59765ce143ad2c8d01ac30346747c159d6ad112"
     }
   },
   "npm": {
@@ -440,11 +425,6 @@
           "npm:esbuild@0.24"
         ]
       },
-      "src/capacitor": {
-        "dependencies": [
-          "jsr:@alexi/core@0.53.6"
-        ]
-      },
       "src/core": {
         "dependencies": [
           "jsr:@std/path@1"
@@ -470,12 +450,6 @@
         "dependencies": [
           "jsr:@alexi/core@0.53.6",
           "jsr:@std/assert@1"
-        ]
-      },
-      "src/webui": {
-        "dependencies": [
-          "jsr:@alexi/core@0.53.6",
-          "jsr:@webui/deno-webui@^2.5.13"
         ]
       }
     }

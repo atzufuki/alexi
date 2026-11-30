@@ -110,8 +110,6 @@ import { CollectStaticCommand } from "../staticfiles/commands/collectstatic.ts";
 import { RunServerCommand as StaticRunServerCommand } from "../staticfiles/commands/runserver.ts";
 import { BundlerConfig } from "../../bundler/mod.ts";
 import { collectTemplatesFromConfig } from "../../bundler/commands/bundle.ts";
-import { WebuiConfig } from "../../webui/mod.ts";
-import { CapacitorAppConfig } from "../../capacitor/mod.ts";
 import { RestFrameworkConfig } from "../../restframework/mod.ts";
 
 // =============================================================================
@@ -381,8 +379,6 @@ Deno.test("Phase 3 AppConfig: standardized named exports exist across all packag
     MiddlewareConfig,
     ViewsConfig,
     BundlerConfig,
-    WebuiConfig,
-    CapacitorAppConfig,
     RestFrameworkConfig,
   ];
 

@@ -5,7 +5,7 @@
  * - `@alexi/core/deno.jsonc` imports ONLY `@std/path` (zero FFI/npm/esbuild deps)
  * - `@alexi/core/deno.jsonc` exports all required v2 subpaths
  * - Separate opt-in packages (`db-postgres`, `db-sqlite`, `bundler`,
- *   `restframework`, `webui`, `capacitor`) depend strictly downward on `@alexi/core`
+ *   `restframework`) depend strictly downward on `@alexi/core`
  * - New core modules (`./apps`, `./exceptions`, `./signals`, `./http`)
  * - Mail settings work via internal module store (no `globalThis.__alexiMailSettings`)
  */
@@ -116,8 +116,6 @@ Deno.test("Phase 2: extracted packages depend strictly downward on @alexi/core",
     { dir: "db-sqlite", name: "@alexi/db-sqlite" },
     { dir: "bundler", name: "@alexi/bundler" },
     { dir: "restframework", name: "@alexi/restframework" },
-    { dir: "webui", name: "@alexi/webui" },
-    { dir: "capacitor", name: "@alexi/capacitor" },
   ];
 
   for (const pkg of packages) {

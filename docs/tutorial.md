@@ -45,9 +45,7 @@ my-blog/
 │   ├── settings.ts              # Development settings (DATABASES, STORAGES, MIDDLEWARE)
 │   ├── production.ts            # Production settings (Deno Deploy)
 │   ├── urls.ts                  # Root URLconf (mounts /admin/ + app URLs)
-│   ├── http.ts                  # Production HTTP entry point (`deno serve`)
-│   ├── webui.ts                 # Desktop WebUI entry point
-│   └── capacitor.ts             # Mobile Capacitor entry point
+│   └── http.ts                  # Production HTTP & desktop entry point (`deno serve` / `deno desktop`)
 └── src/
     └── my-blog/                 # Unified app
         ├── mod.ts               # AppConfig & module exports

@@ -35,7 +35,7 @@ export function generateDenoJsonc(
         "@alexi/core/management": `jsr:@alexi/core@${versionRange}/management`,
       },
       compilerOptions: {
-        lib: ["deno.ns", "dom", "dom.iterable", "esnext"],
+        lib: ["deno.ns", "deno.unstable", "dom", "dom.iterable", "esnext"],
         strict: true,
       },
     };
@@ -58,7 +58,7 @@ export function generateDenoJsonc(
         "@alexi/restframework": `jsr:@alexi/restframework@${versionRange}`,
       },
       compilerOptions: {
-        lib: ["deno.ns", "dom", "dom.iterable", "esnext"],
+        lib: ["deno.ns", "deno.unstable", "dom", "dom.iterable", "esnext"],
         strict: true,
       },
     };
@@ -75,12 +75,6 @@ export function generateDenoJsonc(
         "deno run -A --unstable-kv --unstable-bundle manage.ts bundle --settings ./project/settings.ts",
       collectstatic:
         "deno run -A --unstable-kv --unstable-bundle manage.ts collectstatic --no-input --settings ./project/settings.ts",
-      webui: "deno run -A --unstable-kv --unstable-ffi project/webui.ts",
-      "build:webui":
-        `deno compile -A --unstable-kv --unstable-ffi -o ${name} project/webui.ts`,
-      "mobile:sync": "deno run -A project/capacitor.ts sync",
-      "mobile:ios": "deno run -A project/capacitor.ts run --target ios",
-      "mobile:android": "deno run -A project/capacitor.ts run --target android",
     },
     imports: {
       // Alexi framework (v2 consolidated packages)
@@ -88,8 +82,6 @@ export function generateDenoJsonc(
       "@alexi/core/management": `jsr:@alexi/core@${versionRange}/management`,
       "@alexi/restframework": `jsr:@alexi/restframework@${versionRange}`,
       "@alexi/bundler": `jsr:@alexi/bundler@${versionRange}`,
-      "@alexi/webui": `jsr:@alexi/webui@${versionRange}`,
-      "@alexi/capacitor": `jsr:@alexi/capacitor@${versionRange}`,
 
       // App imports — one entry point per app
       [`@${name}/`]: `./src/${name}/`,
@@ -98,7 +90,7 @@ export function generateDenoJsonc(
       [`@${name}/workers/`]: `./src/${name}/workers/${name}/`,
     },
     compilerOptions: {
-      lib: ["deno.ns", "dom", "dom.iterable", "esnext"],
+      lib: ["deno.ns", "deno.unstable", "dom", "dom.iterable", "esnext"],
       strict: true,
     },
   };

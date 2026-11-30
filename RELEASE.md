@@ -5,7 +5,7 @@ workflow for Alexi v2.
 
 ## Package Structure
 
-Alexi v2 is a Deno workspace monorepo that publishes **8 focused packages** to
+Alexi v2 is a Deno workspace monorepo that publishes **6 focused packages** to
 JSR under the `@alexi` scope:
 
 | Package                | Directory           | Description                                                                                                                                                                                                                                            |
@@ -15,8 +15,6 @@ JSR under the `@alexi` scope:
 | `@alexi/db-postgres`   | `src/db-postgres`   | PostgreSQL ORM backend and migration schema editor (`npm:pg`)                                                                                                                                                                                          |
 | `@alexi/db-sqlite`     | `src/db-sqlite`     | SQLite native ORM backend and migration schema editor (`@db/sqlite`)                                                                                                                                                                                   |
 | `@alexi/bundler`       | `src/bundler`       | `esbuild` + `esbuild-deno-loader` client and Service Worker asset bundler                                                                                                                                                                              |
-| `@alexi/webui`         | `src/webui`         | Native desktop host via `@webui/deno-webui`                                                                                                                                                                                                            |
-| `@alexi/capacitor`     | `src/capacitor`     | Mobile packaging helper for Capacitor (iOS / Android)                                                                                                                                                                                                  |
 | `@alexi/create`        | `src/create`        | Project scaffolding CLI (`deno run -A jsr:@alexi/create <name>`)                                                                                                                                                                                       |
 
 > **Dependency invariant:** `@alexi/core` has zero native/FFI/npm dependencies
@@ -68,7 +66,7 @@ Edit `version` in the root `deno.json`:
 
 ### 2. Synchronize Workspace Versions
 
-Run the version sync script to update all 8 `src/*/deno.jsonc` manifests,
+Run the version sync script to update all 6 `src/*/deno.jsonc` manifests,
 internal `@alexi/*` version ranges, and `src/create/version.ts`:
 
 ```bash
@@ -107,7 +105,7 @@ When a `v*` tag is pushed, `.github/workflows/publish.yml`:
 1. Checks out the tagged commit
 2. Runs formatting (`deno fmt --check`), lint (`deno lint`), type-check
    (`deno task check`), and tests
-3. Publishes all 8 workspace packages to JSR under `@alexi/*` in dependency
+3. Publishes all 6 workspace packages to JSR under `@alexi/*` in dependency
    order (`@alexi/core` first, followed by downstream packages)
 
 ## Manual Publishing (Fallback)
@@ -118,7 +116,7 @@ packages resolve the new version:
 ```bash
 (cd src/core && deno publish)
 
-for dir in src/db-postgres src/db-sqlite src/bundler src/restframework src/webui src/capacitor src/create; do
+for dir in src/db-postgres src/db-sqlite src/bundler src/restframework src/create; do
   echo "Publishing $dir..."
   (cd "$dir" && deno publish)
 done
@@ -126,7 +124,7 @@ done
 
 ## Workspace Configuration
 
-The root `deno.json` defines the 8-member Deno workspace:
+The root `deno.json` defines the 6-member Deno workspace:
 
 ```json
 {
@@ -136,8 +134,6 @@ The root `deno.json` defines the 8-member Deno workspace:
     "./src/db-sqlite",
     "./src/bundler",
     "./src/restframework",
-    "./src/webui",
-    "./src/capacitor",
     "./src/create"
   ]
 }
@@ -164,6 +160,6 @@ Verify:
 ## Notes
 
 - The root `@atzufuki/alexi` package is a workspace container and is NOT
-  published to JSR — only the 8 packages under `src/*/` are published.
+  published to JSR — only the 6 packages under `src/*/` are published.
 - `@alexi/admin` is now integrated as `@alexi/core/admin` and is published as
   part of `@alexi/core`.

@@ -33,10 +33,12 @@ created structural friction against Django's architecture:
 ## 2. Target JSR Package Architecture
 
 An audit of external dependencies confirmed that **the entire Django-equivalent
-core is 100% pure TypeScript** (only `@std/path`). Only 4 external dependencies
-are heavy/native: `npm:pg`, `@db/sqlite`, `esbuild`, and `@webui/deno-webui`.
+core is 100% pure TypeScript** (only `@std/path`). Only 3 external dependencies
+are heavy/native: `npm:pg`, `@db/sqlite`, and `esbuild`. Native desktop
+packaging is handled directly by Deno 2.9+'s built-in `deno desktop` without a
+separate host package.
 
-Alexi v2 therefore mirrors Django's own ecosystem split:
+Alexi v2 therefore mirrors Django's own ecosystem split across **6 packages**:
 
 ```
 ┌────────────────────────────────────────────────────────────────────┐
@@ -72,13 +74,13 @@ Alexi v2 therefore mirrors Django's own ecosystem split:
           ▲               ▲               ▲               ▲
           │               │               │               │
 ┌─────────┴────────┐ ┌────┴─────┐ ┌───────┴───────┐ ┌─────┴──────────┐
-│ @alexi/          │ │ DB       │ │ @alexi/       │ │ Runtime Hosts  │
-│ restframework    │ │ Drivers  │ │ bundler       │ │ & CLI          │
+│ @alexi/          │ │ DB       │ │ @alexi/       │ │ Scaffolding    │
+│ restframework    │ │ Drivers  │ │ bundler       │ │ CLI            │
 │                  │ │          │ │               │ │                │
-│ APIView,         │ │ db-      │ │ esbuild +     │ │ @alexi/webui   │
-│ GenericViewSet,  │ │ postgres │ │ deno-loader   │ │ @alexi/        │
-│ ModelViewSet,    │ │ (npm:pg) │ │ (ASSETFILES_  │ │  capacitor     │
-│ ReadOnlyModelVS, │ │          │ │  DIRS, bundle │ │ @alexi/create  │
+│ APIView,         │ │ db-      │ │ esbuild +     │ │ @alexi/create  │
+│ GenericViewSet,  │ │ postgres │ │ deno-loader   │ │                │
+│ ModelViewSet,    │ │ (npm:pg) │ │ (ASSETFILES_  │ │ minimal, api,  │
+│ ReadOnlyModelVS, │ │          │ │  DIRS, bundle │ │ posts presets  │
 │ Serializers,     │ │ db-      │ │  command)     │ │                │
 │ Routers, Auth,   │ │ sqlite   │ │               │ │                │
 │ Permissions, ... │ │ (FFI)    │ │               │ │                │
@@ -91,8 +93,8 @@ Alexi v2 therefore mirrors Django's own ecosystem split:
   inside `@alexi/core` share `conf`, `apps`, `exceptions`, `signals`, `http`,
   `urls`, `views`, and `auth` directly, just like Python's `django` package.
 - **100% Deno Deploy & Service Worker safe core** — Deno/JSR only loads imported
-  subpaths, and native/FFI/bundler packages (`pg`, `sqlite`, `esbuild`, `webui`)
-  stay isolated in opt-in packages.
+  subpaths, and native/FFI/bundler packages (`pg`, `sqlite`, `esbuild`) stay
+  isolated in opt-in packages.
 - **Dramatically simpler DX & releases** — typical apps depend on `@alexi/core`
   (+ `@alexi/restframework` if building APIs) instead of synchronizing 12–15 JSR
   packages.
@@ -189,9 +191,10 @@ Restructure the monorepo to the target v2 package graph:
    - [x] `src/db-sqlite/` (`@alexi/db-sqlite` — `@db/sqlite`)
    - [x] `src/bundler/` (`@alexi/bundler` — `esbuild` + `esbuild-deno-loader`,
          `bundle` command + bundler-enabled `runserver`)
-   - [x] Keep `src/restframework/` (`@alexi/restframework`), `src/webui/`
-         (`@alexi/webui`), `src/capacitor/` (`@alexi/capacitor`), `src/create/`
-         (`@alexi/create`) depending strictly downward on `@alexi/core`.
+   - [x] Keep `src/restframework/` (`@alexi/restframework`) and `src/create/`
+         (`@alexi/create`) depending strictly downward on `@alexi/core` (dropped
+         `@alexi/webui` and `@alexi/capacitor` in favor of Deno 2.9+'s built-in
+         `deno desktop`).
 3. **Update workspace root `deno.json` & CI**
    - [x] Align workspace members, `exports`, `imports`, and `deno check` tasks
          with zero missing subpaths.
@@ -304,9 +307,9 @@ Replace stubs and unwired surfaces with real Django/DRF behavior:
          `partialUpdate`, and `alexiManagementCommands`.
 2. **Rewrite `@alexi/create` & `startapp` for v2:**
    - [x] Generate v2 `@alexi/core` imports, `project/urls.ts`, valid `Migration`
-         subclass `0001_init.ts`, working `project/http.ts`, `STORAGES`, fixed
-         Service Worker redirects, fixed `mobile:ios`/`mobile:android`
-         `--target` parsing, and dynamic version string in `manage.ts`.
+         subclass `0001_init.ts`, compile-friendly `project/http.ts`,
+         `STORAGES`, fixed Service Worker redirects, and dynamic version string
+         in `manage.ts`.
 3. **Purge all legacy remnants:**
    - [x] Delete `src/core/admin/views/admin_views.ts` (793 lines), dead SPA
          `admin/index.html`, unused `static_index_html.ts`,

@@ -27,7 +27,7 @@ You can also choose a pre-wired starter template via `--template` (`-t`):
 | ------------------- | ------------------------------------------------------------------------------------ |
 | `minimal` (default) | Clean Django-style project skeleton (`@alexi/core` only, `/admin/`, welcome page)    |
 | `api`               | REST API starter (`@alexi/core` + `@alexi/restframework`, `/admin/`, `/api/health/`) |
-| `posts`             | Full-stack Posts showcase (SSR + DRF + Service Worker + WebUI + Capacitor)           |
+| `posts`             | Full-stack Posts showcase (SSR + DRF + Service Worker)                               |
 
 ```bash
 # REST API starter
@@ -68,11 +68,10 @@ my-project/
     ├── settings.ts              # Development settings (DEBUG = true)
     ├── production.ts            # Production settings (Deno Deploy)
     ├── urls.ts                  # Root URL configuration (mounts /admin/)
-    └── http.ts                  # Production HTTP entry point (`deno serve`)
+    └── http.ts                  # Production HTTP & desktop entry point (`deno serve` / `deno desktop`)
 ```
 
-Full-stack showcase (`--template posts`) adds `project/webui.ts`,
-`project/capacitor.ts`, and a unified `src/my-project/` app:
+Full-stack showcase (`--template posts`) adds a unified `src/my-project/` app:
 
 ```text
 src/my-project/                  # Unified app (--template posts)
@@ -406,4 +405,5 @@ This creates `POST /api/posts/:id/publish/`.
 - [Tutorial: Build a Blog App](./tutorial.md)
 - [Django vs Alexi Comparison](./django-comparison.md)
 - [v2 Architecture](./architecture-v2.md)
+- [Native Desktop Apps (`deno desktop`)](./desktop.md)
 - [Deployment Guide](./deployment.md)
