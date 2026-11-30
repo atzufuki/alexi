@@ -38,29 +38,62 @@ deno run -A manage.ts help test
 
 ### runserver
 
-Start the development server.
+Start the development server with Django-style backend auto-reload and browser
+live-reload.
 
 ```bash
-# Default (port 8000)
-deno run -A --unstable-kv manage.ts runserver
-
-# Custom port and host
-deno run -A --unstable-kv manage.ts runserver --port 3000 --host 127.0.0.1
-
-# With specific settings
+# Default (port 8000, auto-reload + browser live-reload enabled)
 deno run -A --unstable-kv manage.ts runserver --settings ./project/settings.ts
 
+# Custom port and host
+deno run -A --unstable-kv manage.ts runserver --settings ./project/settings.ts --port 3000 --host 127.0.0.1
+
+# Disable backend auto-reload, /hmr SSE, and browser live-reload injection
+deno run -A --unstable-kv manage.ts runserver --settings ./project/settings.ts --no-reload
+
 # Debug mode
-deno run -A --unstable-kv manage.ts runserver --debug
+deno run -A --unstable-kv manage.ts runserver --settings ./project/settings.ts --debug
 ```
 
-| Option           | Type      | Default                 | Description          |
-| ---------------- | --------- | ----------------------- | -------------------- |
-| `--port, -p`     | `number`  | `8000`                  | Port to listen on    |
-| `--host, -H`     | `string`  | `0.0.0.0`               | Host to bind to      |
-| `--settings, -s` | `string`  | `./project/settings.ts` | Settings module path |
-| `--no-reload`    | `boolean` | `false`                 | Disable auto-reload  |
-| `--debug`        | `boolean` | `false`                 | Enable debug mode    |
+| Option           | Type      | Default                 | Description                                                        |
+| ---------------- | --------- | ----------------------- | ------------------------------------------------------------------ |
+| `--port, -p`     | `number`  | `8000`                  | Port to listen on                                                  |
+| `--host, -H`     | `string`  | `0.0.0.0`               | Host to bind to                                                    |
+| `--settings, -s` | `string`  | `./project/settings.ts` | Settings module path                                               |
+| `--no-reload`    | `boolean` | `false`                 | Disable backend auto-reload, `/hmr` SSE, and live-reload injection |
+| `--debug`        | `boolean` | `false`                 | Enable CLI debug output                                            |
+
+#### Backend Auto-Reload & Browser Live-Reload (`/hmr`)
+
+By default (unless `--no-reload` is passed), `runserver` provides full-stack
+automatic reloading without external tools:
+
+- **Backend auto-reload (parent/child supervisor):** `runserver` supervises a
+  child Deno process (`ALEXI_RUNSERVER_CHILD=1`) and watches `src/`, `project/`,
+  and root `deno.json`/`deno.jsonc` (excluding `static/`, `dist/`, `.git/`, and
+  configured bundle output directories). When a backend `.ts`, `.tsx`, `.json`,
+  or `.jsonc` file changes, the child process is stopped gracefully (`SIGTERM`
+  with fallback timeout), the port is released, and a fresh process is spawned.
+  `SIGINT`/`SIGTERM` is forwarded cleanly to the child so stopping the server
+  leaves zero orphan processes.
+- **Built-in `/hmr` SSE endpoint:** Mounted automatically whenever `--no-reload`
+  is not set (works with or without `@alexi/bundler`). On connect it emits
+  `event: connected` with a server `bootId` (`{"bootId":"..."}`), and it
+  broadcasts `data: reload` whenever:
+  - a `.html` template or `.css` stylesheet changes (reloading templates in
+    place and refreshing open browser tabs without restarting Deno), or
+  - `@alexi/bundler` finishes rebuilding a frontend or Service Worker bundle.
+- **Automatic dev-only browser script injection:** Active **only** when
+  `DEBUG = true` and `--no-reload` is not set (never active when `DEBUG = false`
+  or in production `project/http.ts`). Prepends a dev middleware that injects a
+  minimal inline `<script>` before `</body>` on full `text/html` responses
+  (skipping `HX-Request: true` HTMX partials, `101`, `204`, `3xx`, JSON, binary,
+  and `text/event-stream` responses). The client connects to `/hmr`, reloads on
+  `reload` events or when a backend restart produces a new `bootId`, and calls
+  `registration.update()` first if a Service Worker is controlling the page.
+- **Opting out (`--no-reload`):** Runs the HTTP server directly in a single
+  process with no file watchers, no `/hmr` endpoint, and no HTML script
+  injection.
 
 ### test
 

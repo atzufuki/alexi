@@ -52,6 +52,21 @@ Open `http://localhost:8000` in your browser to see the built-in Alexi welcome
 page (automatically disabled once you define a root `""` route or set
 `DEBUG = false`), and visit `/admin/` for the admin panel.
 
+`deno task dev` runs `manage.ts runserver`, which includes automatic full-stack
+reloading during development:
+
+- **Backend auto-reload:** Saving backend `.ts`/`.tsx` files or `deno.json(c)`
+  restarts the server process automatically and refreshes open browser tabs once
+  it comes back up.
+- **Instant browser live-reload (`/hmr`):** Saving `.html` templates, `.css`
+  stylesheets, or frontend/Service Worker bundles (via `@alexi/bundler`)
+  refreshes the browser immediately over Server-Sent Events without restarting
+  the Deno server. The live-reload script is injected only in `runserver` when
+  `DEBUG = true` (never in production `project/http.ts` or when
+  `DEBUG = false`).
+- Pass `--no-reload` to disable both backend auto-reload and browser
+  live-reload.
+
 Create your first app anytime with:
 
 ```bash
