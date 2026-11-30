@@ -285,8 +285,8 @@ export function renderDefaultUrlconfHtml(
           <code>project/urls.ts</code> to replace this page, or explore the docs:
         </p>
         <div class="links">
-          <a class="link" href="https://github.com/atzufuki/alexi/blob/v2/docs/getting-started.md" rel="noopener noreferrer">Getting Started Guide &rarr;</a>
-          <a class="link" href="https://github.com/atzufuki/alexi/blob/v2/docs/tutorial.md" rel="noopener noreferrer">Tutorial: Build a Blog App &rarr;</a>
+          <a class="link" href="https://github.com/atzufuki/alexi/blob/main/docs/getting-started.md" rel="noopener noreferrer">Getting Started Guide &rarr;</a>
+          <a class="link" href="https://github.com/atzufuki/alexi/blob/main/docs/tutorial.md" rel="noopener noreferrer">Tutorial: Build a Blog App &rarr;</a>
           <a class="link" href="https://github.com/atzufuki/alexi" rel="noopener noreferrer">Alexi on GitHub &rarr;</a>
         </div>
       </article>

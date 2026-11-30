@@ -281,8 +281,8 @@ Deno.test({
           `manage.ts should include dynamic version v${VERSION}`,
         );
         // Direct generator check with custom version
-        const custom = generateManageTs("2.0.0");
-        assertEquals(custom.includes("Alexi Framework v2.0.0"), true);
+        const custom = generateManageTs("0.60.0");
+        assertEquals(custom.includes("Alexi Framework v0.60.0"), true);
       },
     );
 
@@ -571,7 +571,7 @@ Deno.test({
     );
 
     await t.step(
-      "serializers.ts, viewsets.ts, and 0001_init.ts follow v2 conventions",
+      "serializers.ts, viewsets.ts, and 0001_init.ts follow Alexi 0.60+ conventions",
       async () => {
         const serializers = await Deno.readTextFile(
           `${project.path}/src/${project.name}/serializers.ts`,
