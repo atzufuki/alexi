@@ -330,6 +330,11 @@ export function appendResponseHeaders(
     vary?: string[];
   },
 ): Response {
+  // Preserve 101 Switching Protocols (WebSocket upgrade) responses verbatim.
+  if (response.status === 101) {
+    return response;
+  }
+
   const headers = new Headers(response.headers);
 
   if (updates.setCookie) {

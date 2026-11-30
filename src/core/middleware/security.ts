@@ -186,9 +186,10 @@ export class SecurityMiddleware extends BaseMiddleware {
   }
 
   private _isSecureRequest(request: Request, url: URL): boolean {
-    if (url.protocol === "https:") return true;
+    if (url.protocol === "https:" || url.protocol === "wss:") return true;
     const forwarded = request.headers.get("X-Forwarded-Proto");
-    return forwarded?.split(",")[0].trim().toLowerCase() === "https";
+    const proto = forwarded?.split(",")[0].trim().toLowerCase();
+    return proto === "https" || proto === "wss";
   }
 
   override async call(request: Request): Promise<Response> {
@@ -226,6 +227,13 @@ export class SecurityMiddleware extends BaseMiddleware {
 
     // 3. Call downstream middleware / view
     const response = await this.getResponse(request);
+
+    // Preserve 101 Switching Protocols (WebSocket upgrade) responses verbatim:
+    // Fetch's Response constructor rejects status 101, and Deno requires the
+    // exact Response object returned by Deno.upgradeWebSocket().
+    if (response.status === 101) {
+      return response;
+    }
 
     // 4. Apply security response headers (without clobbering headers already set by views)
     const headers = new Headers(response.headers);

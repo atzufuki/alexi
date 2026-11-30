@@ -27,3 +27,11 @@ export {
   UpdateView,
 } from "./edit.ts";
 export type { FormClass, ModelFormClass } from "./edit.ts";
+
+// Real-time views
+export { WebSocketView } from "./websocket_view.ts";
+export type {
+  WebSocketContext,
+  WebSocketUpgradeOptions,
+  WebSocketUpgradeResult,
+} from "./websocket_view.ts";

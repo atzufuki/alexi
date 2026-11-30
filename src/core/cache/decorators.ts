@@ -266,6 +266,11 @@ export function patchCacheControl(
   response: Response,
   directives: CacheControlDirectives,
 ): Response {
+  // Preserve 101 Switching Protocols (WebSocket upgrade) responses verbatim.
+  if (response.status === 101) {
+    return response;
+  }
+
   const headers = new Headers(response.headers);
   const existing = parseCacheControl(headers.get("Cache-Control"));
 
@@ -302,6 +307,11 @@ async function _handleCachedRequest(
 
   // Only safe read methods (GET, HEAD) are eligible for caching.
   if (method !== "GET" && method !== "HEAD") {
+    return await produceResponse();
+  }
+
+  // Never cache WebSocket upgrade requests.
+  if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
     return await produceResponse();
   }
 
@@ -378,6 +388,15 @@ async function _handleCachedRequest(
 
   // Security: never cache responses that set cookies.
   if (response.headers.has("Set-Cookie")) {
+    return response;
+  }
+
+  // Never buffer/cache streaming Server-Sent Events responses.
+  if (
+    response.headers.get("Content-Type")?.toLowerCase().includes(
+      "text/event-stream",
+    )
+  ) {
     return response;
   }
 

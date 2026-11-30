@@ -129,6 +129,26 @@ export class HttpResponseBadRequest extends HttpResponse {
 }
 
 // =============================================================================
+// Server-Sent Events (SSE)
+// =============================================================================
+
+export {
+  EventStreamResponse,
+  formatServerSentEvent,
+  formatSseComment,
+  sseResponse,
+} from "./sse.ts";
+export type {
+  EventStreamCleanup,
+  EventStreamController,
+  EventStreamOptions,
+  EventStreamSetup,
+  EventStreamSource,
+  ServerSentEvent,
+  ServerSentEventInput,
+} from "./sse.ts";
+
+// =============================================================================
 // ORM Shortcuts: getObjectOr404 & getListOr404
 // =============================================================================
 
