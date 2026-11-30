@@ -49,7 +49,8 @@
     "./admin/options": "./admin/options.ts",
     "./admin/templates/mpa": "./admin/templates/mpa/base.ts",
     "./staticfiles": "./staticfiles/mod.ts",
-    "./staticfiles/commands": "./staticfiles/commands/mod.ts"
+    "./staticfiles/commands": "./staticfiles/commands/mod.ts",
+    "./test": "./test/mod.ts"
   },
   "imports": {
     "@std/path": "jsr:@std/path@1"
