@@ -58,6 +58,7 @@
     "./core/admin/templates/mpa": "./src/core/admin/templates/mpa/base.ts",
     "./core/staticfiles": "./src/core/staticfiles/mod.ts",
     "./core/staticfiles/commands": "./src/core/staticfiles/commands/mod.ts",
+    "./core/test": "./src/core/test/mod.ts",
     "./db-postgres": "./src/db-postgres/mod.ts",
     "./db-sqlite": "./src/db-sqlite/mod.ts",
     "./bundler": "./src/bundler/mod.ts",

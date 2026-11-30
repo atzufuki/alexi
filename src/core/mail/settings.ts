@@ -30,6 +30,14 @@ export function configureMailSettings(
 }
 
 /**
+ * Return the currently configured mail settings override object, or `null` if
+ * none has been set explicitly.
+ */
+export function getConfiguredMailSettings(): Record<string, unknown> | null {
+  return _mailSettings;
+}
+
+/**
  * Read a mail setting value with fallback to the global `@alexi/core/conf`
  * registry and finally `defaultValue`.
  *

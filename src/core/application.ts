@@ -179,6 +179,8 @@ export class Application {
   private _viewMiddleware: BaseMiddleware[] = [];
   /** Instantiated class middleware implementing `processException` (reverse order). */
   private _exceptionMiddleware: BaseMiddleware[] = [];
+  /** All instantiated class-based middleware in execution order (index 0 → N-1). */
+  private _middlewareInstances: BaseMiddleware[] = [];
 
   /**
    * Create a new Application instance.
@@ -220,6 +222,7 @@ export class Application {
   private _compileMiddlewareChain(): void {
     const viewMiddleware: BaseMiddleware[] = [];
     const exceptionMiddleware: BaseMiddleware[] = [];
+    const middlewareInstances: BaseMiddleware[] = [];
 
     // Innermost layer: URL resolution + processView + view + processException
     let current: (request: Request) => Promise<Response> = (req: Request) =>
@@ -250,6 +253,8 @@ export class Application {
           throw error;
         }
 
+        middlewareInstances.unshift(instance);
+
         if (typeof instance.processView === "function") {
           viewMiddleware.unshift(instance);
         }
@@ -265,6 +270,7 @@ export class Application {
       }
     }
 
+    this._middlewareInstances = middlewareInstances;
     this._viewMiddleware = viewMiddleware;
     this._exceptionMiddleware = exceptionMiddleware;
     this._compiledHandler = current;
@@ -605,6 +611,11 @@ export class Application {
   /** Get the middleware stack */
   get middlewareStack(): Array<MiddlewareClass | Middleware> {
     return [...this.middleware];
+  }
+
+  /** Get instantiated class-based middleware instances in execution order */
+  get middlewareInstances(): readonly BaseMiddleware[] {
+    return this._middlewareInstances;
   }
 
   /** Check if debug mode is enabled */

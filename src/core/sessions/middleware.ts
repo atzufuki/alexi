@@ -204,6 +204,21 @@ export class SessionMiddleware extends BaseMiddleware {
     return this._store;
   }
 
+  /**
+   * Return the active {@link SessionStore} backing this middleware instance.
+   */
+  getStore(): SessionStore {
+    return this._getStore();
+  }
+
+  /**
+   * Return the resolved session cookie name for this middleware instance.
+   */
+  getCookieName(): string {
+    return this.options.cookieName ??
+      _readSetting<string>("SESSION_COOKIE_NAME", DEFAULT_SESSION_COOKIE_NAME);
+  }
+
   override async call(request: Request): Promise<Response> {
     const store = this._getStore();
 
