@@ -213,13 +213,14 @@ class ArticleAdmin extends ModelAdmin {
 
 #### Form Options
 
-| Option           | Type         | Default | Description                                       |
-| ---------------- | ------------ | ------- | ------------------------------------------------- |
-| `fields`         | `string[]`   | `[]`    | Fields in edit form (empty = all editable fields) |
-| `readonlyFields` | `string[]`   | `[]`    | Fields displayed but not editable                 |
-| `fieldsets`      | `Fieldset[]` | `[]`    | Group fields into sections                        |
-| `saveAsNew`      | `boolean`    | `false` | Show "save as new" button                         |
-| `saveContinue`   | `boolean`    | `true`  | Show "save and continue editing" button           |
+| Option           | Type                      | Default | Description                                                 |
+| ---------------- | ------------------------- | ------- | ----------------------------------------------------------- |
+| `fields`         | `string[]`                | `[]`    | Fields in edit form (empty = all editable fields)           |
+| `readonlyFields` | `string[]`                | `[]`    | Fields displayed but not editable                           |
+| `fieldsets`      | `Fieldset[]`              | `[]`    | Group fields into sections                                  |
+| `inlines`        | `InlineModelAdminClass[]` | `[]`    | Inline child model admins (`TabularInline`/`StackedInline`) |
+| `saveAsNew`      | `boolean`                 | `false` | Show "save as new" button                                   |
+| `saveContinue`   | `boolean`                 | `true`  | Show "save and continue editing" button                     |
 
 #### Action Options
 
@@ -313,6 +314,56 @@ class ArticleAdmin extends ModelAdmin {
   readonlyFields = ["id", "createdAt", "updatedAt"];
 }
 ```
+
+### Inline Model Editing (`TabularInline` & `StackedInline`)
+
+Edit related child models (via `ForeignKey`) directly inside a parent model's
+add/change form. Parent and inline child records are validated together and
+saved transactionally inside `atomic()`.
+
+```typescript
+import {
+  admin,
+  ModelAdmin,
+  StackedInline,
+  TabularInline,
+} from "@alexi/core/admin";
+import { ArticleModel, CommentModel, RevisionNoteModel } from "./models.ts";
+
+class CommentInline extends TabularInline {
+  override model = CommentModel;
+  override fields = ["author", "body", "approved"];
+  override readonlyFields = ["approved"];
+  override extra = 1;
+  override minNum = 0;
+  override maxNum = 20;
+  override canDelete = true;
+}
+
+class RevisionNoteInline extends StackedInline {
+  override model = RevisionNoteModel;
+  override fkName = "article";
+  override exclude = ["internalCode"];
+  override extra = 1;
+  override verboseName = "Revision Note";
+  override verboseNamePlural = "Revision Notes";
+}
+
+class ArticleAdmin extends ModelAdmin {
+  override inlines = [CommentInline, RevisionNoteInline];
+}
+
+admin.site.register(ArticleModel, ArticleAdmin);
+```
+
+Supported `InlineModelAdmin` options: `model`, `fkName` (auto-detected when the
+child has a single `ForeignKey` to the parent), `fields`, `exclude`,
+`readonlyFields`, `extra`, `minNum`, `maxNum`, `canDelete`, `verboseName`,
+`verboseNamePlural`, `ordering`, `classes`, and permission hooks
+(`hasViewPermission`, `hasAddPermission`, `hasChangePermission`,
+`hasDeletePermission`). Dynamic "+ Add another" rows are rendered server-side
+via DTL templates (`admin/edit_inline/tabular.html` and
+`admin/edit_inline/stacked.html`) and swapped in with locally vendored HTMX.
 
 ### Custom Actions
 

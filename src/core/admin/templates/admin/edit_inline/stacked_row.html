@@ -1,0 +1,52 @@
+<div
+  class="admin-inline-stacked-item admin-inline-row{% if row.isExisting %} admin-inline-existing{% else %} admin-inline-extra{% endif %}{% if row.hasRowErrors %} admin-inline-row-error{% endif %}"
+  data-inline-prefix="{{ row.prefix }}"
+  data-inline-index="{{ row.index }}"
+>
+  <div class="admin-inline-stacked-header">
+    <span class="admin-inline-stacked-label">{{ row.labelTitle }}</span>
+    {% if row.canDelete %}
+      <label class="admin-inline-delete-label">
+        <input
+          type="checkbox"
+          name="{{ row.prefix }}-{{ row.index }}-DELETE"
+          id="id_{{ row.prefix }}-{{ row.index }}-DELETE"
+          class="admin-checkbox admin-inline-delete-checkbox"
+          {% if row.isDeleted %}checked{% endif %}
+        >
+        Delete
+      </label>
+    {% endif %}
+  </div>
+
+  <input
+    type="hidden"
+    name="{{ row.prefix }}-{{ row.index }}-{{ row.pkName }}"
+    id="id_{{ row.prefix }}-{{ row.index }}-{{ row.pkName }}"
+    value="{{ row.pkValue }}"
+  >
+
+  {% if row.hasRowErrors %}
+    <ul class="admin-errorlist admin-inline-errorlist">
+      {% for err in row.rowErrors %}
+        <li>{{ err }}</li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+
+  <div class="admin-inline-stacked-fields">
+    {% for field in row.fields %}
+      <div class="admin-form-row{% if field.hasError %} admin-error{% endif %}{% if field.isReadonly %} admin-readonly-row{% endif %}">
+        <label for="id_{{ field.name }}" class="admin-label">
+          {{ field.label }}{% if field.showRequiredMark %}<span class="required"> *</span>{% endif %}
+        </label>
+        <div class="admin-form-field">
+          {% include "admin/edit_inline/field_widget.html" %}
+          {% if field.helpText %}
+            <p class="admin-help">{{ field.helpText }}</p>
+          {% endif %}
+        </div>
+      </div>
+    {% endfor %}
+  </div>
+</div>

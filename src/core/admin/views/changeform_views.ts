@@ -17,7 +17,7 @@
  * @module
  */
 
-import type { DatabaseBackend, Model } from "../../db/mod.ts";
+import { atomic, type DatabaseBackend, type Model } from "../../db/mod.ts";
 import type { AdminSite } from "../site.ts";
 import {
   coercePrimaryKey,
@@ -42,6 +42,15 @@ import {
   requireAdminAuth,
 } from "./auth_guard.ts";
 import { getStorage, isStorageInitialized } from "../../storage/mod.ts";
+import {
+  buildInlineGroupsForGet,
+  buildInlineGroupsFromPlans,
+  inlinesHaveFileFields,
+  parseAndValidateInlines,
+  renderInlineRowFragment,
+  resolveInlineEntries,
+  saveInlinePlans,
+} from "./inline_helpers.ts";
 
 // =============================================================================
 // Types
@@ -803,6 +812,24 @@ export async function renderChangeForm(
       mediaUrl,
     );
 
+    const inlineEntries = await resolveInlineEntries(
+      modelAdmin,
+      request,
+      backend,
+      existingInstance,
+    );
+    const inlines = await buildInlineGroupsForGet({
+      modelAdmin,
+      entries: inlineEntries,
+      request,
+      parentInstance: existingInstance,
+      parentId: objectId,
+      isParentViewOnly: isViewOnly,
+      mediaUrl,
+    });
+    const effectiveHasFileFields = hasFileFields ||
+      inlinesHaveFileFields(inlineEntries);
+
     const { csrfToken, csrfCookieHeader } = prepareAdminCsrf(
       request,
       urlPrefix,
@@ -827,8 +854,9 @@ export async function renderChangeForm(
       verboseName: meta.verboseName,
       verboseNamePlural: meta.verboseNamePlural,
       breadcrumbCurrent: isAdd ? `Add ${meta.verboseName}` : meta.verboseName,
-      hasFileFields: hasFileFields && !isViewOnly,
+      hasFileFields: effectiveHasFileFields && !isViewOnly,
       fieldsets,
+      inlines,
       canSubmit,
       showSaveContinue,
       showSaveAsNew,
@@ -901,6 +929,35 @@ export async function renderChangeForm(
   }
 
   const { csrfToken } = prepareAdminCsrf(request, urlPrefix);
+  const targetParentForInlines = isSaveAsNew ? null : existingInstance;
+
+  const inlineEntries = await resolveInlineEntries(
+    modelAdmin,
+    request,
+    backend,
+    targetParentForInlines,
+  );
+  const effectiveHasFileFields = hasFileFields ||
+    inlinesHaveFileFields(inlineEntries);
+
+  // When saving as new, clear submitted inline PKs so rows become new children
+  const inlineFormData: Record<string, string | File> = isSaveAsNew &&
+      inlineEntries.length > 0
+    ? (() => {
+      const cloned: Record<string, string | File> = { ...formData };
+      for (const entry of inlineEntries) {
+        const total = parseInt(
+          String(cloned[`${entry.prefix}-TOTAL_FORMS`] ?? "0"),
+          10,
+        ) || 0;
+        for (let i = 0; i < total; i++) {
+          cloned[`${entry.prefix}-${i}-${entry.pkName}`] = "";
+        }
+      }
+      return cloned;
+    })()
+    : formData;
+
   const validation = await processAndValidateForm(
     modelAdmin,
     editableFields,
@@ -908,6 +965,18 @@ export async function renderChangeForm(
     request,
     isSaveAsNew ? null : existingInstance,
   );
+
+  const inlineValidation = await parseAndValidateInlines({
+    entries: inlineEntries,
+    formData: inlineFormData,
+    request,
+    parentInstance: targetParentForInlines,
+    mediaUrl,
+  });
+
+  if (inlineValidation.forbiddenResponse) {
+    return inlineValidation.forbiddenResponse;
+  }
 
   const title = isAdd
     ? `Add ${meta.verboseName}`
@@ -918,7 +987,7 @@ export async function renderChangeForm(
     modelAdmin.hasAddPermission(request);
   const showSaveContinue = modelAdmin.saveContinue;
 
-  if (!validation.isValid) {
+  if (!validation.isValid || !inlineValidation.isValid) {
     const existingValues = existingInstance
       ? serializeInstance(existingInstance, allFields)
       : {};
@@ -935,6 +1004,13 @@ export async function renderChangeForm(
       false,
       mediaUrl,
     );
+    const inlines = await buildInlineGroupsFromPlans({
+      modelAdmin,
+      plans: inlineValidation.plans,
+      request,
+      parentInstance: targetParentForInlines,
+      parentId: isSaveAsNew ? undefined : objectId,
+    });
 
     const html = await renderAdminTemplate("admin/changeform.html", {
       title,
@@ -950,8 +1026,9 @@ export async function renderChangeForm(
       breadcrumbCurrent: isAdd ? `Add ${meta.verboseName}` : meta.verboseName,
       globalError: "Please correct the errors below.",
       nonFieldErrors: validation.nonFieldErrors,
-      hasFileFields,
+      hasFileFields: effectiveHasFileFields,
       fieldsets,
+      inlines,
       canSubmit: true,
       showSaveContinue,
       showSaveAsNew,
@@ -969,13 +1046,46 @@ export async function renderChangeForm(
 
   // Save as new creates a brand new record (change = false)
   const targetInstance = isAdd || isSaveAsNew ? null : existingInstance;
-  const result = await saveViaModelAdmin(
-    modelAdmin,
-    request,
-    backend,
-    validation.data,
-    targetInstance,
-  );
+  let result: { success: boolean; id?: unknown; error?: string };
+
+  if (inlineValidation.plans.length > 0) {
+    try {
+      const savedParentId = await atomic(async () => {
+        const parentRes = await saveViaModelAdmin(
+          modelAdmin,
+          request,
+          backend,
+          validation.data,
+          targetInstance,
+        );
+        if (!parentRes.success) {
+          throw new Error(parentRes.error ?? "Failed to save parent model.");
+        }
+        const parentPk = parentRes.id ?? objectId;
+        await saveInlinePlans({
+          plans: inlineValidation.plans,
+          parentId: parentPk,
+          request,
+          backend,
+        });
+        return parentPk;
+      }, { using: backend });
+      result = { success: true, id: savedParentId };
+    } catch (err) {
+      result = {
+        success: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  } else {
+    result = await saveViaModelAdmin(
+      modelAdmin,
+      request,
+      backend,
+      validation.data,
+      targetInstance,
+    );
+  }
 
   if (!result.success) {
     const existingValues = existingInstance
@@ -994,6 +1104,13 @@ export async function renderChangeForm(
       false,
       mediaUrl,
     );
+    const inlines = await buildInlineGroupsFromPlans({
+      modelAdmin,
+      plans: inlineValidation.plans,
+      request,
+      parentInstance: targetParentForInlines,
+      parentId: isSaveAsNew ? undefined : objectId,
+    });
 
     const html = await renderAdminTemplate("admin/changeform.html", {
       title,
@@ -1008,8 +1125,9 @@ export async function renderChangeForm(
       verboseNamePlural: meta.verboseNamePlural,
       breadcrumbCurrent: isAdd ? `Add ${meta.verboseName}` : meta.verboseName,
       globalError: result.error ?? "An error occurred while saving.",
-      hasFileFields,
+      hasFileFields: effectiveHasFileFields,
       fieldsets,
+      inlines,
       canSubmit: true,
       showSaveContinue,
       showSaveAsNew,
@@ -1039,5 +1157,98 @@ export async function renderChangeForm(
   return new Response(null, {
     status: 302,
     headers: { Location: redirectUrl, "HX-Redirect": redirectUrl },
+  });
+}
+
+// =============================================================================
+// HTMX Inline Row Endpoint (GET /admin/<model>/inline-row/)
+// =============================================================================
+
+/**
+ * Render a single new inline row HTML fragment (plus HTMX `hx-swap-oob`
+ * updates for `TOTAL_FORMS` and the "Add another" button).
+ *
+ * Query parameters:
+ * - `prefix`: inline formset prefix (required)
+ * - `index`: 0-based row index for the new row (required, non-negative integer)
+ * - `parentId`: optional parent object primary key when editing an existing object
+ */
+export async function renderInlineRow(
+  context: ChangeFormViewContext,
+  modelName: string,
+): Promise<Response> {
+  const { request, adminSite, backend, settings } = context;
+  const urlPrefix = normalizeAdminPrefix(adminSite.urlPrefix);
+  const mediaUrl = typeof settings?.MEDIA_URL === "string"
+    ? settings.MEDIA_URL
+    : undefined;
+
+  const access = await requireAdminAuth(request, urlPrefix, settings);
+  if (!access.allowed) {
+    return access.response;
+  }
+
+  if (request.method !== "GET") {
+    return new Response("Method not allowed", { status: 405 });
+  }
+
+  const modelAdmin = adminSite.getModelAdminByName(modelName);
+  if (!modelAdmin) {
+    return new Response("Model not found", { status: 404 });
+  }
+
+  const url = new URL(request.url);
+  const prefix = url.searchParams.get("prefix") ?? "";
+  const indexRaw = url.searchParams.get("index");
+  const parentId = url.searchParams.get("parentId") ?? undefined;
+
+  if (!prefix || indexRaw === null || !/^\d+$/.test(indexRaw)) {
+    return new Response("Invalid inline row parameters.", { status: 400 });
+  }
+  const index = parseInt(indexRaw, 10);
+
+  let parentInstance: Model | null = null;
+  if (parentId) {
+    parentInstance = await fetchModelInstance(
+      modelAdmin,
+      request,
+      backend,
+      parentId,
+    );
+    if (!parentInstance) {
+      return new Response("Object not found", { status: 404 });
+    }
+    if (!modelAdmin.hasChangePermission(request, parentInstance)) {
+      return new Response("Forbidden: change permission required.", {
+        status: 403,
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+      });
+    }
+  } else if (!modelAdmin.hasAddPermission(request)) {
+    return new Response("Forbidden: add permission required.", {
+      status: 403,
+      headers: { "Content-Type": "text/plain; charset=utf-8" },
+    });
+  }
+
+  const entries = await resolveInlineEntries(
+    modelAdmin,
+    request,
+    backend,
+    parentInstance,
+  );
+  const entry = entries.find((e) => e.prefix === prefix);
+  if (!entry) {
+    return new Response("Inline not found", { status: 404 });
+  }
+
+  return await renderInlineRowFragment({
+    modelAdmin,
+    entry,
+    index,
+    request,
+    parentInstance,
+    parentId,
+    mediaUrl,
   });
 }

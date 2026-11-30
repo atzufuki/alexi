@@ -1,0 +1,40 @@
+<tr
+  class="admin-inline-row{% if row.isExisting %} admin-inline-existing{% else %} admin-inline-extra{% endif %}{% if row.hasRowErrors %} admin-inline-row-error{% endif %}"
+  data-inline-prefix="{{ row.prefix }}"
+  data-inline-index="{{ row.index }}"
+>
+  {% for field in row.fields %}
+    <td class="admin-inline-cell{% if field.hasError %} admin-error{% endif %}">
+      {% if forloop.first %}
+        <input
+          type="hidden"
+          name="{{ row.prefix }}-{{ row.index }}-{{ row.pkName }}"
+          id="id_{{ row.prefix }}-{{ row.index }}-{{ row.pkName }}"
+          value="{{ row.pkValue }}"
+        >
+        {% if row.hasRowErrors %}
+          <ul class="admin-errorlist admin-inline-errorlist">
+            {% for err in row.rowErrors %}
+              <li>{{ err }}</li>
+            {% endfor %}
+          </ul>
+        {% endif %}
+      {% endif %}
+      {% include "admin/edit_inline/field_widget.html" %}
+    </td>
+  {% endfor %}
+  {% if row.showDeleteCell %}
+    <td class="admin-inline-delete-cell">
+      {% if row.canDelete %}
+        <input
+          type="checkbox"
+          name="{{ row.prefix }}-{{ row.index }}-DELETE"
+          id="id_{{ row.prefix }}-{{ row.index }}-DELETE"
+          class="admin-checkbox admin-inline-delete-checkbox"
+          aria-label="Delete {{ row.labelTitle }}"
+          {% if row.isDeleted %}checked{% endif %}
+        >
+      {% endif %}
+    </td>
+  {% endif %}
+</tr>

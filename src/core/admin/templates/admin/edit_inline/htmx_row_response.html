@@ -1,0 +1,29 @@
+{% if isTabular %}
+  {% include "admin/edit_inline/tabular_row.html" %}
+{% else %}
+  {% include "admin/edit_inline/stacked_row.html" %}
+{% endif %}
+<template>
+  <input
+    type="hidden"
+    name="{{ prefix }}-TOTAL_FORMS"
+    id="id_{{ prefix }}-TOTAL_FORMS"
+    value="{{ nextTotalForms }}"
+    hx-swap-oob="true"
+  >
+  <div
+    class="admin-inline-add-row"
+    id="inline-add-{{ prefix }}"
+    hx-swap-oob="true"
+  >
+    {% if canAddMore %}
+      <button
+        type="button"
+        class="admin-btn admin-btn-secondary admin-btn-sm admin-inline-add-btn"
+        hx-get="{{ nextAddRowUrl }}"
+        hx-target="#inline-rows-{{ prefix }}"
+        hx-swap="beforeend"
+      >+ Add another {{ verboseName }}</button>
+    {% endif %}
+  </div>
+</template>

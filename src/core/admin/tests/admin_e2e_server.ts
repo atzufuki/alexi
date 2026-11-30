@@ -13,15 +13,22 @@ import { setup } from "../../mod.ts";
 import {
   AutoField,
   CharField,
+  ForeignKey,
   IntegerField,
   Manager,
   Model,
+  OnDelete,
 } from "../../db/mod.ts";
-import { AdminRouter, AdminSite } from "../mod.ts";
-import { ModelAdmin } from "../mod.ts";
+import {
+  AdminRouter,
+  AdminSite,
+  ModelAdmin,
+  StackedInline,
+  TabularInline,
+} from "../mod.ts";
 
 // =============================================================================
-// Test model
+// Test models
 // =============================================================================
 
 export class PostModel extends Model {
@@ -36,6 +43,49 @@ export class PostModel extends Model {
     verboseName: "Post",
     verboseNamePlural: "Posts",
   };
+}
+
+export class CommentModel extends Model {
+  id = new AutoField({ primaryKey: true });
+  post = new ForeignKey<PostModel>(PostModel, { onDelete: OnDelete.CASCADE });
+  author = new CharField({ maxLength: 100 });
+  content = new CharField({ maxLength: 500 });
+
+  static objects = new Manager(CommentModel);
+  static override meta = {
+    dbTable: "e2e_comments",
+    verboseName: "Comment",
+    verboseNamePlural: "Comments",
+  };
+}
+
+export class NoteModel extends Model {
+  id = new AutoField({ primaryKey: true });
+  post = new ForeignKey<PostModel>(PostModel, { onDelete: OnDelete.CASCADE });
+  text = new CharField({ maxLength: 300 });
+
+  static objects = new Manager(NoteModel);
+  static override meta = {
+    dbTable: "e2e_notes",
+    verboseName: "Note",
+    verboseNamePlural: "Notes",
+  };
+}
+
+class CommentInline extends TabularInline {
+  override model = CommentModel;
+  override fields = ["author", "content"];
+  override extra = 1;
+}
+
+class NoteInline extends StackedInline {
+  override model = NoteModel;
+  override fields = ["text"];
+  override extra = 1;
+}
+
+class PostAdmin extends ModelAdmin {
+  override inlines = [CommentInline, NoteInline];
 }
 
 // =============================================================================
@@ -72,7 +122,7 @@ export async function startAdminE2EServer(
     header: "E2E Administration",
     urlPrefix: "/admin",
   });
-  adminSite.register(PostModel, ModelAdmin);
+  adminSite.register(PostModel, PostAdmin);
 
   // Build router
   const router = new AdminRouter(adminSite, backend);

@@ -37,17 +37,26 @@
 
 import { AdminSite, register, site } from "./site.ts";
 import { ModelAdmin } from "./model_admin.ts";
+import { InlineModelAdmin, StackedInline, TabularInline } from "./inline.ts";
 import { autodiscover, resetAutodiscover } from "./autodiscover.ts";
 
 export { AdminSite, register, site } from "./site.ts";
 export { ModelAdmin } from "./model_admin.ts";
 export type { AdminActionFn, PaginationResult } from "./model_admin.ts";
+export {
+  InlineModelAdmin,
+  resolveInlinePrefixes,
+  StackedInline,
+  TabularInline,
+} from "./inline.ts";
+export type { InlineLayout, InlineValidationResult } from "./inline.ts";
 export { autodiscover, resetAutodiscover } from "./autodiscover.ts";
 export type { AutodiscoverOptions } from "./autodiscover.ts";
 
 /**
  * Django-style `admin` namespace providing `admin.site`, `admin.autodiscover()`,
- * `admin.register`, `admin.AdminSite`, and `admin.ModelAdmin`.
+ * `admin.register`, `admin.AdminSite`, `admin.ModelAdmin`,
+ * `admin.InlineModelAdmin`, `admin.TabularInline`, and `admin.StackedInline`.
  *
  * @example
  * ```ts
@@ -65,6 +74,9 @@ export const admin = {
   register,
   AdminSite,
   ModelAdmin,
+  InlineModelAdmin,
+  TabularInline,
+  StackedInline,
 } as const;
 
 // =============================================================================
@@ -106,6 +118,9 @@ export const AdminConfig: AppConfig = {
 export type {
   AdminSiteOptions,
   Fieldset,
+  InlineModelAdminBase,
+  InlineModelAdminClass,
+  InlineModelAdminOptions,
   ModelAdminBase,
   ModelAdminClass,
   ModelAdminOptions,
@@ -114,6 +129,7 @@ export type {
 
 export {
   DEFAULT_ADMIN_SITE_OPTIONS,
+  DEFAULT_INLINE_MODEL_ADMIN_OPTIONS,
   DEFAULT_MODEL_ADMIN_OPTIONS,
 } from "./options.ts";
 

@@ -1,0 +1,117 @@
+{% if field.hasError %}
+  <ul class="admin-errorlist admin-inline-errorlist">
+    {% for err in field.errors %}
+      <li>{{ err }}</li>
+    {% endfor %}
+  </ul>
+{% endif %}
+
+{% if field.isReadonly %}
+  <div class="admin-readonly"
+  id="id_{{ field.name }}">{{ field.displayValue }}</div>
+{% elif field.widgetType == "checkbox" %}
+  <input
+  type="checkbox"
+  name="{{ field.name }}"
+  id="id_{{ field.name }}"
+  class="admin-checkbox"
+  {% if field.checked %} checked{% endif %}
+>
+{% elif field.widgetType == "select" %}
+  <select
+  name="{{ field.name }}"
+  id="id_{{ field.name }}"
+  class="admin-select"
+>
+    {% if not field.required %}
+      <option value="">---------</option>
+    {% endif %}
+    {% for opt in field.choices %}
+      <option
+        value="{{ opt.value }}"
+        {% if opt.selected %}selected{% endif %}
+      >
+        {{ opt.label }}
+      </option>
+    {% endfor %}
+  </select>
+{% elif field.widgetType == "textarea" %}
+  <textarea
+  name="{{ field.name }}"
+  id="id_{{ field.name }}"
+  class="admin-textarea admin-inline-textarea"
+  rows="3"
+>{{ field.value }}</textarea>
+{% elif field.widgetType == "readonly_input" %}
+  <input
+  type="text"
+  name="{{ field.name }}"
+  id="id_{{ field.name }}"
+  value="{{ field.value }}"
+  class="admin-input"
+  readonly
+>
+{% elif field.widgetType == "number" %}
+  <input
+  type="number"
+  name="{{ field.name }}"
+  id="id_{{ field.name }}"
+  value="{{ field.value }}"
+  class="admin-input"
+>
+{% elif field.widgetType == "date" %}
+  <input
+  type="date"
+  name="{{ field.name }}"
+  id="id_{{ field.name }}"
+  value="{{ field.value }}"
+  class="admin-input"
+>
+{% elif field.widgetType == "datetime" %}
+  <input
+  type="datetime-local"
+  name="{{ field.name }}"
+  id="id_{{ field.name }}"
+  value="{{ field.value }}"
+  class="admin-input"
+>
+{% elif field.widgetType == "fk" %}
+  <input
+  type="number"
+  name="{{ field.name }}"
+  id="id_{{ field.name }}"
+  value="{{ field.value }}"
+  class="admin-input"
+  placeholder="ID"
+>
+{% elif field.widgetType == "file" %}
+  {% if field.existingUrl %}
+    <div class="admin-file-current">
+      {% if field.isImage %}
+        <img
+          src="{{ field.existingUrl }}"
+          alt="{{ field.existingPath }}"
+          class="admin-file-thumbnail"
+          style="max-height: 48px; max-width: 120px"
+        >
+      {% endif %}
+      <a href="{{ field.existingUrl }}" target="_blank" rel="noopener">{{ field.existingPath }}</a>
+    </div>
+  {% endif %}
+  <input
+  type="file"
+  name="{{ field.name }}"
+  id="id_{{ field.name }}"
+  class="admin-input"
+  {% if field.accept %} accept="{{ field.accept }}" {% endif %}
+>
+{% else %}
+  <input
+  type="text"
+  name="{{ field.name }}"
+  id="id_{{ field.name }}"
+  value="{{ field.value }}"
+  class="admin-input"
+  {% if field.maxLength %} maxlength="{{ field.maxLength }}" {% endif %}
+>
+{% endif %}
