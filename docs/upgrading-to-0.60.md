@@ -9,7 +9,7 @@ This guide walks you step by step through upgrading an existing `0.53.x` project
 to `0.60.0`.
 
 > **Need the big picture first?** See the
-> [Architecture Overview](./architecture-v2.md) for the rationale and module map
+> [Architecture Overview](./architecture.md) for the rationale and module map
 > behind v0.60.0.
 
 ---
@@ -1005,7 +1005,7 @@ checklist to verify your upgraded project:
 ## Related Documentation
 
 - [Getting Started](./getting-started.md)
-- [Architecture Overview](./architecture-v2.md)
+- [Architecture Overview](./architecture.md)
 - [Django vs Alexi Comparison](./django-comparison.md)
 - [Native Desktop Apps (`deno desktop`)](./desktop.md)
 - [Testing & `TestClient`](./core/testing.md)

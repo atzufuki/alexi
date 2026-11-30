@@ -370,7 +370,7 @@ See the [docs/](./docs/) directory for detailed guides:
 - [Upgrading from 0.53.x to 0.60.0](./docs/upgrading-to-0.60.md)
 - [Tutorial: Build a Blog App](./docs/tutorial.md)
 - [Django vs Alexi](./docs/django-comparison.md)
-- [Architecture Overview](./docs/architecture-v2.md)
+- [Architecture Overview](./docs/architecture.md)
 - [Deployment Guide](./docs/deployment.md)
 
 ### Core & Modules

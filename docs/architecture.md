@@ -1,13 +1,13 @@
-# Alexi v2 — Django-Aligned Architecture & Migration Plan
+# Alexi (v0.60.0+) — Django-Aligned Architecture & Migration Plan
 
-> **Branch Policy:** All work described in this document takes place exclusively
-> on the **`v2`** umbrella branch and PRs targeting **`v2`**. `main` remains
-> untouched (production v0.x), and **no JSR releases** are published until v2 is
-> complete and explicitly approved.
+> **Branch Policy:** All pre-release architecture work takes place exclusively
+> on the **`develop`** integration branch and PRs targeting **`develop`** (Git
+> Flow). `main` remains untouched (production release), and **no JSR releases**
+> are published until `v0.60.0` is complete and explicitly approved.
 
 ---
 
-## 1. Why v2? (Audit Summary)
+## 1. Why the v0.60.0 Architecture Overhaul? (Audit Summary)
 
 An architectural audit of `v0.53.6` identified that splitting the framework core
 across 15 interdependent JSR packages with `@alexi/core` placed at **Layer 3**
@@ -38,7 +38,8 @@ are heavy/native: `npm:pg`, `@db/sqlite`, and `esbuild`. Native desktop
 packaging is handled directly by Deno 2.9+'s built-in `deno desktop` without a
 separate host package.
 
-Alexi v2 therefore mirrors Django's own ecosystem split across **6 packages**:
+Alexi (`v0.60.0+`) therefore mirrors Django's own ecosystem split across **6
+packages**:
 
 ```
 ┌────────────────────────────────────────────────────────────────────┐
@@ -109,14 +110,15 @@ Alexi v2 therefore mirrors Django's own ecosystem split across **6 packages**:
 
 ## 3. Phased Migration & Remediation Roadmap
 
-### Phase 0 — Umbrella Branch & Workspace Setup _(Complete)_
+### Phase 0 — Integration Branch & Workspace Setup _(Complete)_
 
-- [x] Create `v2` umbrella branch from `main`.
+- [x] Create `develop` integration branch from `main` (originally `v2`, renamed
+      to `develop` following Git Flow).
 - [x] Remove legacy `.opencode/` skills and old `AGENTS.md`.
-- [x] Author new v2 `AGENTS.md` and `docs/architecture-v2.md`.
-- [ ] _(Maintainer with `workflows` scope)_ Add `v2` to
-      `.github/workflows/test.yml` triggers and optionally guard
-      `.github/workflows/publish.yml` (`if: false`) on `v2`.
+- [x] Author updated `AGENTS.md` and `docs/architecture.md`.
+- [ ] _(Maintainer with `workflows` scope)_ Add `develop` to
+      `.github/workflows/test.yml` triggers and update
+      `.github/workflows/publish.yml` for the 6-package layout.
 
 ---
 
@@ -181,7 +183,7 @@ regression tests for every single item):
 
 ### Phase 2 — JSR Package Consolidation (`@alexi/core` + Addon Packages) _(Complete)_
 
-Restructure the monorepo to the target v2 package graph:
+Restructure the monorepo to the target 6-package graph:
 
 1. **Consolidate core into `src/core/` (`@alexi/core`)**
    - [x] Merge `types`, `urls`, `middleware`, `db` (core +
@@ -311,20 +313,21 @@ Replace stubs and unwired surfaces with real Django/DRF behavior:
          `parserClasses`, `throttleClasses`, `throttleRates`, `paginationClass`,
          `versioningClass`, `versioningConfig`, `filterBackends`,
          `partialUpdate`, and `alexiManagementCommands`.
-2. **Rewrite `@alexi/create` & `startapp` for v2:**
-   - [x] Generate v2 `@alexi/core` imports, `project/urls.ts`, valid `Migration`
-         subclass `0001_init.ts`, compile-friendly `project/http.ts`,
-         `STORAGES`, fixed Service Worker redirects, and dynamic version string
-         in `manage.ts`.
+2. **Rewrite `@alexi/create` & `startapp` for v0.60.0:**
+   - [x] Generate consolidated `@alexi/core` imports, `project/urls.ts`, valid
+         `Migration` subclass `0001_init.ts`, compile-friendly
+         `project/http.ts`, `STORAGES`, fixed Service Worker redirects, and
+         dynamic version string in `manage.ts`.
 3. **Purge all legacy remnants:**
    - [x] Delete `src/core/admin/views/admin_views.ts` (793 lines), dead SPA
          `admin/index.html`, unused `static_index_html.ts`,
          `bash.exe.stackdump`, `"farmhub-sw"` references, deprecated
          `pathToFileUrl`, legacy `templateView` `templatePath` path, legacy
-         web-component widget strings, and stale `@module alexi_*` / pre-v2
+         web-component widget strings, and stale `@module alexi_*` / pre-0.60
          `@module` tags.
 4. **Docs & Release Readiness:**
    - [x] Rewrite `README.md`, `docs/django-comparison.md`,
-         `docs/getting-started.md`, `docs/tutorial.md`, and `RELEASE.md` for v2.
-   - [ ] Only after full test/E2E verification and explicit human approval, plan
-         the v2 merge & JSR release strategy.
+         `docs/getting-started.md`, `docs/tutorial.md`, `RELEASE.md`, and
+         `docs/upgrading-to-0.60.md` for `v0.60.0`.
+   - [ ] Only after full test/E2E verification and explicit human approval,
+         merge `develop` into `main` and execute the `v0.60.0` JSR release.

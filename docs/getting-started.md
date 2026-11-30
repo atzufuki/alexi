@@ -409,6 +409,6 @@ This creates `POST /api/posts/:id/publish/`.
 - [Upgrading from 0.53.x to 0.60.0](./upgrading-to-0.60.md)
 - [Tutorial: Build a Blog App](./tutorial.md)
 - [Django vs Alexi Comparison](./django-comparison.md)
-- [Architecture Overview](./architecture-v2.md)
+- [Architecture Overview](./architecture.md)
 - [Native Desktop Apps (`deno desktop`)](./desktop.md)
 - [Deployment Guide](./deployment.md)

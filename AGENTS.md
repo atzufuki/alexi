@@ -1,31 +1,32 @@
-# Alexi Framework — Agent & Contributor Guidelines (v2)
+# Alexi Framework — Agent & Contributor Guidelines
 
 > **CRITICAL GUARDRAILS — READ FIRST**
 >
-> 1. **Umbrella branch only (`v2`):** ALL v2 architecture, refactoring, and fix
->    work MUST happen on the **`v2`** umbrella branch (and short-lived
->    feature/fix branches created from `v2` with PRs targeting `v2`).
+> 1. **Integration branch only (`develop`):** ALL upcoming release architecture,
+>    feature, refactoring, and fix work MUST happen on the **`develop`**
+>    integration branch (and short-lived feature/fix branches created from
+>    `develop` with PRs targeting `develop`).
 > 2. **NEVER touch `main`:** Do NOT commit to, push to, merge into, or open PRs
->    targeting `main`. `main` holds the current production v0.x architecture.
+>    targeting `main`. `main` holds the current production release.
 > 3. **NEVER publish to JSR:** Do NOT run `deno publish`, do NOT create release
 >    tags (`v*`), and do NOT bump/sync release versions.
 >    `.github/workflows/publish.yml` triggers on `v*` tags, so never push
->    version tags while v2 is in progress.
+>    version tags unless explicitly instructed for a release.
 
 ---
 
 ## 1. Mission & Target Architecture
 
-Alexi v2 is a **Django-aligned full-stack framework for Deno, written in
-TypeScript**, running across Server (Deno / Deno Deploy), Browser / Service
+Alexi (`v0.60.0+`) is a **Django-aligned full-stack framework for Deno, written
+in TypeScript**, running across Server (Deno / Deno Deploy), Browser / Service
 Worker, and Native Desktop (`deno desktop`).
 
-See [docs/architecture-v2.md](./docs/architecture-v2.md) for the full
-architecture specification and phased migration roadmap.
+See [docs/architecture.md](./docs/architecture.md) for the full architecture
+specification and phased migration roadmap.
 
 ### Django-Style JSR Package Structure
 
-Instead of 15 tightly coupled micro-packages with inverted layering, Alexi v2
+Instead of 15 tightly coupled micro-packages with inverted layering, Alexi
 follows Django's own ecosystem split: **one pure-TypeScript batteries-included
 core package (`@alexi/core`)**, plus **separate packages only for DRF,
 heavy/native drivers, build tooling, and project scaffolding** (6 packages
@@ -127,18 +128,18 @@ total).
 ### Branching & Pull Requests
 
 ```bash
-# Always start from up-to-date v2 umbrella branch
-git checkout v2
-git pull origin v2
-git checkout -b v2/<short-topic>
+# Always start from up-to-date develop integration branch
+git checkout develop
+git pull origin develop
+git checkout -b feat/<short-topic>
 
-# Open PR strictly against v2
-gh pr create --base v2 --title "..." --body "..."
+# Open PR strictly against develop
+gh pr create --base develop --title "..." --body "..."
 ```
 
-- Every PR should be focused, tied to an issue/phase in
-  `docs/architecture-v2.md`, and strictly target `v2`.
-- Never merge into `main`. Never force-push `v2` or `main`.
+- Every PR should be focused, tied to an issue/phase in `docs/architecture.md`,
+  and strictly target `develop`.
+- Never merge into `main`. Never force-push `develop` or `main`.
 
 ### Mandatory Verification Before Commit / PR
 
@@ -155,7 +156,7 @@ Run `deno task test:e2e` and/or `deno task test:admin:e2e` whenever modifying
 
 ### Documentation Hygiene
 
-- Keep `docs/architecture-v2.md` updated as phases complete.
+- Keep `docs/architecture.md` updated as architecture milestones complete.
 - Never leave outdated JSDoc snippets or unexported paths in `deno.json`.
 - Do not add stray artifacts, crash dumps, or external agent skill directories
   (`.opencode/`, etc.) to the repository.
