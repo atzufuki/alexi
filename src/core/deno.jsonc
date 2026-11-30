@@ -37,6 +37,7 @@
     "./storage/backends/memory": "./storage/backends/memory.ts",
     "./storage/backends/s3": "./storage/backends/s3.ts",
     "./storage/backends/firebase": "./storage/backends/firebase.ts",
+    "./cache": "./cache/mod.ts",
     "./auth": "./auth/mod.ts",
     "./auth/jwt": "./auth/jwt.ts",
     "./auth/models": "./auth/models/mod.ts",

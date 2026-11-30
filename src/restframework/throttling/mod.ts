@@ -9,8 +9,10 @@ export {
   BaseThrottle,
   clearThrottleCache,
   getCacheEntry,
+  getThrottleCache,
   parseRate,
   ScopedRateThrottle,
+  setThrottleCache,
   UserRateThrottle,
 } from "./throttle.ts";
 

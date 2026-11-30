@@ -65,6 +65,9 @@ export type {
 
 export { getHttpApplication, getWorkerApplication } from "./get_application.ts";
 export type {
+  BaseCache,
+  CacheEntry,
+  CachesConfig,
   GetApplicationSettings,
   Storage,
   StoragesConfig,

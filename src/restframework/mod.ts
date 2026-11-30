@@ -350,8 +350,10 @@ export {
   AnonRateThrottle,
   BaseThrottle,
   clearThrottleCache,
+  getThrottleCache,
   parseRate,
   ScopedRateThrottle,
+  setThrottleCache,
   UserRateThrottle,
 } from "./throttling/mod.ts";
 

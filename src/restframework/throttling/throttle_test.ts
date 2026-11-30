@@ -6,11 +6,20 @@
 
 import { assertEquals, assertExists } from "jsr:@std/assert@1";
 import {
+  configureCaches,
+  DenoKVCache,
+  DummyCache,
+  MemoryCache,
+  resetCaches,
+} from "@alexi/core/cache";
+import {
   AnonRateThrottle,
   BaseThrottle,
   clearThrottleCache,
+  getThrottleCache,
   parseRate,
   ScopedRateThrottle,
+  setThrottleCache,
   UserRateThrottle,
 } from "./throttle.ts";
 import { BaseAuthentication } from "../authentication/authentication.ts";
@@ -362,17 +371,17 @@ Deno.test({
 
 Deno.test({
   name: "waitTime: returns positive number when throttled",
-  fn() {
+  async fn() {
     clearThrottleCache();
     const throttle = new UserRateThrottle();
     throttle.setRate("2/minute");
     const ctx = makeAuthContext(20);
 
-    throttle.allowRequest(ctx);
-    throttle.allowRequest(ctx);
-    throttle.allowRequest(ctx); // throttled
+    await throttle.allowRequest(ctx);
+    await throttle.allowRequest(ctx);
+    await throttle.allowRequest(ctx); // throttled
 
-    const wait = throttle.waitTime(ctx);
+    const wait = await throttle.waitTime(ctx);
     assertExists(wait);
     assertEquals(wait > 0, true);
     assertEquals(wait <= 60, true);
@@ -385,44 +394,44 @@ Deno.test({
 
 Deno.test({
   name: "ViewSet.checkThrottles: returns null when no throttleClasses",
-  fn() {
+  async fn() {
     clearThrottleCache();
     const vs = new ViewSet();
     const ctx = makeContext();
-    assertEquals(vs.checkThrottles(ctx), null);
+    assertEquals(await vs.checkThrottles(ctx), null);
   },
 });
 
 Deno.test({
   name: "ViewSet.checkThrottles: returns null when throttle allows",
-  fn() {
+  async fn() {
     clearThrottleCache();
     const vs = new ViewSet();
     vs.throttleClasses = [AnonRateThrottle];
     vs.throttleRates = { anon: "10/minute" };
     const ctx = makeAnonContext("2.2.2.2");
-    assertEquals(vs.checkThrottles(ctx), null);
+    assertEquals(await vs.checkThrottles(ctx), null);
   },
 });
 
 Deno.test({
   name: "ViewSet.checkThrottles: returns 429 when throttled",
-  fn() {
+  async fn() {
     clearThrottleCache();
     const vs = new ViewSet();
     vs.throttleClasses = [AnonRateThrottle];
     vs.throttleRates = { anon: "2/minute" };
     const ctx = makeAnonContext("3.3.3.3");
 
-    vs.checkThrottles(ctx); // 1
-    vs.checkThrottles(ctx); // 2
+    await vs.checkThrottles(ctx); // 1
+    await vs.checkThrottles(ctx); // 2
 
     // Re-create viewset to reset throttle instance (but cache persists)
     const vs2 = new ViewSet();
     vs2.throttleClasses = [AnonRateThrottle];
     vs2.throttleRates = { anon: "2/minute" };
 
-    const response = vs2.checkThrottles(ctx); // 3 - should be throttled
+    const response = await vs2.checkThrottles(ctx); // 3 - should be throttled
     assertExists(response);
     assertEquals(response!.status, 429);
     assertExists(response!.headers.get("Retry-After"));
@@ -646,5 +655,181 @@ Deno.test({
     const res = await view(new Request("http://localhost/api/protected/"), {});
     assertEquals(res.status, 401);
     assertEquals(throttleCalled, false);
+  },
+});
+
+// ============================================================================
+// @alexi/core/cache integration tests (MemoryCache, DenoKVCache, DummyCache)
+// ============================================================================
+
+Deno.test({
+  name:
+    "Throttling + @alexi/core/cache: uses configured default CACHES backend automatically",
+  async fn() {
+    clearThrottleCache();
+    resetCaches();
+    setThrottleCache(null);
+    try {
+      const sharedCache = new MemoryCache({ keyPrefix: "rate_limits" });
+      configureCaches({ default: sharedCache });
+
+      const anon = new AnonRateThrottle();
+      anon.setRate("2/minute");
+      const anonCtx = makeAnonContext("198.51.100.1");
+
+      assertEquals(await anon.allowRequest(anonCtx), true);
+      assertEquals(await anon.allowRequest(anonCtx), true);
+      assertEquals(await anon.allowRequest(anonCtx), false);
+
+      const wait = await anon.waitTime(anonCtx);
+      assertExists(wait);
+      assertEquals(wait > 0 && wait <= 60, true);
+
+      // Verify state was stored in the configured @alexi/core/cache backend
+      assertEquals(
+        await sharedCache.hasKey("throttle_anon_198.51.100.1"),
+        true,
+      );
+
+      // UserRateThrottle & ScopedRateThrottle also use the configured cache
+      const userThrottle = new UserRateThrottle();
+      userThrottle.setRate("1/minute");
+      const userCtx = makeAuthContext("u-42");
+      assertEquals(await userThrottle.allowRequest(userCtx), true);
+      assertEquals(await userThrottle.allowRequest(userCtx), false);
+      assertEquals(await sharedCache.hasKey("throttle_user_u-42"), true);
+
+      const scoped = new ScopedRateThrottle();
+      scoped.scope = "burst";
+      scoped.setRate("1/minute");
+      assertEquals(await scoped.allowRequest(userCtx), true);
+      assertEquals(await scoped.allowRequest(userCtx), false);
+      assertEquals(await sharedCache.hasKey("throttle_burst_u-42"), true);
+    } finally {
+      resetCaches();
+      setThrottleCache(null);
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "Throttling + DenoKVCache: enforces distributed rate limits across ViewSet instances",
+  async fn() {
+    clearThrottleCache();
+    resetCaches();
+    setThrottleCache(null);
+    const kv = await Deno.openKv(":memory:");
+    try {
+      // Two independent DenoKVCache instances sharing the same Deno.Kv
+      // simulate two Deno Deploy isolates sharing distributed state.
+      const isolateACache = new DenoKVCache({ kv, keyPrefix: "edge_rl" });
+      const isolateBCache = new DenoKVCache({ kv, keyPrefix: "edge_rl" });
+
+      class IsolateAViewSet extends ViewSet {
+        override throttleClasses = [AnonRateThrottle];
+        override throttleRates = { anon: "2/minute" };
+        override throttleCache = isolateACache;
+
+        override async list(): Promise<Response> {
+          return Response.json({ isolate: "A" });
+        }
+      }
+
+      class IsolateBViewSet extends ViewSet {
+        override throttleClasses = [AnonRateThrottle];
+        override throttleRates = { anon: "2/minute" };
+        override throttleCache = isolateBCache;
+
+        override async list(): Promise<Response> {
+          return Response.json({ isolate: "B" });
+        }
+      }
+
+      const viewA = IsolateAViewSet.asView(
+        { GET: "list" } as Record<HttpMethod, string>,
+      );
+      const viewB = IsolateBViewSet.asView(
+        { GET: "list" } as Record<HttpMethod, string>,
+      );
+
+      const makeReq = () =>
+        new Request("http://localhost/api/items/", {
+          headers: { "X-Forwarded-For": "203.0.113.55" },
+        });
+
+      // Request 1 hits isolate A -> 200
+      assertEquals((await viewA(makeReq(), {})).status, 200);
+      // Request 2 hits isolate B -> 200 (sees count=1, writes count=2)
+      assertEquals((await viewB(makeReq(), {})).status, 200);
+      // Request 3 hits isolate A -> 429 Too Many Requests!
+      const r3 = await viewA(makeReq(), {});
+      assertEquals(r3.status, 429);
+      assertExists(r3.headers.get("Retry-After"));
+    } finally {
+      kv.close();
+      resetCaches();
+      setThrottleCache(null);
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "Throttling + @alexi/core/cache: supports cacheAlias, setThrottleCache, and DummyCache",
+  async fn() {
+    clearThrottleCache();
+    resetCaches();
+    setThrottleCache(null);
+    try {
+      const throttleMem = new MemoryCache({ keyPrefix: "named_throttle" });
+      const dummy = new DummyCache();
+      configureCaches({
+        default: dummy,
+        throttles: throttleMem,
+      });
+
+      // Default DummyCache allows unlimited requests (dev/test no-op)
+      const dummyThrottle = new UserRateThrottle();
+      dummyThrottle.setRate("1/minute");
+      const userCtx = makeAuthContext(77);
+      assertEquals(await dummyThrottle.allowRequest(userCtx), true);
+      assertEquals(await dummyThrottle.allowRequest(userCtx), true);
+      assertEquals(await dummyThrottle.allowRequest(userCtx), true);
+
+      // ViewSet pointing to named alias "throttles" enforces limit via throttleMem
+      class AliasViewSet extends ViewSet {
+        override authenticationClasses = [HeaderUserAuth];
+        override throttleClasses = [UserRateThrottle];
+        override throttleRates = { user: "1/minute" };
+        override throttleCache = "throttles";
+
+        override async list(): Promise<Response> {
+          return Response.json({ ok: true });
+        }
+      }
+
+      const view = AliasViewSet.asView(
+        { GET: "list" } as Record<HttpMethod, string>,
+      );
+      const req = () =>
+        new Request("http://localhost/api/alias/", {
+          headers: { "X-Test-User-Id": "77" },
+        });
+      assertEquals((await view(req(), {})).status, 200);
+      assertEquals((await view(req(), {})).status, 429);
+
+      // setThrottleCache overrides default globally
+      setThrottleCache("throttles");
+      assertEquals(getThrottleCache(), "throttles");
+      const globalThrottle = new AnonRateThrottle();
+      globalThrottle.setRate("1/minute");
+      const anonCtx = makeAnonContext("192.0.2.9");
+      assertEquals(await globalThrottle.allowRequest(anonCtx), true);
+      assertEquals(await globalThrottle.allowRequest(anonCtx), false);
+    } finally {
+      resetCaches();
+      setThrottleCache(null);
+    }
   },
 });
