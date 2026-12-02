@@ -421,6 +421,11 @@ This creates `POST /api/posts/:id/publish/`.
 
 ## Next Steps
 
+- [Settings Reference (`@alexi/core/conf`)](./core/settings.md)
+- [Forms & `ModelForm`](./core/forms.md)
+- [Email (`@alexi/core/mail`)](./core/mail.md)
+- [Signals & Exceptions](./core/signals.md)
+- [Asset Bundler (`@alexi/bundler`)](./bundler.md)
 - [Upgrading from 0.53.x to 0.60.0](./upgrading-to-0.60.md)
 - [Tutorial: Build a Blog App](./tutorial.md)
 - [Django vs Alexi Comparison](./django-comparison.md)
