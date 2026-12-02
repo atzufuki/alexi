@@ -56,12 +56,12 @@ Alexi's internals were designed around Web-standard primitives:
 | Component                               | Deno-specific APIs? | Works in SW? |
 | --------------------------------------- | ------------------- | ------------ |
 | `Application.handler`                   | None                | Yes          |
-| URL routing (`@alexi/urls`)             | None                | Yes          |
-| Middleware (`@alexi/middleware`)        | None                | Yes          |
+| URL routing (`@alexi/core/urls`)        | None                | Yes          |
+| Middleware (`@alexi/core/middleware`)   | None                | Yes          |
 | REST framework (`@alexi/restframework`) | None                | Yes          |
 | IndexedDB backend                       | None (browser APIs) | Yes          |
 | REST backend                            | None (`fetch` only) | Yes          |
-| `templateView`                          | None                | Yes          |
+| `templateView` (`@alexi/core/views`)    | None                | Yes          |
 
 The only parts of Alexi that use Deno-specific APIs (`Deno.serve`,
 `Deno.readFile`, `Deno.openKv`) are the server-side infrastructure — the web
@@ -115,8 +115,8 @@ in views and sync code.
 
 ```typescript
 // src/my-app-sw/settings.ts
-import { IndexedDBBackend } from "@alexi/db/backends/indexeddb";
-import { ModelEndpoint, RestBackend } from "@alexi/db/backends/rest";
+import { IndexedDBBackend } from "@alexi/core/db/backends/indexeddb";
+import { ModelEndpoint, RestBackend } from "@alexi/core/db/backends/rest";
 import { NoteModel } from "./models.ts";
 
 class NoteEndpoint extends ModelEndpoint {
@@ -140,7 +140,14 @@ in which backend gets injected at runtime.
 
 ```typescript
 // src/my-app-sw/models.ts
-import { AutoField, CharField, Manager, Model, TextField } from "@alexi/db";
+import {
+  AutoField,
+  BooleanField,
+  CharField,
+  Manager,
+  Model,
+  TextField,
+} from "@alexi/core/db";
 
 export class NoteModel extends Model {
   id = new AutoField({ primaryKey: true });
@@ -149,7 +156,7 @@ export class NoteModel extends Model {
   synced = new BooleanField({ default: false });
 
   static objects = new Manager(NoteModel);
-  static meta = { dbTable: "notes" };
+  static override meta = { dbTable: "notes" };
 }
 ```
 
@@ -239,7 +246,7 @@ context function. The `.using("default")` call refers to the key defined in
 
 ```typescript
 // src/my-app-sw/views.ts
-import { templateView } from "@alexi/views";
+import { templateView } from "@alexi/core/views";
 import { NoteModel } from "./models.ts";
 
 export const noteListView = templateView({
@@ -274,7 +281,7 @@ export const noteDetailView = templateView({
 
 ```typescript
 // src/my-app-sw/urls.ts
-import { path } from "@alexi/urls";
+import { path } from "@alexi/core/urls";
 import { noteDetailView, noteListView } from "./views.ts";
 
 export const urlpatterns = [
@@ -382,40 +389,58 @@ HTMX request fires immediately and the initial render is instant.
 
 ---
 
-## Bundling the Service Worker
+## Bundling the Service Worker (`@alexi/bundler`)
 
-The existing `bundle` management command handles this. Add a `bundle` config to
-your SW app's `AppConfig`:
+Add `BundlerConfig` from `@alexi/bundler` to `INSTALLED_APPS` and declare your
+Service Worker entrypoint in `ASSETFILES_DIRS` in `project/settings.ts`:
 
 ```typescript
 // src/my-app-sw/mod.ts
-import type { AppConfig } from "@alexi/types";
+import type { AppConfig } from "@alexi/core/apps";
 
-const config: AppConfig = {
+export const MyAppSwConfig: AppConfig = {
   name: "my-app-sw",
-  bundle: {
-    entrypoint: "src/sw.ts",
-    outputDir: "static/my-app",
-    outputName: "sw.js",
-  },
+  verboseName: "My App Service Worker",
+  appPath: new URL("./", import.meta.url).href,
 };
+```
 
-export default config;
+```typescript
+// project/settings.ts
+import type { AssetfilesDirConfig } from "@alexi/core/apps";
+import { StaticfilesConfig } from "@alexi/core/staticfiles";
+import { BundlerConfig } from "@alexi/bundler";
+import { MyAppSwConfig } from "@my-app-sw/mod.ts";
+
+export const INSTALLED_APPS = [
+  StaticfilesConfig,
+  BundlerConfig,
+  MyAppSwConfig,
+];
+
+export const ASSETFILES_DIRS: AssetfilesDirConfig[] = [
+  {
+    path: "./src/my-app-sw",
+    outputDir: "./src/my-app-sw/static/my-app",
+    entrypoints: ["sw.ts"],
+    templatesDir: "./src/my-app-sw/templates",
+  },
+];
 ```
 
 Build:
 
 ```bash
-deno task manage bundle --settings sw
+deno run -A --unstable-kv manage.ts bundle --settings ./project/settings.ts
 ```
 
 This produces `src/my-app-sw/static/my-app/sw.js` — a single self-contained file
-that the browser registers as a Service Worker.
+with embedded DTL templates that the browser registers as a Service Worker.
 
 For development with live reload:
 
 ```bash
-deno task manage bundle --settings sw --watch
+deno run -A --unstable-kv manage.ts bundle --watch --settings ./project/settings.ts
 ```
 
 ---

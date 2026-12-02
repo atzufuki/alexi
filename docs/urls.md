@@ -1,33 +1,34 @@
 # URL Routing
 
-Alexi provides Django-style URL routing with `path()` and `include()` functions
-that work for both backend APIs and frontend SPAs.
+Alexi provides a Django-aligned URL dispatcher in `@alexi/core/urls` with
+`path()`, `rePath()`, `include()`, typed path converters, `resolve()`,
+`reverse()`, and `redirect()`.
 
 ## Overview
 
-URL patterns map URL paths to view functions. The same routing system works for:
-
-- **Backend** — REST API endpoints (Request → Response)
-- **Frontend** — SPA page views (ViewContext → Node)
+URL patterns map incoming URL paths to view functions (or class-based views via
+`.asView()`):
 
 ```typescript
-import { include, path } from "@alexi/urls";
+import { include, path } from "@alexi/core/urls";
+import { admin } from "@alexi/core/admin";
 
-const urlpatterns = [
+export const urlpatterns = [
   path("", homeView, { name: "home" }),
   path("about/", aboutView, { name: "about" }),
+  path("admin/", include(admin.site.urls)),
   path("api/", include(apiPatterns)),
 ];
 ```
 
-## path()
+## `path()`
 
-Creates a URL pattern that maps a route to a view function.
+Creates a URL pattern that maps a route to a view function or `include()`.
 
 ### Basic Usage
 
 ```typescript
-import { path } from "@alexi/urls";
+import { path } from "@alexi/core/urls";
 import { aboutView, contactView, homeView } from "./views.ts";
 
 export const urlpatterns = [
@@ -37,141 +38,116 @@ export const urlpatterns = [
 ];
 ```
 
-### URL Parameters
+### Django Path Converters & Dynamic Parameters
 
-Use `:paramName` syntax for dynamic URL segments:
+`@alexi/core/urls` supports Django's typed path converters (`<int:id>`,
+`<str:name>`, `<slug:slug>`, `<uuid:pk>`, `<path:rest>`) as well as `:param`
+segments:
 
-```typescript
-const urlpatterns = [
-  path("users/", listUsers),
-  path("users/:id/", getUser),
-  path("users/:userId/posts/", listUserPosts),
-  path("users/:userId/posts/:postId/", getUserPost),
-];
-```
-
-Parameters are passed to the view function:
-
-```typescript
-// Backend view
-async function getUser(
-  request: Request,
-  params: Record<string, string>,
-): Promise<Response> {
-  const { id } = params;
-  const user = await UserModel.objects.get({ id: Number(id) });
-  return Response.json(user);
-}
-
-// Frontend view
-async function getUser(
-  ctx: ViewContext,
-  params: Record<string, string>,
-): Promise<Node> {
-  const { id } = params;
-  const user = await UserModel.objects.using("api").get({ id: Number(id) });
-  return new UserDetailPage({ user });
-}
-```
-
-### Named Routes
-
-Use the `name` option for reverse URL lookup:
+| Converter | Matches                                | Example                           |
+| --------- | -------------------------------------- | --------------------------------- |
+| `int`     | Zero or positive integers (`[0-9]+`)   | `path("users/<int:id>/", ...)`    |
+| `str`     | Any non-empty string excluding `/`     | `path("tag/<str:name>/", ...)`    |
+| `slug`    | Letters, numbers, hyphens, underscores | `path("posts/<slug:slug>/", ...)` |
+| `uuid`    | Formatted UUID                         | `path("items/<uuid:pk>/", ...)`   |
+| `path`    | Any non-empty string including `/`     | `path("files/<path:rest>", ...)`  |
 
 ```typescript
-const urlpatterns = [
-  path("articles/", listArticles, { name: "article-list" }),
-  path("articles/:id/", getArticle, { name: "article-detail" }),
-  path("articles/:id/edit/", editArticle, { name: "article-edit" }),
-];
-```
-
-## include()
-
-Includes nested URL patterns under a common prefix. This allows modular
-organization of routes.
-
-### Basic Usage
-
-```typescript
-import { include, path } from "@alexi/urls";
-import { urlpatterns as articleUrls } from "./articles/urls.ts";
-import { urlpatterns as userUrls } from "./users/urls.ts";
+import { path } from "@alexi/core/urls";
 
 export const urlpatterns = [
-  path("api/articles/", include(articleUrls)),
-  path("api/users/", include(userUrls)),
+  path("users/", listUsers, { name: "user-list" }),
+  path("users/<int:id>/", getUser, { name: "user-detail" }),
+  path("posts/<slug:slug>/", getPostBySlug, { name: "post-detail" }),
+  path("files/<path:filepath>", serveFile, { name: "file-serve" }),
 ];
 ```
 
-### Nested Module Example
+Matched parameters are passed to the view function as `params`:
+
+```typescript
+async function getUser(
+  _request: Request,
+  params: Record<string, string>,
+): Promise<Response> {
+  const user = await UserModel.objects.get({ id: Number(params.id) });
+  return Response.json(user);
+}
+```
+
+Register custom path converters with `registerConverter()` from
+`@alexi/core/urls`.
+
+## `rePath()`
+
+For routes requiring regular expression matching, use `rePath()` with named
+capture groups:
+
+```typescript
+import { rePath } from "@alexi/core/urls";
+
+export const urlpatterns = [
+  rePath("^articles/(?<year>[0-9]{4})/$", archiveByYear, {
+    name: "article-archive-year",
+  }),
+];
+```
+
+## `include()` & Namespaces
+
+Include nested URL patterns under a common prefix, with optional `appName` /
+`namespace` support:
 
 ```typescript
 // src/articles/urls.ts
-import { path } from "@alexi/urls";
+import { path } from "@alexi/core/urls";
 import * as views from "./views.ts";
 
-export const urlpatterns = [
-  path("", views.list, { name: "article-list" }),
-  path(":id/", views.detail, { name: "article-detail" }),
-  path(":id/comments/", views.comments, { name: "article-comments" }),
-];
-
-// src/urls.ts
-import { include, path } from "@alexi/urls";
-import { urlpatterns as articleUrls } from "./articles/urls.ts";
+export const appName = "articles";
 
 export const urlpatterns = [
-  path("api/articles/", include(articleUrls)),
-  // Results in:
-  // /api/articles/           -> article-list
-  // /api/articles/:id/       -> article-detail
-  // /api/articles/:id/comments/ -> article-comments
+  path("", views.list, { name: "list" }),
+  path("<int:id>/", views.detail, { name: "detail" }),
+  path("<int:id>/comments/", views.comments, { name: "comments" }),
 ];
 ```
 
-### Alternative Syntax
-
-`include()` can also be used directly with a prefix:
-
 ```typescript
-import { include } from "@alexi/urls";
-import { urlpatterns as articleUrls } from "./articles/urls.ts";
+// project/urls.ts
+import { include, path } from "@alexi/core/urls";
+import { urlpatterns as articleUrls } from "@articles/urls.ts";
 
 export const urlpatterns = [
-  include("api/articles/", articleUrls),
-  include("api/users/", userUrls),
+  path("articles/", include(articleUrls, "articles")),
 ];
 ```
 
-## pathInclude()
+You can also use `pathInclude("articles/", articleUrls)` as a shorthand for
+`path("articles/", include(articleUrls))`.
 
-Convenience function that combines `path()` and `include()`:
+## Class-Based Views & REST Framework Routers
+
+### Class-Based Views (`.asView()`)
+
+Mount CBVs from `@alexi/core/views` or `APIView` subclasses from
+`@alexi/restframework` using `.asView()`:
 
 ```typescript
-import { pathInclude } from "@alexi/urls";
-import { urlpatterns as articleUrls } from "./articles/urls.ts";
+import { path } from "@alexi/core/urls";
+import { ArticleDetailView, ArticleListView } from "./views.ts";
 
 export const urlpatterns = [
-  pathInclude("api/articles/", articleUrls),
+  path("articles/", ArticleListView.asView(), { name: "article-list" }),
+  path("articles/<int:pk>/", ArticleDetailView.asView(), {
+    name: "article-detail",
+  }),
 ];
-
-// Equivalent to:
-// path("api/articles/", include(articleUrls))
 ```
 
-## Backend Routing
-
-For backend APIs, URL patterns map to view functions that return `Response`
-objects.
-
-### With ViewSets (Recommended)
-
-Use `DefaultRouter` with ViewSets for automatic CRUD endpoints:
+### REST Framework `DefaultRouter`
 
 ```typescript
-// urls.ts
-import { include, path } from "@alexi/urls";
+import { include, path } from "@alexi/core/urls";
 import { DefaultRouter } from "@alexi/restframework";
 import { ArticleViewSet, UserViewSet } from "./viewsets.ts";
 
@@ -179,291 +155,92 @@ const router = new DefaultRouter();
 router.register("articles", ArticleViewSet);
 router.register("users", UserViewSet);
 
-const apiPatterns = [
-  path("health/", async () => Response.json({ status: "ok" })),
-  ...router.urls,
-];
-
 export const urlpatterns = [
-  path("api/", include(apiPatterns)),
+  path("api/health/", () => Response.json({ status: "ok" }), {
+    name: "api-health",
+  }),
+  path("api/", include(router.urls)),
 ];
 ```
 
-This generates:
+## `resolve()`, `reverse()` & `redirect()`
 
-```
-GET    /api/articles/           # List
-POST   /api/articles/           # Create
-GET    /api/articles/:id/       # Retrieve
-PUT    /api/articles/:id/       # Update
-PATCH  /api/articles/:id/       # Partial update
-DELETE /api/articles/:id/       # Delete
-```
+### `resolve()`
 
-### With Custom Views
-
-For custom endpoints, use view functions directly:
+Match a URL path against a pattern list:
 
 ```typescript
-import { path } from "@alexi/urls";
-
-async function healthCheck(request: Request): Promise<Response> {
-  return Response.json({ status: "ok", timestamp: new Date() });
-}
-
-async function searchArticles(
-  request: Request,
-  params: Record<string, string>,
-): Promise<Response> {
-  const url = new URL(request.url);
-  const query = url.searchParams.get("q") || "";
-
-  const articles = await ArticleModel.objects
-    .filter({ title__icontains: query })
-    .fetch();
-
-  return Response.json(articles.array());
-}
-
-export const urlpatterns = [
-  path("health/", healthCheck),
-  path("search/", searchArticles),
-];
-```
-
-### Using with Application
-
-```typescript
-// app.ts
-import { Application } from "@alexi/http";
-import { urlpatterns } from "./urls.ts";
-
-const app = new Application({
-  urls: urlpatterns,
-});
-
-Deno.serve({ port: 8000 }, app.handler);
-```
-
-## Frontend Routing
-
-For frontend SPAs, URL patterns map to view functions that return `Node` objects
-(HTML Props components).
-
-### View Context
-
-Frontend views receive a `ViewContext` instead of `Request`:
-
-```typescript
-export interface ViewContext {
-  url: URL;
-  params: Record<string, string>;
-}
-```
-
-### Basic SPA Routes
-
-```typescript
-// urls.ts
-import { path } from "@alexi/urls";
-import type { URLPattern } from "@alexi/urls";
-import * as views from "./views.ts";
-
-export const urlpatterns: URLPattern[] = [
-  path("", views.home, { name: "home" }),
-  path("about/", views.about, { name: "about" }),
-  path("articles/", views.articleList, { name: "article-list" }),
-  path("articles/:id/", views.articleDetail, { name: "article-detail" }),
-];
-```
-
-### Frontend View Functions
-
-```typescript
-// views.ts
-import type { ViewContext } from "./utils.ts";
-
-export async function home(
-  ctx: ViewContext,
-  params: Record<string, string>,
-): Promise<Node> {
-  const { HomePage } = await import("./templates/home.ts");
-  return new HomePage();
-}
-
-export async function articleDetail(
-  ctx: ViewContext,
-  params: Record<string, string>,
-): Promise<Node> {
-  const { ArticleDetailPage } = await import("./templates/article_detail.ts");
-  const { id } = params;
-
-  // Fetch from REST API
-  const article = await ArticleModel.objects
-    .using("api")
-    .get({ id: Number(id) });
-
-  return new ArticleDetailPage({ article });
-}
-```
-
-### Using with SPA Application
-
-```typescript
-// main.ts
-import { SPAApplication } from "@alexi/urls";
-import { urlpatterns } from "./urls.ts";
-
-const app = new SPAApplication({
-  urls: urlpatterns,
-  rootElement: document.getElementById("app")!,
-});
-
-app.start();
-```
-
-## URL Resolution
-
-### resolve()
-
-Resolve a URL path to a view:
-
-```typescript
-import { resolve } from "@alexi/urls";
+import { resolve } from "@alexi/core/urls";
 
 const result = resolve("/articles/123/", urlpatterns);
-
 if (result) {
-  console.log(result.view); // The matched view function
+  console.log(result.view); // matched view function
   console.log(result.params); // { id: "123" }
   console.log(result.name); // "article-detail"
 }
 ```
 
-### reverse()
+### `reverse()`
 
-Generate a URL from a named route:
+Generate a URL from a route name (supports explicit patterns or the active
+`ROOT_URLCONF` automatically, including namespaced names like
+`"articles:detail"` and lazy children such as `admin.site.urls`):
 
 ```typescript
-import { reverse } from "@alexi/urls";
+import { reverse } from "@alexi/core/urls";
 
 const url = reverse("article-detail", { id: "123" });
-// Returns: "/articles/123/"
+// → "/articles/123/"
 
-const listUrl = reverse("article-list");
-// Returns: "/articles/"
+const listUrl = reverse("articles:list");
+// → "/articles/"
 ```
 
-## Full Example
+### `redirect()`
 
-### Backend (REST API)
+Return a 302 (or 301 permanent) HTTP redirect `Response` by URL path or named
+route:
 
 ```typescript
-// src/my-app-web/articles/views.ts
-export async function listArticles(request: Request): Promise<Response> {
-  const articles = await ArticleModel.objects.all().fetch();
-  return Response.json(articles.array());
-}
+import { redirect } from "@alexi/core/urls";
 
-export async function getArticle(
-  request: Request,
-  params: Record<string, string>,
-): Promise<Response> {
-  const article = await ArticleModel.objects.get({ id: Number(params.id) });
-  return Response.json(article);
-}
+// Redirect to a path
+return redirect("/articles/");
 
-export async function createArticle(request: Request): Promise<Response> {
-  const data = await request.json();
-  const article = await ArticleModel.objects.create(data);
-  return Response.json(article, { status: 201 });
-}
-
-// src/my-app-web/articles/urls.ts
-import { path } from "@alexi/urls";
-import * as views from "./views.ts";
-
-export const urlpatterns = [
-  path("", views.listArticles, { name: "article-list" }),
-  path(":id/", views.getArticle, { name: "article-detail" }),
-];
-
-// src/my-app-web/urls.ts
-import { include, path } from "@alexi/urls";
-import { urlpatterns as articleUrls } from "./articles/urls.ts";
-
-export const urlpatterns = [
-  path("api/articles/", include(articleUrls)),
-];
+// Permanent redirect (301)
+return redirect("/new-home/", { permanent: true });
 ```
 
-### Frontend (SPA)
+## Using with `Application`
+
+In a full Alexi project, point `ROOT_URLCONF` in `project/settings.ts` at your
+root `urls.ts`:
 
 ```typescript
-// src/my-app-ui/views.ts
-import type { ViewContext } from "./utils.ts";
+// project/settings.ts
+export const ROOT_URLCONF = () => import("./urls.ts");
+```
 
-export async function articleList(
-  ctx: ViewContext,
-  params: Record<string, string>,
-): Promise<Node> {
-  const { ArticleListPage } = await import("./templates/article_list.ts");
+For standalone servers or tests, construct `Application` directly from
+`@alexi/core`:
 
-  const articles = await ArticleModel.objects
-    .using("api")
-    .all()
-    .fetch();
+```typescript
+import { Application } from "@alexi/core";
+import { urlpatterns } from "./urls.ts";
 
-  return new ArticleListPage({ articles });
-}
-
-export async function articleDetail(
-  ctx: ViewContext,
-  params: Record<string, string>,
-): Promise<Node> {
-  const { ArticleDetailPage } = await import("./templates/article_detail.ts");
-
-  const article = await ArticleModel.objects
-    .using("api")
-    .get({ id: Number(params.id) });
-
-  return new ArticleDetailPage({ article });
-}
-
-// src/my-app-ui/urls.ts
-import { path } from "@alexi/urls";
-import type { URLPattern } from "@alexi/urls";
-import * as views from "./views.ts";
-
-export const urlpatterns: URLPattern[] = [
-  path("", views.home, { name: "home" }),
-  path("articles/", views.articleList, { name: "article-list" }),
-  path("articles/:id/", views.articleDetail, { name: "article-detail" }),
-];
+const app = new Application({ urls: urlpatterns });
+Deno.serve({ port: 8000 }, app.handler);
 ```
 
 ## Best Practices
 
 1. **Use trailing slashes** — Follow Django convention: `path("articles/", ...)`
-   not `path("articles", ...)`
-
-2. **Name your routes** — Use meaningful names for reverse URL lookup:
-   `{ name: "article-detail" }`
-
-3. **Organize by feature** — Group related URLs in separate modules:
-   ```
-   src/
-   ├── articles/
-   │   ├── urls.ts
-   │   └── views.ts
-   ├── users/
-   │   ├── urls.ts
-   │   └── views.ts
-   └── urls.ts  # Main URL config
-   ```
-
-4. **Use ViewSets for CRUD** — For standard CRUD operations, use `ModelViewSet`
-   with `DefaultRouter`
-
-5. **Keep views thin** — Views should handle routing logic; business logic
-   belongs in models/services
+   (paired with `CommonMiddleware` for `APPEND_SLASH`).
+2. **Use typed path converters** — Prefer `<int:id>` and `<slug:slug>` so
+   invalid segments don't match your view.
+3. **Name every route** — Enables `reverse()` in TypeScript and `{% url %}` in
+   DTL templates.
+4. **Organize by app** — Put each app's routes in `src/<app>/urls.ts` and mount
+   them in `project/urls.ts` via `include()`.
+5. **Use `DefaultRouter` for REST CRUD** — Mount `include(router.urls)` under
+   `path("api/", ...)`.

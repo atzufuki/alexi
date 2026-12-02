@@ -1,88 +1,72 @@
 # Database Backends
 
-Alexi ORM supports multiple database backends, allowing you to use the same
-model and query API across different storage engines.
+Alexi ORM supports multiple database backends behind one unified `Model` and
+`QuerySet` API — spanning server SQL databases, Deno KV, browser IndexedDB, and
+REST APIs.
 
 ## Overview
 
-| Backend             | Use Case                 | Environment  |
-| ------------------- | ------------------------ | ------------ |
-| **SQLite** (DenoKV) | Server-side persistence  | Deno server  |
-| **IndexedDB**       | Browser-side caching     | Browser      |
-| **REST**            | Remote API communication | Browser/Deno |
-| **Sync**            | Offline-first with sync  | Browser      |
+| Backend        | Package / Import                    | Use Case                              | Environment                    |
+| -------------- | ----------------------------------- | ------------------------------------- | ------------------------------ |
+| **PostgreSQL** | `@alexi/db-postgres`                | Production relational SQL (`npm:pg`)  | Deno server                    |
+| **SQLite**     | `@alexi/db-sqlite`                  | Embedded local SQL (`@db/sqlite` FFI) | Deno server (`--unstable-ffi`) |
+| **DenoKV**     | `@alexi/core/db/backends/denokv`    | Zero-config KV / Deno Deploy          | Deno server (`--unstable-kv`)  |
+| **IndexedDB**  | `@alexi/core/db/backends/indexeddb` | Offline-first browser storage         | Browser / SW                   |
+| **REST**       | `@alexi/core/db/backends/rest`      | Remote API communication              | Browser / SW / Deno            |
+
+> **Why PostgreSQL and SQLite are separate packages:** Keeping `npm:pg` and
+> `@db/sqlite` FFI out of `@alexi/core` ensures `@alexi/core` stays 100% pure
+> TypeScript with zero native dependencies, so it runs cleanly on Deno Deploy
+> and in Browser / Service Worker bundles.
 
 ## Setup
 
-### Single Backend
+In a full Alexi project, export `DATABASES` from `project/settings.ts` and let
+`getHttpApplication()` / `getWorkerApplication()` initialize them automatically.
+For standalone scripts or tests, call `setup({ DATABASES })` from `@alexi/core`:
+
+### Server-Side Setup (DenoKV, PostgreSQL, or SQLite)
 
 ```typescript
-import { setup } from "@alexi/db";
+// project/settings.ts (or standalone script)
+import { setup } from "@alexi/core";
+import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
+import { PostgresBackend } from "@alexi/db-postgres";
+import { SQLiteBackend } from "@alexi/db-sqlite";
 
-await setup({
-  database: {
-    engine: "indexeddb",
-    name: "myapp",
-  },
-});
+export const DATABASES = {
+  // Choose the backend that fits your deployment:
+  default: new DenoKVBackend({ name: "myapp", path: "./data/myapp.db" }),
+  // Or PostgreSQL:
+  // default: new PostgresBackend({
+  //   host: "localhost",
+  //   database: "myapp",
+  //   user: "postgres",
+  //   password: "secret",
+  // }),
+  // Or SQLite (requires --unstable-ffi):
+  // default: new SQLiteBackend({ path: "./data/myapp.sqlite" }),
+};
+
+// When running outside getHttpApplication():
+await setup({ DATABASES });
 ```
 
-### Multiple Backends (Recommended)
-
-Configure multiple backends for different use cases:
+### Browser / Service Worker Setup (Multiple Backends)
 
 ```typescript
-import { setup } from "@alexi/db";
-import { IndexedDBBackend } from "@alexi/db/backends/indexeddb";
-import { RestBackend } from "@alexi/db/backends/rest";
-import { DenoKVBackend } from "@alexi/db/backends/denokv";
-
-// Create backend instances
-const indexeddb = new IndexedDBBackend({ name: "myapp-cache" });
-const rest = new RestBackend({ apiUrl: "http://localhost:8000/api" });
-
-await setup({
-  databases: {
-    default: rest, // Default backend
-    cache: indexeddb, // Local cache
-    api: rest, // REST API
-  },
-});
-```
-
-### Server-Side Setup
-
-```typescript
-import { setup } from "@alexi/db";
-import { DenoKVBackend } from "@alexi/db/backends/denokv";
-
-const sqlite = new DenoKVBackend({
-  name: "myapp",
-  path: "./data/myapp.db",
-});
-
-await setup({
-  databases: {
-    default: sqlite,
-  },
-});
-```
-
-### Client-Side Setup
-
-```typescript
-import { setup } from "@alexi/db";
-import { IndexedDBBackend } from "@alexi/db/backends/indexeddb";
-import { RestBackend } from "@alexi/db/backends/rest";
+import { setup } from "@alexi/core";
+import { IndexedDBBackend } from "@alexi/core/db/backends/indexeddb";
+import { RestBackend } from "@alexi/core/db/backends/rest";
 
 const indexeddb = new IndexedDBBackend({ name: "myapp-cache" });
 const rest = new RestBackend({ apiUrl: "https://api.myapp.com" });
 
 await setup({
-  databases: {
+  DATABASES: {
     default: indexeddb, // Fast local access
-    indexeddb: indexeddb, // Explicit cache access
-    api: rest, // Remote API
+    cache: indexeddb, // Explicit cache alias
+    api: rest, // Remote REST API
   },
 });
 ```
@@ -91,23 +75,21 @@ await setup({
 
 ### Default Backend
 
-Without `.using()`, queries use the default backend:
+Without `.using()`, queries target the `"default"` backend:
 
 ```typescript
-// Uses 'default' backend
 const todos = await TodoModel.objects.all().fetch();
 ```
 
 ### Specific Backend
 
-Use `.using()` to target a specific backend:
+Use `.using()` to target a named alias or backend instance:
 
 ```typescript
+import { getBackendByName } from "@alexi/core/db";
+
 // Use local cache
-const cached = await TodoModel.objects
-  .using("cache")
-  .all()
-  .fetch();
+const cached = await TodoModel.objects.using("cache").all().fetch();
 
 // Use REST API
 const remote = await TodoModel.objects
@@ -116,34 +98,78 @@ const remote = await TodoModel.objects
   .fetch();
 
 // Use by backend instance
-const backend = getBackendByName("api");
-const todos = await TodoModel.objects
-  .using(backend)
-  .all()
-  .fetch();
+const backend = getBackendByName("api")!;
+const todos = await TodoModel.objects.using(backend).all().fetch();
+
+// Sync from API into cache
+await remote.using("cache").save();
 ```
 
-### Chaining with Different Backends
+## PostgreSQL Backend (`@alexi/db-postgres`)
+
+Production relational SQL backend powered by `npm:pg`, with full transaction /
+savepoint support (`atomic()`), compiled `F()` and `Q()` SQL queries, and schema
+migrations (`PostgresSchemaEditor` / `PostgresMigrationSchemaEditor`).
 
 ```typescript
-// Fetch from API, save to cache
-const fresh = await TodoModel.objects
-  .using("api")
-  .all()
-  .fetch();
+import { PostgresBackend } from "@alexi/db-postgres";
 
-// Save to local cache
-await fresh.using("cache").save();
+const backend = new PostgresBackend({
+  host: "localhost",
+  port: 5432,
+  database: "myapp",
+  user: "postgres",
+  password: Deno.env.get("POSTGRES_PASSWORD")!,
+  // Or pass a connection string:
+  // url: Deno.env.get("DATABASE_URL"),
+});
 ```
 
-## IndexedDB Backend
+## SQLite Backend (`@alexi/db-sqlite`)
 
-Browser-based storage using IndexedDB.
+Embedded relational SQL backend using `@db/sqlite` FFI bindings. Ideal for local
+development, CI pipelines, single-file deployments, and desktop apps.
 
-### Configuration
+> **Requires:** `--unstable-ffi`
 
 ```typescript
-import { IndexedDBBackend } from "@alexi/db/backends/indexeddb";
+import { SQLiteBackend } from "@alexi/db-sqlite";
+
+const backend = new SQLiteBackend({
+  path: "./data/app.db", // Use ":memory:" for ephemeral in-memory tests
+});
+```
+
+```bash
+deno run -A --unstable-ffi manage.ts runserver --settings ./project/settings.ts
+```
+
+## DenoKV Backend (`@alexi/core/db/backends/denokv`)
+
+Pure-Deno server-side storage backed by Deno KV (works locally and on Deno
+Deploy).
+
+```typescript
+import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
+
+const backend = new DenoKVBackend({
+  name: "myapp",
+  path: "./data/myapp.db", // Optional: omit for Deno Deploy managed KV
+});
+```
+
+Run with `--unstable-kv`:
+
+```bash
+deno run --unstable-kv --allow-read --allow-write app.ts
+```
+
+## IndexedDB Backend (`@alexi/core/db/backends/indexeddb`)
+
+Browser and Service Worker storage backed by IndexedDB.
+
+```typescript
+import { IndexedDBBackend } from "@alexi/core/db/backends/indexeddb";
 
 const backend = new IndexedDBBackend({
   name: "myapp", // Database name
@@ -153,56 +179,37 @@ const backend = new IndexedDBBackend({
 await backend.connect();
 ```
 
-### Features
+Features:
 
-- Persistent browser storage
-- Works offline
-- Fast local queries
-- Automatic schema management
-
-### Use Cases
-
-- Caching remote data
-- Offline-first applications
-- Local user data
-- Draft storage
-
-### Example
+- Persistent browser & Service Worker storage
+- Works offline with fast local queries
+- Supports declarative schema migrations (see
+  [IndexedDB Migrations](../indexeddb-migrations.md))
 
 ```typescript
 // Cache articles for offline access
 async function cacheArticles() {
-  // Fetch from API
-  const articles = await ArticleModel.objects
-    .using("api")
-    .all()
-    .fetch();
-
-  // Save to IndexedDB
-  await articles.using("indexeddb").save();
+  const articles = await ArticleModel.objects.using("api").all().fetch();
+  await articles.using("cache").save();
 }
 
-// Load from cache (fast, works offline)
+// Load from cache (works offline)
 async function loadCachedArticles() {
-  return await ArticleModel.objects
-    .using("indexeddb")
-    .all()
-    .fetch();
+  return await ArticleModel.objects.using("cache").all().fetch();
 }
 ```
 
-## REST Backend
+## REST Backend (`@alexi/core/db/backends/rest`)
 
-Communicates with a REST API server.
-
-### Configuration
+Communicates with an HTTP REST API server (such as an `@alexi/restframework`
+backend).
 
 ```typescript
-import { RestBackend } from "@alexi/db/backends/rest";
+import { RestBackend } from "@alexi/core/db/backends/rest";
 
 const backend = new RestBackend({
   apiUrl: "http://localhost:8000/api",
-  debug: true, // Log requests (optional)
+  debug: true,
 });
 
 await backend.connect();
@@ -216,50 +223,23 @@ await backend.connect();
 | `debug`           | `boolean` | Enable request logging           |
 | `tokenStorageKey` | `string`  | LocalStorage key for auth tokens |
 | `authEndpoints`   | `object`  | Custom auth endpoint paths       |
-
-### Authentication
-
-```typescript
-const backend = new RestBackend({
-  apiUrl: "http://localhost:8000/api",
-  tokenStorageKey: "myapp_auth_tokens",
-  authEndpoints: {
-    login: "/auth/login/",
-    logout: "/auth/logout/",
-    refresh: "/auth/refresh/",
-    me: "/auth/me/",
-  },
-});
-
-// Login
-await backend.login({ username: "user", password: "pass" });
-
-// Check authentication
-if (backend.isAuthenticated()) {
-  const user = await backend.getMe();
-}
-
-// Logout
-await backend.logout();
-```
+| `endpoints`       | `array`   | Declarative `ModelEndpoint` list |
 
 ### Request Mapping
 
-| ORM Operation             | HTTP Method | Endpoint       |
-| ------------------------- | ----------- | -------------- |
-| `all().fetch()`           | GET         | `/todos/`      |
-| `filter({id: 1}).fetch()` | GET         | `/todos/?id=1` |
-| `get({id: 1})`            | GET         | `/todos/1/`    |
-| `create({...})`           | POST        | `/todos/`      |
-| `save()` (existing)       | PUT         | `/todos/1/`    |
-| `delete()`                | DELETE      | `/todos/1/`    |
+| ORM Operation               | HTTP Method | Endpoint       |
+| --------------------------- | ----------- | -------------- |
+| `all().fetch()`             | GET         | `/todos/`      |
+| `filter({ id: 1 }).fetch()` | GET         | `/todos/?id=1` |
+| `get({ id: 1 })`            | GET         | `/todos/1/`    |
+| `create({ ... })`           | POST        | `/todos/`      |
+| `save()` (existing)         | PUT         | `/todos/1/`    |
+| `delete()`                  | DELETE      | `/todos/1/`    |
 
-### ModelEndpoint (Declarative Endpoints)
+### `ModelEndpoint` (Declarative Endpoints)
 
-ModelEndpoint provides a declarative, DRF-style way to configure REST endpoints
-with custom actions and special queries.
-
-#### Basic Setup
+`ModelEndpoint` provides a declarative, DRF-style way to configure REST
+endpoints with custom actions and singleton queries:
 
 ```typescript
 import {
@@ -268,13 +248,12 @@ import {
   ModelEndpoint,
   RestBackend,
   SingletonQuery,
-} from "@alexi/db/backends/rest";
+} from "@alexi/core/db/backends/rest";
 import { OrganisationModel, ProjectModel } from "./models.ts";
 
-// Define endpoint for ProjectModel
 class ProjectEndpoint extends ModelEndpoint {
   model = ProjectModel;
-  path = "/projects/"; // Required - explicit full path
+  path = "/projects/";
 
   // POST /projects/:id/publish/
   publish = new DetailAction();
@@ -290,20 +269,17 @@ class ProjectEndpoint extends ModelEndpoint {
   statistics = new ListAction({ method: "GET", single: true });
 }
 
-// Define endpoint for OrganisationModel
 class OrganisationEndpoint extends ModelEndpoint {
   model = OrganisationModel;
   path = "/organisations/";
 
-  // filter({current: true}) → GET /organisations/current/
+  // filter({ current: true }) → GET /organisations/current/
   current = new SingletonQuery();
 
-  // POST /organisations/:id/activate/
   activate = new DetailAction();
   deactivate = new DetailAction();
 }
 
-// Register endpoints with RestBackend
 const backend = new RestBackend({
   apiUrl: "https://api.example.com/api",
   endpoints: [ProjectEndpoint, OrganisationEndpoint],
@@ -312,234 +288,59 @@ const backend = new RestBackend({
 
 #### Descriptor Types
 
-| Descriptor       | DRF Equivalent          | Generates                                        |
-| ---------------- | ----------------------- | ------------------------------------------------ |
-| `DetailAction`   | `@action(detail=True)`  | `POST /endpoint/:id/action_name/`                |
-| `ListAction`     | `@action(detail=False)` | `GET\|POST /endpoint/action_name/`               |
-| `SingletonQuery` | Custom queryset / mixin | `filter({field: true})` → `GET /endpoint/field/` |
-
-#### Descriptor Options
-
-```typescript
-// DetailAction options
-new DetailAction(); // POST (default)
-new DetailAction({ method: "DELETE" }); // DELETE
-new DetailAction({ method: "PUT" }); // PUT
-new DetailAction({ urlSegment: "do-something" }); // Custom URL segment
-
-// ListAction options
-new ListAction(); // POST (default)
-new ListAction({ method: "GET" }); // GET
-new ListAction({ method: "GET", single: true }); // GET, returns single object
-
-// SingletonQuery options
-new SingletonQuery(); // filter({field: true})
-new SingletonQuery({ urlSegment: "me" }); // Custom URL: /path/me/
-new SingletonQuery({ matchValue: "active" }); // filter({field: "active"})
-```
-
-#### Naming Conventions
-
-camelCase property names are automatically converted to kebab-case URL segments:
-
-| Property Name    | URL Segment       | Full URL                                 |
-| ---------------- | ----------------- | ---------------------------------------- |
-| `publish`        | `publish`         | `POST /projects/:id/publish/`            |
-| `shareProject`   | `share-project`   | `POST /connections/:id/share-project/`   |
-| `shareEmployees` | `share-employees` | `POST /connections/:id/share-employees/` |
+| Descriptor       | DRF Equivalent          | Generates                                          |
+| ---------------- | ----------------------- | -------------------------------------------------- |
+| `DetailAction`   | `@action(detail=True)`  | `POST /endpoint/:id/action-name/`                  |
+| `ListAction`     | `@action(detail=False)` | `GET\|POST /endpoint/action-name/`                 |
+| `SingletonQuery` | Custom queryset / mixin | `filter({ field: true })` → `GET /endpoint/field/` |
 
 #### Using Endpoints
 
 ```typescript
-// ORM with SingletonQuery (automatic)
+// ORM with SingletonQuery
 const org = await OrganisationModel.objects
   .using(backend)
   .filter({ current: true })
   .first();
-// → GET /organisations/current/
 
 // Type-safe action calls
-await backend.action(ProjectEndpoint, "publish", 42);
-// → POST /projects/42/publish/
-
 await backend.action(ProjectEndpoint, "publish", 42, { notify: true });
-// → POST /projects/42/publish/ with body
-
-// List actions
 const published = await backend.action(ProjectEndpoint, "published");
-// → GET /projects/published/
-
-// Old callModelAction still works (backwards compatible)
-await backend.callModelAction("projects", 42, "publish");
 ```
 
-### Custom Actions (Legacy)
+## Switching Backends in ViewSets
 
 ```typescript
-// Call custom ViewSet action
-const result = await backend.action(
-  TodoModel,
-  "toggle",
-  { id: 1 },
-  "POST",
-);
-```
+import { getBackendByName } from "@alexi/core/db";
+import { ModelViewSet } from "@alexi/restframework";
+import type { ViewSetContext } from "@alexi/restframework";
 
-## DenoKV Backend (SQLite)
+export class TodoViewSet extends ModelViewSet {
+  override model = TodoModel;
+  override serializerClass = TodoSerializer;
+  override backend = getBackendByName("default");
 
-Server-side storage using Deno KV (backed by SQLite).
-
-### Configuration
-
-```typescript
-import { DenoKVBackend } from "@alexi/db/backends/denokv";
-
-const backend = new DenoKVBackend({
-  name: "myapp",
-  path: "./data/myapp.db", // Optional: file path
-});
-
-await backend.connect();
-```
-
-### Features
-
-- Persistent server-side storage
-- ACID transactions
-- Fast key-value access
-- Automatic schema management
-
-### Requirements
-
-Run with `--unstable-kv` flag:
-
-```bash
-deno run --unstable-kv --allow-read --allow-write app.ts
-```
-
-## Switching Backends
-
-### In Views
-
-```typescript
-export async function todoList(
-  ctx: ViewContext,
-  params: Record<string, string>,
-): Promise<Node> {
-  const { TodoListPage } = await import("./templates/todo_list.ts");
-
-  // Load from cache first (fast)
-  const cached = await TodoModel.objects
-    .using("cache")
-    .all()
-    .fetch();
-
-  // Refresh callback fetches from API
-  const refresh = async () => {
-    const fresh = await TodoModel.objects
-      .using("api")
-      .all()
-      .fetch();
-
-    // Update cache
-    await fresh.using("cache").save();
-
-    return fresh;
-  };
-
-  return new TodoListPage({ todos: cached, onRefresh: refresh });
-}
-```
-
-### In ViewSets
-
-```typescript
-class TodoViewSet extends ModelViewSet {
-  model = TodoModel;
-  serializerClass = TodoSerializer;
-
-  // Use specific backend
-  backend = getBackendByName("default");
-
-  // Or override getQueryset
-  override async getQueryset(context: ViewSetContext) {
+  override async getQueryset(_context: ViewSetContext) {
     return TodoModel.objects.using("default").all();
   }
 }
 ```
 
-## Backend API
+## `DatabaseBackend` Interface
 
-All backends implement the `DatabaseBackend` interface:
-
-```typescript
-interface DatabaseBackend {
-  // Connection
-  connect(): Promise<void>;
-  disconnect(): Promise<void>;
-  isConnected: boolean;
-
-  // CRUD operations
-  execute<T extends Model>(
-    state: QueryState<T>,
-  ): Promise<Record<string, unknown>[]>;
-  insert<T extends Model>(instance: T): Promise<Record<string, unknown>>;
-  update<T extends Model>(instance: T): Promise<Record<string, unknown>>;
-  delete<T extends Model>(instance: T): Promise<void>;
-
-  // Querying
-  getById<T extends Model>(
-    model: typeof Model,
-    id: unknown,
-  ): Promise<Record<string, unknown> | null>;
-  existsById<T extends Model>(
-    model: typeof Model,
-    id: unknown,
-  ): Promise<boolean>;
-  count<T extends Model>(state: QueryState<T>): Promise<number>;
-
-  // Bulk operations
-  bulkInsert<T extends Model>(
-    instances: T[],
-  ): Promise<Record<string, unknown>[]>;
-  bulkUpdate<T extends Model>(instances: T[]): Promise<void>;
-  deleteMany<T extends Model>(state: QueryState<T>): Promise<number>;
-
-  // Transactions (if supported)
-  beginTransaction(): Promise<Transaction>;
-}
-```
+All backends extend `DatabaseBackend` from `@alexi/core/db`, implementing
+connection lifecycle (`connect`, `disconnect`), CRUD (`execute`, `insert`,
+`update`, `delete`), bulk operations (`bulkInsert`, `bulkUpdate`, `deleteMany`),
+and transactions (`beginTransaction`, `atomic`, `onCommit`).
 
 ## Best Practices
 
-1. **Use named backends** — Configure multiple backends in `setup()` with
-   meaningful names
-
-2. **Cache aggressively** — Use IndexedDB to cache remote data for offline
-   access
-
-3. **Sync on visibility** — Refresh data when the app becomes visible:
-   ```typescript
-   document.addEventListener("visibilitychange", () => {
-     if (document.visibilityState === "visible") {
-       refresh();
-     }
-   });
-   ```
-
-4. **Handle offline gracefully** — Catch network errors and fall back to cache:
-   ```typescript
-   try {
-     const fresh = await TodoModel.objects.using("api").all().fetch();
-     await fresh.using("cache").save();
-     return fresh;
-   } catch (error) {
-     console.warn("Offline, using cache:", error);
-     return await TodoModel.objects.using("cache").all().fetch();
-   }
-   ```
-
-5. **Use REST backend with ViewSets** — Ensure your server uses `ModelViewSet`
-   for consistent API
-
-6. **Debug with logging** — Enable `debug: true` on backends during development
+1. **Pass pre-constructed instances in `DATABASES`** — Allows `esbuild` in
+   `@alexi/bundler` to tree-shake server drivers (`@alexi/db-postgres`,
+   `@alexi/db-sqlite`) out of browser/SW bundles.
+2. **Use named backends** — Configure aliases (`default`, `cache`, `api`) in
+   `DATABASES` and switch cleanly with `.using(alias)`.
+3. **Handle offline gracefully** — Fall back to IndexedDB cache when
+   `RestBackend` requests fail due to network errors.
+4. **Use `atomic()` for multi-step writes** — Wrap related writes in `atomic()`
+   so partial failures roll back cleanly.

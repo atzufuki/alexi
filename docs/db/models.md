@@ -1,12 +1,13 @@
 # Models and ORM
 
-Alexi's ORM provides a Django-style interface for defining and querying data
-models across multiple backends.
+Alexi's ORM in `@alexi/core/db` provides a Django-aligned interface for defining
+models, relationships, queries, expressions, and transactions across multiple
+database backends.
 
 ## Defining Models
 
-Models are TypeScript classes that extend `Model` and define fields as class
-properties:
+Models are TypeScript classes that extend `Model` and declare typed `Field<T>`
+instances as class properties:
 
 ```typescript
 import {
@@ -18,7 +19,7 @@ import {
   Manager,
   Model,
   TextField,
-} from "@alexi/db";
+} from "@alexi/core/db";
 
 export class TodoModel extends Model {
   id = new AutoField({ primaryKey: true });
@@ -31,15 +32,16 @@ export class TodoModel extends Model {
 
   static objects = new Manager(TodoModel);
 
-  static meta = {
+  static override meta = {
     dbTable: "todos",
+    ordering: ["-createdAt"],
   };
 }
 ```
 
 ## Field Types
 
-### AutoField
+### `AutoField`
 
 Auto-incrementing integer primary key:
 
@@ -47,7 +49,7 @@ Auto-incrementing integer primary key:
 id = new AutoField({ primaryKey: true });
 ```
 
-### CharField
+### `CharField`
 
 Fixed-length string field:
 
@@ -63,7 +65,7 @@ Options:
 - `blank` — Allow empty strings (default: `false`)
 - `unique` — Enforce uniqueness (default: `false`)
 
-### TextField
+### `TextField`
 
 Variable-length text field (no max length):
 
@@ -72,31 +74,19 @@ description = new TextField();
 content = new TextField({ blank: true });
 ```
 
-### IntegerField
+### `IntegerField`, `FloatField`, `DecimalField`
 
-Integer values:
+Numeric fields:
 
 ```typescript
 count = new IntegerField();
 priority = new IntegerField({ default: 0 });
 age = new IntegerField({ null: true });
+price = new FloatField({ default: 0.0 });
+amount = new DecimalField({ maxDigits: 10, decimalPlaces: 2 });
 ```
 
-Options:
-
-- `default` — Default value
-- `null` — Allow null values (default: `false`)
-
-### FloatField
-
-Floating-point numbers:
-
-```typescript
-price = new FloatField();
-rating = new FloatField({ default: 0.0 });
-```
-
-### BooleanField
+### `BooleanField`
 
 Boolean values:
 
@@ -105,454 +95,414 @@ isActive = new BooleanField({ default: true });
 completed = new BooleanField({ default: false });
 ```
 
-### DateTimeField
+### `DateTimeField` & `DateField`
 
-Date and time values:
+Date and timestamp values:
 
 ```typescript
 createdAt = new DateTimeField({ autoNowAdd: true });
 updatedAt = new DateTimeField({ autoNow: true });
 publishedAt = new DateTimeField({ null: true });
+birthDate = new DateField({ null: true });
 ```
-
-Options:
 
 - `autoNowAdd` — Set to current time on creation
 - `autoNow` — Update to current time on every save
 - `null` — Allow null values
 
-### DateField
-
-Date values (without time):
+### `UUIDField`, `JSONField`, `BinaryField`
 
 ```typescript
-birthDate = new DateField();
-dueDate = new DateField({ null: true });
+externalId = new UUIDField({ unique: true });
+metadata = new JSONField({ default: {} });
+rawBytes = new BinaryField({ null: true });
 ```
 
-### FileField
+### `FileField` & `ImageField` (Auto-Upload)
 
-Stores the storage-relative path of an uploaded file. The file itself is
-persisted via the configured `@alexi/storage` backend.
+`FileField` stores the storage-relative path of an uploaded file and integrates
+directly with `@alexi/core/storage` (`STORAGES.default` or a custom alias via
+`storage`). Passing a `File` or `Blob` directly to `.set()` automatically
+uploads the file when `await instance.save()` runs:
 
 ```typescript
-import { FileField } from "@alexi/db";
-import { getStorage } from "@alexi/storage";
+import {
+  AutoField,
+  CharField,
+  FileField,
+  ImageField,
+  Manager,
+  Model,
+} from "@alexi/core/db";
+import { getStorage } from "@alexi/core/storage";
 
 export class DocumentModel extends Model {
   id = new AutoField({ primaryKey: true });
   name = new CharField({ maxLength: 255 });
-  file = new FileField({ uploadTo: "documents/" });
-
-  static objects = new Manager(DocumentModel);
-  static meta = { dbTable: "documents" };
-}
-
-// Saving an uploaded file
-const storage = getStorage();
-const uploadPath = doc.file.getUploadPath(file.name);
-const savedName = await storage.save(uploadPath, file);
-doc.file.set(savedName);
-await doc.save();
-
-// Retrieving the public URL
-const url = await storage.url(doc.file.get());
-```
-
-Options:
-
-- `uploadTo` — Upload directory or callback: `"documents/"` or
-  `(instance, filename) => \`users/${instance.id}/${filename}\``
-- `maxSize` — Maximum file size in bytes
-- `allowedExtensions` — Allowed file extensions, e.g. `[".pdf", ".docx"]`
-- `allowedMimeTypes` — Allowed MIME types, e.g. `["application/pdf"]`
-
-`FileField` defaults to `blank: true` because the stored value is populated
-after upload.
-
-### ImageField
-
-Extends `FileField` with image-specific extension and MIME type validation
-pre-configured (`jpg`, `jpeg`, `png`, `gif`, `webp`, `svg`).
-
-```typescript
-import { ImageField } from "@alexi/db";
-
-export class PostModel extends Model {
-  id = new AutoField({ primaryKey: true });
-  title = new CharField({ maxLength: 200 });
-  cover = new ImageField({
-    uploadTo: "covers/",
-    maxSize: 5 * 1024 * 1024, // 5 MB
+  file = new FileField({
+    uploadTo: "documents/",
+    maxSize: 10 * 1024 * 1024, // 10 MB
+    allowedExtensions: [".pdf", ".docx"],
+  });
+  thumbnail = new ImageField({
+    uploadTo: "thumbnails/",
+    maxSize: 5 * 1024 * 1024,
     null: true,
     blank: true,
   });
 
-  static objects = new Manager(PostModel);
-  static meta = { dbTable: "posts" };
+  static objects = new Manager(DocumentModel);
+  static override meta = { dbTable: "documents" };
 }
+
+// Auto-upload on save(): pass a File or Blob directly to .set()
+const doc = new DocumentModel();
+doc.name.set("Quarterly Report");
+doc.file.set(uploadedFile); // File or Blob
+await doc.save(); // Validates & saves to STORAGES.default, stores path string
+
+// Retrieve the public URL
+const url = await getStorage().url(doc.file.get()!);
 ```
 
-Options are the same as `FileField`. The `allowedExtensions` and
-`allowedMimeTypes` default to common image formats; pass your own values to
-override them.
+Options:
 
-### ForeignKey
+- `uploadTo` — Upload directory string (e.g. `"documents/"`) or callback
+  `(instance, filename) => \`users/${instance.id}/${filename}\``
+- `storage` — Optional `Storage` instance, storage alias string (e.g.
+  `"archives"`), or factory `() => Storage` (defaults to `STORAGES.default`)
+- `maxSize` — Maximum file size in bytes
+- `allowedExtensions` — Allowed file extensions (e.g. `[".pdf", ".docx"]`)
+- `allowedMimeTypes` — Allowed MIME types (e.g. `["application/pdf"]`)
 
-Relationship to another model:
+`ImageField` extends `FileField` with image extensions and MIME types
+pre-configured (`jpg`, `jpeg`, `png`, `gif`, `webp`, `svg`).
+
+### Relations: `ForeignKey`, `OneToOneField`, `ManyToManyField` & `OnDelete`
+
+Declare relationships with `ForeignKey`, `OneToOneField`, and `ManyToManyField`
+using the `OnDelete` enum:
 
 ```typescript
-import { ForeignKey } from "@alexi/db";
+import {
+  AutoField,
+  CharField,
+  ForeignKey,
+  Manager,
+  ManyToManyField,
+  Model,
+  OnDelete,
+  OneToOneField,
+} from "@alexi/core/db";
+
+export class ProjectModel extends Model {
+  id = new AutoField({ primaryKey: true });
+  name = new CharField({ maxLength: 100 });
+
+  static objects = new Manager(ProjectModel);
+  static override meta = { dbTable: "projects" };
+}
+
+export class TagModel extends Model {
+  id = new AutoField({ primaryKey: true });
+  name = new CharField({ maxLength: 50, unique: true });
+
+  static objects = new Manager(TagModel);
+  static override meta = { dbTable: "tags" };
+}
 
 export class TaskModel extends Model {
   id = new AutoField({ primaryKey: true });
   title = new CharField({ maxLength: 200 });
-  project = new ForeignKey({ to: "ProjectModel", onDelete: "CASCADE" });
+  project = new ForeignKey(ProjectModel, {
+    onDelete: OnDelete.CASCADE,
+    relatedName: "tasks",
+  });
+  tags = new ManyToManyField(TagModel, { relatedName: "tasks" });
 
   static objects = new Manager(TaskModel);
+  static override meta = { dbTable: "tasks" };
 }
 ```
 
-Options:
+#### `OnDelete` Behaviors
 
-- `to` — Related model name (string) or model class
-- `onDelete` — Deletion behavior: `"CASCADE"`, `"SET_NULL"`, `"PROTECT"`
-- `null` — Allow null (for optional relationships)
-- `relatedName` — Reverse accessor name
+`OnDelete` is actively enforced across all backends (SQL and DenoKV/IndexedDB):
 
-## Model Meta Options
+| Option                 | Behavior when referenced parent is deleted                        |
+| ---------------------- | ----------------------------------------------------------------- |
+| `OnDelete.CASCADE`     | Delete referencing child rows                                     |
+| `OnDelete.PROTECT`     | Throw `ProtectedError` if any referencing child rows exist        |
+| `OnDelete.SET_NULL`    | Set foreign key column to `null` (requires `null: true`)          |
+| `OnDelete.SET_DEFAULT` | Set foreign key column to its `default` value                     |
+| `OnDelete.DO_NOTHING`  | Leave child rows untouched (let the database enforce constraints) |
 
-Configure model behavior with the `meta` static property:
+## Model `meta` Options (`static override meta`)
 
-```typescript
-static meta = {
-  dbTable: "my_custom_table_name",
-  ordering: ["-createdAt"],
-};
-```
-
-Options:
-
-- `dbTable` — Database table name
-- `ordering` — Default ordering for queries
-
-## Manager
-
-Every model needs a Manager for queries:
+Configure table naming, default ordering, composite uniqueness, indexes, and
+abstract inheritance with `static override meta`:
 
 ```typescript
-static objects = new Manager(TodoModel);
+export class ArticleModel extends Model {
+  id = new AutoField({ primaryKey: true });
+  title = new CharField({ maxLength: 200 });
+  slug = new CharField({ maxLength: 200 });
+  authorId = new IntegerField();
+  createdAt = new DateTimeField({ autoNowAdd: true });
+
+  static objects = new Manager(ArticleModel);
+
+  static override meta = {
+    dbTable: "articles",
+    ordering: ["-createdAt"],
+    uniqueTogether: [["authorId", "slug"]],
+    indexes: [
+      { fields: ["slug"], unique: true },
+      { fields: ["authorId", "-createdAt"] },
+    ],
+  };
+}
 ```
 
-The manager provides the QuerySet interface for database operations.
+Supported `ModelMeta` options:
+
+- `dbTable` — Explicit database table name
+- `ordering` — Default `orderBy` applied automatically to queries (unless
+  overridden with `.orderBy()`)
+- `uniqueTogether` — Composite uniqueness constraints enforced on save and in
+  database schemas
+- `indexes` — Index definitions
+  (`{ fields: string[], unique?: boolean, name?: string }`)
+- `abstract` — When `true`, marks an abstract base model (no table created)
+- `verboseName` / `verboseNamePlural` — Human-readable names used by Admin
 
 ## QuerySet API
 
 ### Retrieving Objects
 
-#### all()
-
-Get all objects:
-
 ```typescript
+// All objects
 const todos = await TodoModel.objects.all().fetch();
-```
 
-#### filter()
-
-Filter by conditions:
-
-```typescript
-// Exact match
-const completed = await TodoModel.objects
-  .filter({ completed: true })
-  .fetch();
-
-// Multiple conditions (AND)
+// Filter (AND)
 const urgent = await TodoModel.objects
   .filter({ completed: false, priority__gte: 5 })
   .fetch();
-```
 
-#### exclude()
-
-Exclude matching objects:
-
-```typescript
+// Exclude
 const incomplete = await TodoModel.objects
   .exclude({ completed: true })
   .fetch();
-```
 
-#### get()
-
-Get a single object (throws if not found or multiple):
-
-```typescript
+// Single object (throws DoesNotExist or MultipleObjectsReturned)
 const todo = await TodoModel.objects.get({ id: 1 });
+
+// First / last
+const newest = await TodoModel.objects.orderBy("-createdAt").first();
+const oldest = await TodoModel.objects.orderBy("-createdAt").last();
 ```
 
-#### first() / last()
+### Compound Queries with `Q` Expressions
 
-Get first or last object:
+Combine `AND`, `OR`, and `NOT` conditions using `Q`:
 
 ```typescript
-const newest = await TodoModel.objects
-  .orderBy("-createdAt")
-  .first();
+import { Q } from "@alexi/core/db";
 
-const oldest = await TodoModel.objects
-  .orderBy("-createdAt")
-  .last();
+const matches = await TodoModel.objects
+  .filter(
+    new Q({ title__icontains: "urgent" })
+      .or(new Q({ priority__gte: 8 }))
+      .and(new Q({ completed: false })),
+  )
+  .fetch();
 ```
+
+### Field-to-Field Queries & Atomic Updates with `F()`
+
+Reference model field values directly in filters and `.update()` calls using
+`F()` (compiled to SQL expressions on Postgres/SQLite and evaluated per-record
+on DenoKV/IndexedDB):
+
+```typescript
+import { F } from "@alexi/core/db";
+
+// Compare two fields
+const popular = await ArticleModel.objects
+  .filter({ views__gt: F("likes").mul(10) })
+  .fetch();
+
+// Atomic in-place increment (avoids read-modify-write race conditions)
+await ArticleModel.objects
+  .filter({ id: 42 })
+  .update({ views: F("views").add(1) });
+```
+
+Supported arithmetic methods on `F`: `.add()`, `.sub()`, `.mul()`, `.div()`,
+`.mod()`.
 
 ### Lookup Expressions
 
-Use double underscores for advanced lookups:
+| Lookup             | Description               | Example                                 |
+| ------------------ | ------------------------- | --------------------------------------- |
+| `exact`            | Exact match (default)     | `{ id: 1 }` or `{ id__exact: 1 }`       |
+| `iexact`           | Case-insensitive exact    | `{ title__iexact: "hello" }`            |
+| `contains`         | Contains substring        | `{ title__contains: "test" }`           |
+| `icontains`        | Case-insensitive contains | `{ title__icontains: "test" }`          |
+| `startswith`       | Starts with               | `{ title__startswith: "Hello" }`        |
+| `istartswith`      | Case-insensitive starts   | `{ title__istartswith: "hello" }`       |
+| `endswith`         | Ends with                 | `{ title__endswith: "world" }`          |
+| `iendswith`        | Case-insensitive ends     | `{ title__iendswith: "world" }`         |
+| `gt` / `gte`       | Greater than / or equal   | `{ priority__gte: 5 }`                  |
+| `lt` / `lte`       | Less than / or equal      | `{ priority__lte: 5 }`                  |
+| `in`               | In list                   | `{ status__in: ["active", "pending"] }` |
+| `isnull`           | Is null                   | `{ deletedAt__isnull: true }`           |
+| `range`            | Within range              | `{ priority__range: [1, 5] }`           |
+| `regex` / `iregex` | Regular expression        | `{ slug__iregex: "^alexi-" }`           |
 
-| Lookup       | Description               | Example                                 |
-| ------------ | ------------------------- | --------------------------------------- |
-| `exact`      | Exact match (default)     | `{ id: 1 }` or `{ id__exact: 1 }`       |
-| `iexact`     | Case-insensitive exact    | `{ title__iexact: "hello" }`            |
-| `contains`   | Contains substring        | `{ title__contains: "test" }`           |
-| `icontains`  | Case-insensitive contains | `{ title__icontains: "test" }`          |
-| `startswith` | Starts with               | `{ title__startswith: "Hello" }`        |
-| `endswith`   | Ends with                 | `{ title__endswith: "world" }`          |
-| `gt`         | Greater than              | `{ priority__gt: 5 }`                   |
-| `gte`        | Greater than or equal     | `{ priority__gte: 5 }`                  |
-| `lt`         | Less than                 | `{ priority__lt: 5 }`                   |
-| `lte`        | Less than or equal        | `{ priority__lte: 5 }`                  |
-| `in`         | In list                   | `{ status__in: ["active", "pending"] }` |
-| `isnull`     | Is null                   | `{ deletedAt__isnull: true }`           |
-| `range`      | Within range              | `{ priority__range: [1, 5] }`           |
-
-### Ordering
-
-```typescript
-// Ascending
-const todos = await TodoModel.objects
-  .orderBy("title")
-  .fetch();
-
-// Descending (prefix with -)
-const recent = await TodoModel.objects
-  .orderBy("-createdAt")
-  .fetch();
-
-// Multiple fields
-const sorted = await TodoModel.objects
-  .orderBy("-priority", "title")
-  .fetch();
-```
-
-### Limiting Results
+### Ordering, Limiting, Counting & Aggregations
 
 ```typescript
-// Limit
+import { Avg, Count, Max, Min, Sum } from "@alexi/core/db";
+
 const top10 = await TodoModel.objects
-  .orderBy("-priority")
+  .orderBy("-priority", "title")
   .limit(10)
+  .offset(0)
   .fetch();
 
-// Offset
-const page2 = await TodoModel.objects
-  .limit(10)
-  .offset(10)
-  .fetch();
+const count = await TodoModel.objects.filter({ completed: true }).count();
+const exists = await TodoModel.objects.filter({ title: "Important" }).exists();
 
-// Slice (start, end)
-const items = await TodoModel.objects
-  .slice(20, 30)
-  .fetch();
-```
-
-### Counting
-
-```typescript
-const count = await TodoModel.objects
-  .filter({ completed: true })
-  .count();
-```
-
-### Checking Existence
-
-```typescript
-const exists = await TodoModel.objects
-  .filter({ title: "Important" })
-  .exists();
-```
-
-## Creating Objects
-
-### create()
-
-Create and save in one step:
-
-```typescript
-const todo = await TodoModel.objects.create({
-  title: "Learn Alexi",
-  completed: false,
+const stats = await TodoModel.objects.aggregate({
+  total: Count("id"),
+  avgPriority: Avg("priority"),
+  maxPriority: Max("priority"),
 });
 ```
 
-### Manual Creation
+### Eager Loading (`selectRelated` & `prefetchRelated`)
+
+Avoid N+1 queries by eager-loading forward relations with `selectRelated()` and
+reverse / many-to-many relations with `prefetchRelated()`:
 
 ```typescript
-const todo = new TodoModel();
-todo.title.set("Learn Alexi");
-todo.completed.set(false);
-await todo.save();
-```
-
-## Updating Objects
-
-### Update a Single Object
-
-```typescript
-const todo = await TodoModel.objects.get({ id: 1 });
-todo.completed.set(true);
-await todo.save();
-```
-
-### Update Multiple Objects
-
-```typescript
-await TodoModel.objects
-  .filter({ completed: false })
-  .update({ priority: 0 });
-```
-
-## Deleting Objects
-
-### Delete a Single Object
-
-```typescript
-const todo = await TodoModel.objects.get({ id: 1 });
-await todo.delete();
-```
-
-### Delete Multiple Objects
-
-```typescript
-await TodoModel.objects
-  .filter({ completed: true })
-  .delete();
-```
-
-## Multiple Backends
-
-### Configuration
-
-```typescript
-import { setup } from "@alexi/db";
-
-setup({
-  databases: {
-    default: { engine: "sqlite", name: "db.sqlite" },
-    cache: { engine: "indexeddb", name: "app-cache" },
-    api: { engine: "rest", name: "https://api.example.com" },
-  },
-});
-```
-
-### Using Specific Backends
-
-```typescript
-// Use default backend
-const todos = await TodoModel.objects.all().fetch();
-
-// Use cache backend
-const cached = await TodoModel.objects
-  .using("cache")
-  .all()
-  .fetch();
-
-// Use REST API backend
-const remote = await TodoModel.objects
-  .using("api")
-  .filter({ completed: true })
-  .fetch();
-```
-
-### Syncing Between Backends
-
-```typescript
-// Fetch from API
-const remoteTodos = await TodoModel.objects
-  .using("api")
-  .all()
-  .fetch();
-
-// Save to local cache
-await remoteTodos.using("cache").save();
-```
-
-## Working with Field Values
-
-Model fields use getter/setter methods:
-
-```typescript
-const todo = await TodoModel.objects.get({ id: 1 });
-
-// Get value
-const title = todo.title.get();
-const isCompleted = todo.completed.get();
-
-// Set value
-todo.title.set("New Title");
-todo.completed.set(true);
-
-// Save changes
-await todo.save();
-```
-
-## Iterating Results
-
-### Array Access
-
-```typescript
-const qs = await TodoModel.objects.all().fetch();
-const todos = qs.array();
-
-for (const todo of todos) {
-  console.log(todo.title.get());
-}
-```
-
-### Async Iteration
-
-```typescript
-const qs = TodoModel.objects.all();
-
-for await (const todo of qs) {
-  console.log(todo.title.get());
-}
-```
-
-## Select Related (Eager Loading)
-
-Load related objects in a single query:
-
-```typescript
+// Forward ForeignKey / OneToOneField
 const tasks = await TaskModel.objects
   .selectRelated("project")
   .fetch();
 
 for (const task of tasks.array()) {
-  // project is already loaded
   console.log(task.project.get()?.name.get());
 }
+
+// Reverse ForeignKey / ManyToManyField
+const projects = await ProjectModel.objects
+  .prefetchRelated("tasks")
+  .fetch();
 ```
 
-## None QuerySet
+## Transactions: `atomic()` & `onCommit()`
 
-Return an empty QuerySet (useful for conditional queries):
+Run multiple ORM writes inside a context-bound database transaction using
+`atomic()` (with nested savepoint support on SQL backends) and schedule side
+effects after commit with `onCommit()`:
 
 ```typescript
-function getTodos(user: User | null) {
-  if (!user) {
-    return TodoModel.objects.none();
-  }
-  return TodoModel.objects.filter({ userId: user.id });
+import { atomic, onCommit } from "@alexi/core/db";
+
+await atomic(async () => {
+  const project = await ProjectModel.objects.create({ name: "v0.60 Launch" });
+  await TaskModel.objects.create({
+    title: "Publish release notes",
+    project: project.id.get(),
+  });
+
+  // Runs only if the outermost transaction commits successfully
+  onCommit(async () => {
+    await notifyTeam(project.id.get());
+  });
+});
+```
+
+If any error is thrown inside the `atomic()` callback, the transaction (or inner
+savepoint) rolls back and queued `onCommit()` callbacks are discarded. Pass
+`{ using: "replica" }` to target a named database backend.
+
+## Creating, Updating & Deleting Objects
+
+```typescript
+// Create in one step
+const todo = await TodoModel.objects.create({
+  title: "Learn Alexi",
+  completed: false,
+});
+
+// Manual creation
+const next = new TodoModel();
+next.title.set("Ship v0.60");
+next.completed.set(false);
+await next.save();
+
+// Update single instance
+todo.completed.set(true);
+await todo.save();
+
+// Bulk update
+await TodoModel.objects
+  .filter({ completed: false })
+  .update({ priority: 0 });
+
+// Delete single instance or queryset
+await todo.delete();
+await TodoModel.objects.filter({ completed: true }).delete();
+```
+
+## Multiple Backends
+
+Configure pre-constructed backend instances with `setup()` from `@alexi/core`
+(or export `DATABASES` in `project/settings.ts`):
+
+```typescript
+import { setup } from "@alexi/core";
+import { SQLiteBackend } from "@alexi/db-sqlite";
+import { IndexedDBBackend } from "@alexi/core/db/backends/indexeddb";
+import { RestBackend } from "@alexi/core/db/backends/rest";
+
+await setup({
+  DATABASES: {
+    default: new SQLiteBackend({ path: "./data/app.db" }),
+    cache: new IndexedDBBackend({ name: "app-cache" }),
+    api: new RestBackend({ apiUrl: "https://api.example.com" }),
+  },
+});
+
+// Query a specific backend alias
+const cached = await TodoModel.objects.using("cache").all().fetch();
+const remote = await TodoModel.objects.using("api").filter({ completed: true })
+  .fetch();
+
+// Sync between backends
+await remote.using("cache").save();
+```
+
+## Iterating Results & Empty QuerySets
+
+```typescript
+// Array access
+const qs = await TodoModel.objects.all().fetch();
+for (const todo of qs.array()) {
+  console.log(todo.title.get());
+}
+
+// Async iteration
+for await (const todo of TodoModel.objects.all()) {
+  console.log(todo.title.get());
+}
+
+// Empty QuerySet
+function getTodosForUser(userId: number | null) {
+  if (!userId) return TodoModel.objects.none();
+  return TodoModel.objects.filter({ userId });
 }
 ```

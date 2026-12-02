@@ -95,7 +95,7 @@ Full-stack showcase (`--template posts`) adds a unified `src/my-project/` app:
 ```text
 src/my-project/                  # Unified app (--template posts)
 ├── mod.ts                       # Exports + MyProjectConfig
-├── admin.ts                     # AdminSite & ModelAdmin registrations
+├── admin.ts                     # admin.site & ModelAdmin registrations
 ├── models.ts                    # Database models (UserModel, PostModel)
 ├── serializers.ts               # REST serializers
 ├── viewsets.ts                  # REST viewsets

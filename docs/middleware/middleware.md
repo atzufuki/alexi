@@ -1,108 +1,169 @@
 # Middleware
 
-Alexi provides a Django-inspired middleware system that allows you to process
-requests and responses globally. Middleware can intercept requests before they
-reach your views and modify responses before they're sent to the client.
+Alexi provides a Django-aligned class-based middleware system in
+`@alexi/core/middleware` that processes requests and responses globally across
+server and Service Worker runtimes.
 
 ## Overview
 
-Middleware in Alexi follows a simple pattern: each middleware receives a
-`Request` and a `next()` function. The middleware can:
+Middleware in Alexi extends `BaseMiddleware` and strictly follows Django's
+middleware contract:
 
-1. **Modify the request** before passing it to the next handler
-2. **Short-circuit** and return a response directly (e.g., for authentication
-   failures)
-3. **Modify the response** after calling `next()`
+1. **Instantiated once at startup** — The constructor receives `getResponse`
+   once when the application boots (never per request). Do not store per-request
+   mutable state on `this`; use `setRequestContext(request, ...)` from
+   `@alexi/core/http` instead.
+2. **Modified `Request` propagation** — Pass a modified `Request` to
+   `await this.getResponse(modifiedRequest)` and every downstream middleware and
+   view receives it.
+3. **Lifecycle hooks** — Optionally implement
+   `processView(request, view, params)` (called just before the matched view
+   executes) and `processException(request, exception)` (called if the view
+   throws).
 
 ```ts
-import type { Middleware, NextFunction } from "@alexi/middleware";
+import { BaseMiddleware } from "@alexi/core/middleware";
 
-const myMiddleware: Middleware = async (
-  request: Request,
-  next: NextFunction,
-): Promise<Response> => {
-  // Before: do something with the request
-  console.log(`Incoming: ${request.method} ${request.url}`);
+export class TimingMiddleware extends BaseMiddleware {
+  override async call(request: Request): Promise<Response> {
+    const start = performance.now();
 
-  // Call the next middleware/view
-  const response = await next();
+    // Forward request (or a modified Request) to the next middleware/view
+    const response = await this.getResponse(request);
 
-  // After: do something with the response
-  console.log(`Outgoing: ${response.status}`);
+    const duration = performance.now() - start;
+    const headers = new Headers(response.headers);
+    headers.set("X-Response-Time", `${duration.toFixed(2)}ms`);
 
-  return response;
-};
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  }
+}
 ```
 
-## Using Middleware
+## Configuring `MIDDLEWARE`
 
-Middleware is configured in your settings file via the `createMiddleware`
-factory function, which is picked up by `getHttpApplication()`:
+Register middleware classes in outer-first order via `MIDDLEWARE` in
+`project/settings.ts`:
 
 ```ts
 // project/settings.ts
 import {
+  CommonMiddleware,
   corsMiddleware,
+  CsrfViewMiddleware,
   errorHandlerMiddleware,
   loggingMiddleware,
-} from "@alexi/middleware";
+  SecurityMiddleware,
+} from "@alexi/core/middleware";
+import { SessionMiddleware } from "@alexi/core/sessions";
+import { MessageMiddleware } from "@alexi/core/messages";
+import { AuthenticationMiddleware } from "@alexi/core/auth";
+import { UserModel } from "@myapp/models.ts";
 
-export function createMiddleware({ debug }: { debug: boolean }) {
-  return [
-    loggingMiddleware(),
-    corsMiddleware({ origins: ["http://localhost:5173"] }),
-    errorHandlerMiddleware({ includeStack: debug }),
-  ];
-}
+export const MIDDLEWARE = [
+  SecurityMiddleware,
+  loggingMiddleware(),
+  corsMiddleware({ origins: ["http://localhost:5173"], credentials: true }),
+  SessionMiddleware,
+  CommonMiddleware,
+  CsrfViewMiddleware,
+  AuthenticationMiddleware.configure({ userModel: UserModel }),
+  MessageMiddleware,
+  TimingMiddleware,
+  errorHandlerMiddleware({ includeStack: DEBUG }),
+];
 ```
 
-```ts
-// project/http.ts
-import { getHttpApplication } from "@alexi/core";
+**Middleware execution order matters:**
 
-export default await getHttpApplication();
-```
-
-**Middleware execution order matters!** Middleware is executed in the order you
-specify:
-
-1. Request flows **down** through the middleware stack (first to last)
-2. Response flows **up** through the middleware stack (last to first)
-
-A typical ordering:
-
-1. `loggingMiddleware()` — logs all requests (first, to capture everything)
-2. `corsMiddleware()` — handles CORS headers
-3. `errorHandlerMiddleware()` — catches errors from views (last, to catch all
-   errors)
+1. Requests flow **down** through `MIDDLEWARE` (first to last)
+2. `processView()` hooks run in forward order just before the matched view
+3. `processException()` hooks run in reverse order if the view throws
+4. Responses flow **up** through `MIDDLEWARE` (last to first)
 
 ---
 
 ## Built-in Middleware
 
-### CORS Middleware
+### `SecurityMiddleware`
 
-Handles Cross-Origin Resource Sharing (CORS) headers for browser-based API
-access.
+Enforces `ALLOWED_HOSTS` host-header validation and adds Django-style security
+headers (`Strict-Transport-Security`, `X-Content-Type-Options`,
+`Referrer-Policy`, HTTPS redirect via `SECURE_SSL_REDIRECT`, etc.):
 
 ```ts
-import { corsMiddleware } from "@alexi/middleware";
+import { SecurityMiddleware, securityMiddleware } from "@alexi/core/middleware";
+
+// Reads ALLOWED_HOSTS and SECURE_* settings from @alexi/core/conf
+export const MIDDLEWARE = [SecurityMiddleware];
+
+// Or pass explicit options:
+export const MIDDLEWARE_CUSTOM = [
+  securityMiddleware({
+    allowedHosts: ["example.com", ".example.com"],
+    sslRedirect: true,
+    hstsSeconds: 31536000,
+  }),
+];
 ```
 
-#### Basic Usage
+### `CommonMiddleware`
+
+Implements Django's `APPEND_SLASH` redirect behavior for URLs that match a
+trailing-slash route:
 
 ```ts
-// Allow all origins (development only)
-corsMiddleware();
+import { CommonMiddleware, commonMiddleware } from "@alexi/core/middleware";
 
-// Specific origins
+export const MIDDLEWARE = [CommonMiddleware];
+```
+
+### `CsrfViewMiddleware` & `csrfExempt()`
+
+Protects unsafe HTTP methods (`POST`, `PUT`, `PATCH`, `DELETE`) using
+double-submit CSRF cookie/token validation (paired with `{% csrf_token %}` in
+DTL templates and `csrfContextProcessor` in `TEMPLATES`):
+
+```ts
+import { csrfExempt, CsrfViewMiddleware } from "@alexi/core/middleware";
+
+// Add to MIDDLEWARE
+export const MIDDLEWARE = [CsrfViewMiddleware];
+
+// Exempt a webhook or token-only endpoint
+export const webhookView = csrfExempt(async (request: Request) => {
+  const body = await request.json();
+  return Response.json({ received: true, id: body.id });
+});
+```
+
+### `CorsMiddleware` / `corsMiddleware()`
+
+Handles Cross-Origin Resource Sharing (CORS) headers and `OPTIONS` preflight
+requests:
+
+```ts
+import {
+  AllowAllOriginsCorsMiddleware,
+  corsMiddleware,
+} from "@alexi/core/middleware";
+
+// Specific origins with credentials
 corsMiddleware({
   origins: ["http://localhost:5173", "https://myapp.com"],
   credentials: true,
 });
-```
 
-#### Options
+// Dynamic origin predicate
+corsMiddleware({
+  origins: (origin) => origin.endsWith(".myapp.com"),
+  credentials: true,
+});
+```
 
 | Option              | Type                                                | Default                                                 | Description                               |
 | ------------------- | --------------------------------------------------- | ------------------------------------------------------- | ----------------------------------------- |
@@ -114,160 +175,44 @@ corsMiddleware({
 | `maxAge`            | `number`                                            | `86400`                                                 | Preflight cache duration (seconds)        |
 | `preflightContinue` | `boolean`                                           | `false`                                                 | Continue to next handler after preflight  |
 
-#### Examples
+> **Warning:** Using `origins: "*"` with `credentials: true` is rejected by
+> browsers. List explicit origins when credentials are enabled.
 
-**Multiple specific origins:**
+### `LoggingMiddleware` / `loggingMiddleware()`
 
-```ts
-corsMiddleware({
-  origins: [
-    "http://localhost:3000",
-    "http://localhost:5173",
-    "https://app.example.com",
-  ],
-  credentials: true,
-});
-```
-
-**Dynamic origin validation:**
+Logs incoming requests and outgoing responses with timing information:
 
 ```ts
-corsMiddleware({
-  origins: (origin) => origin.endsWith(".myapp.com"),
-  credentials: true,
-});
-```
+import { LoggingMiddleware, loggingMiddleware } from "@alexi/core/middleware";
 
-**Allow all origins (quick setup):**
-
-```ts
-import { allowAllOriginsMiddleware } from "@alexi/middleware";
-
-// Pre-configured middleware that allows all origins
-middleware: [allowAllOriginsMiddleware];
-```
-
-> ⚠️ **Warning:** Using `origins: "*"` with `credentials: true` is not allowed
-> by browsers. Use specific origins when credentials are needed.
-
----
-
-### Logging Middleware
-
-Logs incoming requests and outgoing responses with timing information.
-
-```ts
-import { loggingMiddleware } from "@alexi/middleware";
-```
-
-#### Basic Usage
-
-```ts
-// With default options
+// Default options
 loggingMiddleware();
 
-// With custom options
+// Custom options
 loggingMiddleware({
   colors: true,
-  logHeaders: true,
-  skip: (req) => req.url.includes("/health"),
+  logHeaders: false,
+  skip: (req) => new URL(req.url).pathname === "/health/",
 });
 ```
 
-#### Options
+| Option       | Type                            | Default       | Description                     |
+| ------------ | ------------------------------- | ------------- | ------------------------------- |
+| `colors`     | `boolean`                       | `true`        | Enable colored terminal output  |
+| `logHeaders` | `boolean`                       | `false`       | Log request headers             |
+| `logger`     | `(message: string) => void`     | `console.log` | Custom log function             |
+| `skip`       | `(request: Request) => boolean` | `undefined`   | Skip logging for matching paths |
 
-| Option       | Type                            | Default       | Description                       |
-| ------------ | ------------------------------- | ------------- | --------------------------------- |
-| `colors`     | `boolean`                       | `true`        | Enable colored terminal output    |
-| `logHeaders` | `boolean`                       | `false`       | Log request headers               |
-| `logger`     | `(message: string) => void`     | `console.log` | Custom log function               |
-| `skip`       | `(request: Request) => boolean` | `undefined`   | Skip logging for certain requests |
+### `ErrorHandlerMiddleware` / `errorHandlerMiddleware()`
 
-#### Output Example
-
-With colors enabled:
-
-```
-→ GET /api/tasks/
-← 200 OK (12ms)
-→ POST /api/tasks/
-← 201 Created (45ms)
-→ GET /api/tasks/999/
-← 404 Not Found (3ms)
-```
-
-#### Examples
-
-**Skip health check endpoints:**
-
-```ts
-loggingMiddleware({
-  skip: (request) => {
-    const url = new URL(request.url);
-    return url.pathname === "/health" || url.pathname === "/ready";
-  },
-});
-```
-
-**Custom logger:**
-
-```ts
-loggingMiddleware({
-  logger: (message) => {
-    // Send to external logging service
-    myLoggingService.log(message);
-  },
-});
-```
-
-**Simple logging (pre-configured):**
-
-```ts
-import { simpleLoggingMiddleware } from "@alexi/middleware";
-
-// Pre-configured middleware with default options
-middleware: [simpleLoggingMiddleware];
-```
-
----
-
-### Error Handler Middleware
-
-Catches errors thrown by views and returns appropriate JSON error responses.
-
-```ts
-import { errorHandlerMiddleware } from "@alexi/middleware";
-```
-
-#### Basic Usage
-
-```ts
-// Production (no stack traces)
-errorHandlerMiddleware();
-
-// Development (with stack traces)
-errorHandlerMiddleware({
-  includeStack: true,
-});
-```
-
-#### Options
-
-| Option         | Type                                         | Default             | Description                       |
-| -------------- | -------------------------------------------- | ------------------- | --------------------------------- |
-| `includeStack` | `boolean`                                    | `false`             | Include stack traces in responses |
-| `logger`       | `(error: unknown, request: Request) => void` | `console.error`     | Custom error logger               |
-| `formatError`  | `(error, request, options) => Response`      | (default formatter) | Custom response formatter         |
-
-#### HTTP Error Classes
-
-The middleware module provides pre-built error classes that map to HTTP status
-codes:
+Catches uncaught errors (including `HttpError` subclasses and `Http404`) and
+formats JSON error responses:
 
 ```ts
 import {
   BadRequestError, // 400
   ConflictError, // 409
+  errorHandlerMiddleware,
   ForbiddenError, // 403
   HttpError, // Base class (custom status)
   InternalServerError, // 500
@@ -275,19 +220,22 @@ import {
   NotFoundError, // 404
   UnauthorizedError, // 401
   ValidationError, // 422
-} from "@alexi/middleware";
+} from "@alexi/core/middleware";
+
+// In settings.ts
+errorHandlerMiddleware({ includeStack: DEBUG });
 ```
 
-**Using error classes in views:**
+**Using HTTP error classes in views:**
 
 ```ts
-import { NotFoundError, ValidationError } from "@alexi/middleware";
+import { NotFoundError, ValidationError } from "@alexi/core/middleware";
 
-async function getTask(
-  request: Request,
-  params: { id: string },
+export async function getTask(
+  _request: Request,
+  params: Record<string, string>,
 ): Promise<Response> {
-  const task = await TaskModel.objects.filter({ id: parseInt(params.id) })
+  const task = await TaskModel.objects.filter({ id: Number(params.id) })
     .first();
 
   if (!task) {
@@ -296,436 +244,167 @@ async function getTask(
 
   return Response.json(task);
 }
-
-async function createTask(request: Request): Promise<Response> {
-  const data = await request.json();
-
-  if (!data.title) {
-    throw new ValidationError("Title is required", {
-      field: "title",
-      code: "required",
-    });
-  }
-
-  const task = await TaskModel.objects.create(data);
-  return Response.json(task, { status: 201 });
-}
 ```
 
-**Error response format:**
+### Companion Core Middleware
 
-```json
-{
-  "error": "Task 999 not found",
-  "details": { "id": 999 }
-}
-```
-
-With `includeStack: true`:
-
-```json
-{
-  "error": "Task 999 not found",
-  "details": { "id": 999 },
-  "stack": "NotFoundError: Task 999 not found\n    at getTask ..."
-}
-```
-
-#### Pre-configured Handlers
-
-```ts
-import { debugErrorHandler, simpleErrorHandler } from "@alexi/middleware";
-
-// Production: no stack traces
-middleware: [simpleErrorHandler];
-
-// Development: with stack traces
-middleware: [debugErrorHandler];
-```
-
-#### Custom Error Formatting
-
-```ts
-errorHandlerMiddleware({
-  formatError: (error, request, options) => {
-    const isHttpError = error instanceof HttpError;
-
-    return Response.json({
-      success: false,
-      error: {
-        code: isHttpError ? error.name : "INTERNAL_ERROR",
-        message: error instanceof Error ? error.message : "Unknown error",
-        timestamp: new Date().toISOString(),
-      },
-    }, {
-      status: isHttpError ? error.status : 500,
-    });
-  },
-});
-```
+- **`SessionMiddleware`** (`@alexi/core/sessions`) — Attaches session state to
+  `RequestContext` and persists `Set-Cookie` on response.
+- **`AuthenticationMiddleware`** (`@alexi/core/auth`) — Resolves authenticated
+  users from sessions or verified JWTs and attaches them to `RequestContext`.
+- **`MessageMiddleware`** (`@alexi/core/messages`) — Attaches flash-message
+  storage to `RequestContext`.
+- **`StaticFilesMiddleware` & `MediaFilesMiddleware`**
+  (`@alexi/core/staticfiles`) — Serve static and media files in development.
+- **`CacheMiddleware`** (`@alexi/core/cache`) — Per-site HTTP response caching.
 
 ---
 
 ## Creating Custom Middleware
 
-### Basic Pattern
+### Using `BaseMiddleware`, `RequestContext`, `processView` & `processException`
 
 ```ts
-import type { Middleware, NextFunction } from "@alexi/middleware";
+import { BaseMiddleware } from "@alexi/core/middleware";
+import type { MiddlewareClass, NextFunction } from "@alexi/core/middleware";
+import { getRequestContext, setRequestContext } from "@alexi/core/http";
 
-const myMiddleware: Middleware = async (
-  request: Request,
-  next: NextFunction,
-): Promise<Response> => {
-  // 1. Pre-processing (before view)
-
-  // 2. Call next middleware/view
-  const response = await next();
-
-  // 3. Post-processing (after view)
-
-  return response;
-};
-```
-
-### Authentication Middleware
-
-```ts
-import type { Middleware } from "@alexi/middleware";
-import { UnauthorizedError } from "@alexi/middleware";
-import { verifyToken } from "@alexi/auth";
-
-const authMiddleware: Middleware = async (request, next) => {
-  // Skip auth for public routes
-  const url = new URL(request.url);
-  const publicPaths = ["/api/auth/login", "/api/auth/register", "/health"];
-
-  if (publicPaths.includes(url.pathname)) {
-    return next();
-  }
-
-  // Check for Authorization header
-  const authHeader = request.headers.get("Authorization");
-
-  if (!authHeader?.startsWith("Bearer ")) {
-    throw new UnauthorizedError("Missing or invalid Authorization header");
-  }
-
-  const token = authHeader.slice(7);
-
-  try {
-    const payload = await verifyToken(token);
-    // Attach user info to request (using headers as a workaround)
-    const headers = new Headers(request.headers);
-    headers.set("X-User-Id", String(payload.userId));
-    headers.set("X-User-Email", payload.email);
-
-    const authenticatedRequest = new Request(request.url, {
-      method: request.method,
-      headers,
-      body: request.body,
-    });
-
-    return next(); // Note: request modification requires more advanced patterns
-  } catch {
-    throw new UnauthorizedError("Invalid or expired token");
-  }
-};
-```
-
-### Rate Limiting Middleware
-
-```ts
-import type { Middleware } from "@alexi/middleware";
-
-interface RateLimitOptions {
-  windowMs: number; // Time window in milliseconds
-  maxRequests: number; // Max requests per window
-}
-
-function rateLimitMiddleware(options: RateLimitOptions): Middleware {
-  const { windowMs, maxRequests } = options;
-  const requests = new Map<string, { count: number; resetAt: number }>();
-
-  return async (request, next) => {
-    const ip = request.headers.get("X-Forwarded-For") || "unknown";
-    const now = Date.now();
-
-    let record = requests.get(ip);
-
-    if (!record || now > record.resetAt) {
-      record = { count: 0, resetAt: now + windowMs };
-      requests.set(ip, record);
-    }
-
-    record.count++;
-
-    if (record.count > maxRequests) {
-      return Response.json(
-        { error: "Too many requests" },
-        {
-          status: 429,
-          headers: {
-            "Retry-After": String(Math.ceil((record.resetAt - now) / 1000)),
-          },
-        },
-      );
-    }
-
-    const response = await next();
-
-    // Add rate limit headers
+export class AuditMiddleware extends BaseMiddleware {
+  override async call(request: Request): Promise<Response> {
+    setRequestContext(request, { requestId: crypto.randomUUID() });
+    const response = await this.getResponse(request);
+    const { requestId } = getRequestContext(request);
     const headers = new Headers(response.headers);
-    headers.set("X-RateLimit-Limit", String(maxRequests));
-    headers.set("X-RateLimit-Remaining", String(maxRequests - record.count));
-    headers.set("X-RateLimit-Reset", String(Math.ceil(record.resetAt / 1000)));
-
+    headers.set("X-Request-Id", String(requestId));
     return new Response(response.body, {
       status: response.status,
       statusText: response.statusText,
       headers,
     });
-  };
+  }
+
+  override processView(
+    _request: Request,
+    _view: (
+      req: Request,
+      params: Record<string, string>,
+    ) => Response | Promise<Response>,
+    _params: Record<string, string>,
+  ): Response | null {
+    // Return a Response to short-circuit view execution, or null to continue
+    return null;
+  }
+
+  override processException(
+    _request: Request,
+    exception: unknown,
+  ): Response | null {
+    // Return a Response to handle the error, or null for default handling
+    console.error("Unhandled view exception:", exception);
+    return null;
+  }
+}
+```
+
+### Parameterized Middleware Factory
+
+Create configurable middleware classes by returning a `BaseMiddleware` subclass
+from a factory function:
+
+```ts
+import { BaseMiddleware } from "@alexi/core/middleware";
+import type { MiddlewareClass, NextFunction } from "@alexi/core/middleware";
+
+export interface RateLimitOptions {
+  windowMs: number;
+  maxRequests: number;
 }
 
-// Usage
-rateLimitMiddleware({
-  windowMs: 60 * 1000, // 1 minute
-  maxRequests: 100, // 100 requests per minute
-});
-```
+export function rateLimitMiddleware(
+  options: RateLimitOptions,
+): MiddlewareClass {
+  const { windowMs, maxRequests } = options;
 
-### Request Timing Middleware
+  return class RateLimitMiddleware extends BaseMiddleware {
+    // Safe: shared across requests inside a single startup-instantiated instance
+    private readonly buckets = new Map<
+      string,
+      { count: number; resetAt: number }
+    >();
 
-```ts
-import type { Middleware } from "@alexi/middleware";
-
-const timingMiddleware: Middleware = async (request, next) => {
-  const start = performance.now();
-
-  const response = await next();
-
-  const duration = performance.now() - start;
-
-  // Add timing header
-  const headers = new Headers(response.headers);
-  headers.set("X-Response-Time", `${duration.toFixed(2)}ms`);
-  headers.set("Server-Timing", `total;dur=${duration.toFixed(2)}`);
-
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
-};
-```
-
-### Conditional Middleware
-
-```ts
-import type { Middleware } from "@alexi/middleware";
-
-/**
- * Apply middleware only when condition is met
- */
-function conditionalMiddleware(
-  condition: (request: Request) => boolean,
-  middleware: Middleware,
-): Middleware {
-  return async (request, next) => {
-    if (condition(request)) {
-      return middleware(request, next);
+    constructor(getResponse: NextFunction) {
+      super(getResponse);
     }
-    return next();
+
+    override async call(request: Request): Promise<Response> {
+      const ip = request.headers.get("X-Forwarded-For") ?? "unknown";
+      const now = Date.now();
+      let record = this.buckets.get(ip);
+
+      if (!record || now > record.resetAt) {
+        record = { count: 0, resetAt: now + windowMs };
+        this.buckets.set(ip, record);
+      }
+
+      record.count++;
+
+      if (record.count > maxRequests) {
+        return Response.json(
+          { error: "Too many requests" },
+          {
+            status: 429,
+            headers: {
+              "Retry-After": String(Math.ceil((record.resetAt - now) / 1000)),
+            },
+          },
+        );
+      }
+
+      const response = await this.getResponse(request);
+      const headers = new Headers(response.headers);
+      headers.set("X-RateLimit-Limit", String(maxRequests));
+      headers.set("X-RateLimit-Remaining", String(maxRequests - record.count));
+      return new Response(response.body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      });
+    }
   };
 }
+```
 
-// Usage: only apply auth to /api/ routes
-conditionalMiddleware(
-  (request) => new URL(request.url).pathname.startsWith("/api/"),
-  authMiddleware,
-);
+### Propagating a Modified `Request`
+
+Because `this.getResponse(request)` accepts a `Request` argument, middleware can
+construct and forward a modified `Request` to downstream handlers:
+
+```ts
+export class NormalizeHeaderMiddleware extends BaseMiddleware {
+  override async call(request: Request): Promise<Response> {
+    const headers = new Headers(request.headers);
+    headers.set("X-Normalized", "1");
+
+    const modified = new Request(request, { headers });
+    return await this.getResponse(modified);
+  }
+}
 ```
 
 ---
 
-## Middleware Best Practices
+## Best Practices
 
-### 1. Order Matters
-
-Place middleware in the correct order:
-
-```ts
-middleware: [
-  // 1. Logging (first - to log everything)
-  loggingMiddleware(),
-
-  // 2. Error handling (early - to catch errors from all middleware)
-  errorHandlerMiddleware(),
-
-  // 3. CORS (before auth - preflight requests don't have auth)
-  corsMiddleware({ origins: ["http://localhost:5173"] }),
-
-  // 4. Rate limiting (before expensive operations)
-  rateLimitMiddleware({ windowMs: 60000, maxRequests: 100 }),
-
-  // 5. Authentication (after CORS, before views)
-  authMiddleware,
-  // 6. Other middleware...
-];
-```
-
-### 2. Always Call `next()` or Return a Response
-
-Every middleware must either:
-
-- Call `next()` and return its response
-- Return a response directly (short-circuit)
-
-```ts
-// ❌ Wrong - no return
-const badMiddleware: Middleware = async (request, next) => {
-  await next(); // Missing return!
-};
-
-// ✅ Correct
-const goodMiddleware: Middleware = async (request, next) => {
-  return next();
-};
-
-// ✅ Correct - short-circuit
-const authMiddleware: Middleware = async (request, next) => {
-  if (!isAuthenticated(request)) {
-    return new Response("Unauthorized", { status: 401 });
-  }
-  return next();
-};
-```
-
-### 3. Handle Errors Gracefully
-
-Don't let middleware errors crash the server:
-
-```ts
-const safeMiddleware: Middleware = async (request, next) => {
-  try {
-    // Middleware logic that might fail
-    await someOperation();
-  } catch (error) {
-    console.error("Middleware error:", error);
-    // Continue anyway (or return error response)
-  }
-
-  return next();
-};
-```
-
-### 4. Keep Middleware Focused
-
-Each middleware should do one thing well:
-
-```ts
-// ❌ Wrong - too many responsibilities
-const doEverythingMiddleware = ...
-
-// ✅ Correct - separate concerns
-middleware: [
-  loggingMiddleware(),
-  corsMiddleware(),
-  authMiddleware,
-  rateLimitMiddleware(),
-]
-```
-
----
-
-## API Reference
-
-### Types
-
-```ts
-/**
- * Next function to call the next middleware or view
- */
-type NextFunction = () => Promise<Response>;
-
-/**
- * Middleware function signature
- */
-type Middleware = (
-  request: Request,
-  next: NextFunction,
-) => Promise<Response>;
-```
-
-### CORS Middleware
-
-```ts
-interface CorsOptions {
-  origins?: string | string[] | ((origin: string) => boolean);
-  methods?: string[];
-  allowedHeaders?: string[];
-  exposedHeaders?: string[];
-  credentials?: boolean;
-  maxAge?: number;
-  preflightContinue?: boolean;
-}
-
-function corsMiddleware(options?: CorsOptions): Middleware;
-const allowAllOriginsMiddleware: Middleware;
-```
-
-### Logging Middleware
-
-```ts
-interface LoggingOptions {
-  colors?: boolean;
-  logHeaders?: boolean;
-  logger?: (message: string) => void;
-  skip?: (request: Request) => boolean;
-}
-
-function loggingMiddleware(options?: LoggingOptions): Middleware;
-const simpleLoggingMiddleware: Middleware;
-```
-
-### Error Handler Middleware
-
-```ts
-interface ErrorHandlerOptions {
-  includeStack?: boolean;
-  logger?: (error: unknown, request: Request) => void;
-  formatError?: (
-    error: unknown,
-    request: Request,
-    options: ErrorHandlerOptions,
-  ) => Response;
-}
-
-function errorHandlerMiddleware(options?: ErrorHandlerOptions): Middleware;
-const simpleErrorHandler: Middleware;
-const debugErrorHandler: Middleware;
-```
-
-### HTTP Error Classes
-
-```ts
-class HttpError extends Error {
-  readonly status: number;
-  readonly details?: Record<string, unknown>;
-  constructor(
-    status: number,
-    message: string,
-    details?: Record<string, unknown>,
-  );
-}
-
-class BadRequestError extends HttpError {/* status: 400 */}
-class UnauthorizedError extends HttpError {/* status: 401 */}
-class ForbiddenError extends HttpError {/* status: 403 */}
-class NotFoundError extends HttpError {/* status: 404 */}
-class MethodNotAllowedError extends HttpError {/* status: 405 */}
-class ConflictError extends HttpError {/* status: 409 */}
-class ValidationError extends HttpError {/* status: 422 */}
-class InternalServerError extends HttpError {/* status: 500 */}
-```
+1. **Extend `BaseMiddleware`** — Always write class-based middleware rather than
+   deprecated function middleware so `processView` and `processException` work
+   consistently.
+2. **Never store per-request state on `this`** — Middleware is instantiated once
+   at startup; store request-scoped state via `setRequestContext(request, ...)`
+   in `@alexi/core/http`.
+3. **Use `AuthenticationMiddleware` from `@alexi/core/auth`** — Prefer the
+   built-in middleware (with cryptographic `verifyToken()`) over hand-rolling
+   JWT header parsing.
+4. **Keep security middleware at the top** — Put `SecurityMiddleware` first,
+   `SessionMiddleware` before `CsrfViewMiddleware` and
+   `AuthenticationMiddleware`, and `errorHandlerMiddleware()` where it wraps
+   downstream errors cleanly.
