@@ -25,29 +25,29 @@ deno run -A jsr:@alexi/create my-project
 
 ## Exported Subpaths
 
-| Subpath                   | Role                                                                                                        |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `@alexi/core`             | Application factories (`getHttpApplication`, `getWorkerApplication`), `setup()`, `Application`, `conf`      |
-| `@alexi/core/conf`        | Single source of truth for framework settings (`settings`, `configureSettings`, `isSettingsConfigured`)     |
-| `@alexi/core/apps`        | Central `AppRegistry` and `AppConfig` two-phase startup (`ready()` hooks)                                   |
-| `@alexi/core/exceptions`  | Core exception hierarchy (`ImproperlyConfigured`, `SuspiciousOperation`, `PermissionDenied`, etc.)          |
-| `@alexi/core/signals`     | Decoupled signal dispatcher (`Signal`, model & request lifecycle signals)                                   |
-| `@alexi/core/http`        | Per-request `WeakMap` context, `HttpResponse`, `JsonResponse`, `StreamingHttpResponse`, cookies & helpers   |
-| `@alexi/core/urls`        | Django-style URL routing (`path`, `rePath`, `include`, `reverse`, path converters)                          |
-| `@alexi/core/middleware`  | `BaseMiddleware`, CSRF, CORS, security headers, logging, error handling, and GZip middleware                |
-| `@alexi/core/management`  | Server-only CLI framework (`BaseCommand`, `getCliApplication`, `runserver`, `startapp`, `check`, etc.)      |
-| `@alexi/core/db`          | ORM (`Model`, `Manager`, `QuerySet`, `Q`, `F`, `atomic()`), migrations, and DenoKV / IndexedDB / REST       |
-| `@alexi/core/views`       | Class-based views (`View`, `TemplateView`, `ListView`, `DetailView`, etc.), DTL engine, SSE & WebSockets    |
-| `@alexi/core/forms`       | Form and `ModelForm` validation, cleaning, and field definitions                                            |
-| `@alexi/core/mail`        | Email sending (`EmailMessage`, `sendMail`) with SMTP, console, file, memory, and dummy backends             |
-| `@alexi/core/storage`     | File storage abstraction (`STORAGES`) with Filesystem, Memory, S3, and Firebase backends                    |
-| `@alexi/core/cache`       | Pluggable caching (`CACHES`) with in-memory, DenoKV, file, and dummy cache backends                         |
-| `@alexi/core/auth`        | Users, password hashing, JWT verification, permissions, `AuthenticationMiddleware`, `createsuperuser`       |
-| `@alexi/core/sessions`    | Cookie and backend-persisted session middleware and stores                                                  |
-| `@alexi/core/messages`    | Request-scoped flash messages framework (`messages.success`, `messages.error`, template integration)        |
-| `@alexi/core/admin`       | Auto-generated Admin site (`admin.site`, `ModelAdmin`, `TabularInline`, `StackedInline`, autodiscovery)     |
-| `@alexi/core/staticfiles` | Static file finders, `StaticFilesStorage`, `staticFilesMiddleware`, `mediaFilesMiddleware`, `collectstatic` |
-| `@alexi/core/test`        | Testing utilities and Django-style `TestClient`                                                             |
+| Subpath                   | Role                                                                                                            |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `@alexi/core`             | Application factories (`getHttpApplication`, `getWorkerApplication`), `setup()`, `Application`, `conf`          |
+| `@alexi/core/conf`        | Single source of truth for framework settings (`settings`, `configureSettings`, `isSettingsConfigured`)         |
+| `@alexi/core/apps`        | Central `AppRegistry` and `AppConfig` two-phase startup (`ready()` hooks)                                       |
+| `@alexi/core/exceptions`  | Core exception hierarchy (`ImproperlyConfigured`, `SuspiciousOperation`, `PermissionDenied`, etc.)              |
+| `@alexi/core/signals`     | Decoupled signal dispatcher (`Signal`, model & request lifecycle signals)                                       |
+| `@alexi/core/http`        | Per-request `WeakMap` context, `HttpResponse`, `JsonResponse`, `EventStreamResponse` / `sseResponse`, shortcuts |
+| `@alexi/core/urls`        | Django-style URL routing (`path`, `rePath`, `include`, `reverse`, path converters)                              |
+| `@alexi/core/middleware`  | `BaseMiddleware`, CSRF, CORS, security headers, logging, error handling, and `CommonMiddleware`                 |
+| `@alexi/core/management`  | Server-only CLI framework (`BaseCommand`, `getCliApplication`, `runserver`, `startapp`, `check`, etc.)          |
+| `@alexi/core/db`          | ORM (`Model`, `Manager`, `QuerySet`, `Q`, `F`, `atomic()`), migrations, and DenoKV / IndexedDB / REST           |
+| `@alexi/core/views`       | Class-based views (`View`, `TemplateView`, `ListView`, `DetailView`, etc.), DTL engine, and `WebSocketView`     |
+| `@alexi/core/forms`       | Form and `ModelForm` validation, cleaning, and field definitions                                                |
+| `@alexi/core/mail`        | Email sending (`EmailMessage`, `sendMail`) with SMTP, console, file, memory, and dummy backends                 |
+| `@alexi/core/storage`     | File storage abstraction (`STORAGES`) with Filesystem, Memory, S3, and Firebase backends                        |
+| `@alexi/core/cache`       | Pluggable caching (`CACHES`) with `MemoryCache`, `DenoKVCache`, and `DummyCache` backends                       |
+| `@alexi/core/auth`        | Users, password hashing, JWT verification, permissions, `AuthenticationMiddleware`, `createsuperuser`           |
+| `@alexi/core/sessions`    | Cookie and backend-persisted session middleware and stores                                                      |
+| `@alexi/core/messages`    | Request-scoped flash messages framework (`messages.success`, `messages.error`, template integration)            |
+| `@alexi/core/admin`       | Auto-generated Admin site (`admin.site`, `ModelAdmin`, `TabularInline`, `StackedInline`, autodiscovery)         |
+| `@alexi/core/staticfiles` | Static file finders, `StaticFilesStorage`, `staticFilesMiddleware`, `mediaFilesMiddleware`, `collectstatic`     |
+| `@alexi/core/test`        | Testing utilities and Django-style `TestClient`                                                                 |
 
 > **Additional nested subpaths** are also exported for tree-shaking specific
 > backends and utilities, including `@alexi/core/db/backends/denokv`,
