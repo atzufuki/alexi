@@ -100,7 +100,8 @@ opt-in packages your project actually uses.
 If you are migrating before `0.60.0` is published on JSR (or testing against
 local framework changes), use Deno 2's
 [`"links"`](https://docs.deno.com/runtime/fundamentals/configuration/#links)
-option in your project's `deno.jsonc` pointing to a local checkout of `alexi`:
+option in your project's `deno.jsonc` pointing to a local checkout of `alexi`,
+with **unversioned** JSR specifiers:
 
 ```jsonc
 {
@@ -108,12 +109,21 @@ option in your project's `deno.jsonc` pointing to a local checkout of `alexi`:
     "../alexi"
   ],
   "imports": {
-    "@alexi/core": "jsr:@alexi/core@^0.60.0",
-    "@alexi/restframework": "jsr:@alexi/restframework@^0.60.0",
-    "@alexi/bundler": "jsr:@alexi/bundler@^0.60.0"
+    "@alexi/core": "jsr:@alexi/core",
+    "@alexi/restframework": "jsr:@alexi/restframework",
+    "@alexi/bundler": "jsr:@alexi/bundler"
   }
 }
 ```
+
+> **Important:** Deno only resolves a linked local package when the import's
+> version constraint matches the `"version"` declared in the local checkout's
+> `deno.jsonc` (or when no version constraint is specified). Before `0.60.0` is
+> cut, the `develop` checkout still carries `"version": "0.53.6"`, so writing
+> `jsr:@alexi/core@^0.60.0` causes Deno to ignore `"links"` and fail against
+> JSR. Use unversioned `jsr:@alexi/*` (or a constraint matching the local
+> checkout version, such as `^0.53.6`) while linked, and switch to `^0.60.0`
+> once you remove `"links"` after publication.
 
 Deno resolves workspace members (`@alexi/core`, `@alexi/restframework`,
 `@alexi/db-postgres`, `@alexi/db-sqlite`, `@alexi/bundler`) directly from your

@@ -542,11 +542,12 @@ The app must export these from its main module:
 
 ```ts
 // src/myapp/mod.ts
-import type { AppConfig } from "@alexi/types";
+import type { AppConfig } from "@alexi/core/apps";
 
 export const MyappConfig: AppConfig = {
   name: "myapp",
   verboseName: "My Application",
+  appPath: new URL("./", import.meta.url).href,
 };
 
 export * from "./commands/mod.ts";
@@ -577,7 +578,7 @@ await cli.execute(Deno.args);
 
 ```ts
 import {
-  alexi_management_commands,
+  alexiManagementCommands,
   getCliApplication,
 } from "@alexi/core/management";
 
@@ -589,7 +590,7 @@ await cli.execute(Deno.args);
 const manage = await getCliApplication({
   programName: "manage.ts",
   title: "Alexi Management Commands",
-  commands: alexi_management_commands,
+  commands: alexiManagementCommands,
 });
 await manage.execute(Deno.args);
 
@@ -657,7 +658,8 @@ import type {
   CommandResult,
   IArgumentParser,
 } from "@alexi/core/management";
-import { setup } from "@alexi/db";
+import { setup } from "@alexi/core";
+import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
 import { TaskModel, UserModel } from "../models.ts";
 
 export class SeedCommand extends BaseCommand {
@@ -702,7 +704,9 @@ export class SeedCommand extends BaseCommand {
     try {
       // Initialize database
       await setup({
-        database: { engine: "denokv", name: "myapp" },
+        DATABASES: {
+          default: new DenoKVBackend({ name: "myapp" }),
+        },
       });
 
       // Clear existing data if requested

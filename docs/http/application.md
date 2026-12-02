@@ -65,32 +65,48 @@ export const ROOT_URLCONF = () => import("@my-project/urls.ts");
 List named `AppConfig` exports directly — no factory functions:
 
 ```typescript
-import { DbConfig } from "@alexi/db";
-import { AuthConfig } from "@alexi/auth";
+import { DbConfig } from "@alexi/core/db";
+import { AuthConfig } from "@alexi/core/auth";
+import { AdminConfig } from "@alexi/core/admin";
+import { SessionsConfig } from "@alexi/core/sessions";
+import { StaticfilesConfig } from "@alexi/core/staticfiles";
 import { MyProjectConfig } from "@my-project/mod.ts";
 
 export const INSTALLED_APPS = [
+  StaticfilesConfig,
   DbConfig,
+  SessionsConfig,
   AuthConfig,
+  AdminConfig,
   MyProjectConfig,
 ];
 ```
 
 ### MIDDLEWARE
 
-Middleware instances are listed in outer-first order (same as Django):
+Middleware classes are instantiated once at startup and listed in outer-first
+order (same as Django):
 
 ```typescript
-import { AuthConfig, AuthenticationMiddleware } from "@alexi/auth";
+import { AuthenticationMiddleware } from "@alexi/core/auth";
 import {
+  CommonMiddleware,
   corsMiddleware,
+  CsrfViewMiddleware,
   errorHandlerMiddleware,
   loggingMiddleware,
-} from "@alexi/middleware";
+  SecurityMiddleware,
+} from "@alexi/core/middleware";
+import { SessionMiddleware } from "@alexi/core/sessions";
+import { UserModel } from "@my-project/models.ts";
 
 export const MIDDLEWARE = [
+  SecurityMiddleware,
   loggingMiddleware(),
   corsMiddleware({ origins: CORS_ORIGINS }),
+  SessionMiddleware,
+  CommonMiddleware,
+  CsrfViewMiddleware,
   AuthenticationMiddleware.configure({ userModel: UserModel }),
   errorHandlerMiddleware(),
 ];

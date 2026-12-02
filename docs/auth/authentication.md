@@ -1,258 +1,258 @@
 # Authentication
 
-Alexi provides JWT-based authentication through the REST backend, similar to
-Django REST Framework's token authentication.
+Alexi provides Django-aligned authentication across server and client layers:
 
-## Overview
+- **`@alexi/core/auth`** — `AuthConfig`, `AbstractUser`,
+  `AuthenticationMiddleware`, `loginRequired`, `permissionRequired`,
+  `getRequestUser`, `getRequestUserInstance`, `login`, `logout`,
+  `SessionAuthentication`
+- **`@alexi/core/auth/jwt`** — Cryptographic HS256 JWT helpers
+  (`createTokenPair`, `verifyToken`, `decodeToken`, `getSecretKey`)
+- **`@alexi/core/http`** — Unified per-request context (`getRequestContext`,
+  `setRequestContext`)
+- **`@alexi/core/db/backends/rest`** — Client-side `RestBackend` JWT login,
+  auto-refresh, and profile management
 
-Authentication in Alexi is handled by the `RestBackend` class, which provides:
+## 1. User Model (`AbstractUser`)
 
-- JWT token management (access + refresh tokens)
-- Login/logout/register flows
-- Automatic token refresh
-- User profile management
-- Password change
-
-## Setup
-
-### Backend Configuration
-
-Configure authentication endpoints when creating the REST backend:
+Extend `AbstractUser` from `@alexi/core/auth` (or `@alexi/core/auth/models`) to
+define your project's user model, and register it in `AUTH_USER_MODEL`:
 
 ```typescript
-import { RestBackend } from "@alexi/db/backends/rest";
+// src/accounts/models.ts
+import { AbstractUser } from "@alexi/core/auth";
+import { CharField, Manager } from "@alexi/core/db";
 
-const backend = new RestBackend({
-  apiUrl: "http://localhost:8000/api",
-  tokenStorageKey: "myapp_auth_tokens", // LocalStorage key
-  authEndpoints: {
-    login: "/auth/login/",
-    register: "/auth/register/",
-    refresh: "/auth/refresh/",
-    logout: "/auth/logout/",
-    me: "/auth/me/",
-    changePassword: "/auth/change-password/",
+export class UserModel extends AbstractUser {
+  firstName = new CharField({ maxLength: 100, blank: true, default: "" });
+  lastName = new CharField({ maxLength: 100, blank: true, default: "" });
+
+  static objects = new Manager(UserModel);
+  static override meta = {
+    dbTable: "users",
+  };
+}
+```
+
+```typescript
+// project/settings.ts
+import { AuthConfig, AuthenticationMiddleware } from "@alexi/core/auth";
+import { SessionMiddleware, SessionsConfig } from "@alexi/core/sessions";
+import { CsrfViewMiddleware } from "@alexi/core/middleware";
+import { UserModel } from "@accounts/models.ts";
+
+export const SECRET_KEY = Deno.env.get("SECRET_KEY") ?? "dev-secret-change-me";
+export const AUTH_USER_MODEL = UserModel;
+
+export const INSTALLED_APPS = [
+  SessionsConfig,
+  AuthConfig,
+  // ... your apps
+];
+
+export const MIDDLEWARE = [
+  SessionMiddleware,
+  CsrfViewMiddleware,
+  AuthenticationMiddleware.configure({ userModel: UserModel }),
+];
+```
+
+`AbstractUser` provides PBKDF2 password hashing via
+`await user.setPassword(...)` and `await user.verifyPassword(...)`, plus
+`email`, `password`, `isActive`, `isStaff`, `isAdmin`, `dateJoined`, and
+`lastLogin`.
+
+## 2. Cryptographic JWT Utilities (`@alexi/core/auth/jwt`)
+
+Issue and verify signed HS256 access and refresh tokens using
+`@alexi/core/auth/jwt` (also re-exported from `@alexi/core/auth`):
+
+```typescript
+import {
+  createTokenPair,
+  getSecretKey,
+  verifyToken,
+} from "@alexi/core/auth/jwt";
+
+// Issue a signed access + refresh token pair.
+// Automatically stamps tokenType: "access" | "refresh" and reads SECRET_KEY
+// from @alexi/core/conf (falling back to Deno.env.get("SECRET_KEY")).
+const tokens = await createTokenPair(
+  user.id.get(),
+  user.email.get(),
+  user.isAdmin.get(),
+);
+// → { accessToken, refreshToken, expiresAt }
+
+// Verify an access token cryptographically (rejects invalid signatures,
+// expired tokens, and refresh tokens).
+const payload = await verifyToken(tokens.accessToken);
+if (!payload) {
+  return Response.json({ error: "Unauthorized" }, { status: 401 });
+}
+```
+
+### Security Guarantee: No Unverified Fallback on Servers
+
+On the server, `verifyToken()`, `AuthenticationMiddleware`, `loginRequired()`,
+and `permissionRequired()` **always verify JWT signatures cryptographically**
+using `SECRET_KEY`. There is no silent fallback to unverified decoding.
+
+#### Service Worker / Browser-Only `decodeOnly` Opt-In
+
+In a browser Service Worker where `SECRET_KEY` is intentionally absent and the
+worker only reads claims locally for offline UX, you must opt in explicitly with
+`decodeOnly: true`:
+
+```typescript
+// Service Worker settings ONLY — never enable decodeOnly on a server
+import { AuthenticationMiddleware } from "@alexi/core/auth";
+import { UserModel } from "@accounts/models.ts";
+
+export const MIDDLEWARE = [
+  AuthenticationMiddleware.configure({
+    userModel: UserModel,
+    fromJWT: (payload) => UserModel.fromJWT(payload),
+    decodeOnly: true,
+  }),
+];
+```
+
+## 3. Unified `RequestContext` & `AuthenticationMiddleware`
+
+All per-request state (`user`, `userInstance`, `session`, `messages`, and custom
+metadata) is stored in a single unified `WeakMap<Request, RequestContext>` in
+`@alexi/core/http`.
+
+`AuthenticationMiddleware` runs on every request, checks session authentication
+and `Authorization: Bearer <token>` headers, and populates `RequestContext`
+without rejecting anonymous requests:
+
+```typescript
+import { getRequestContext, setRequestContext } from "@alexi/core/http";
+import {
+  getRequestUser,
+  getRequestUserInstance,
+  loginRequired,
+  permissionRequired,
+} from "@alexi/core/auth";
+import type { UserModel } from "@accounts/models.ts";
+
+// Protect a view — requires an authenticated user
+export const profileView = loginRequired(async (request, _params) => {
+  const user = getRequestUser(request)!;
+  const ormUser = getRequestUserInstance<UserModel>(request);
+  const ctx = getRequestContext(request);
+
+  return Response.json({
+    id: user.id,
+    email: user.email,
+    firstName: ormUser?.firstName.get(),
+    tenantId: ctx.tenantId,
+  });
+});
+
+// Protect an admin-only view
+export const adminStatsView = permissionRequired(
+  (user) => user.isAdmin === true,
+  async (_request, _params) => {
+    return Response.json({ status: "ok" });
   },
-});
+);
 ```
 
-### Default Endpoints
+## 4. Session Authentication (`login`, `logout`, `SessionAuthentication`)
 
-If not specified, these defaults are used:
-
-| Endpoint         | Default Path             |
-| ---------------- | ------------------------ |
-| `login`          | `/auth/login/`           |
-| `register`       | `/auth/register/`        |
-| `refresh`        | `/auth/refresh/`         |
-| `logout`         | `/auth/logout/`          |
-| `me`             | `/auth/me/`              |
-| `changePassword` | `/auth/change-password/` |
-
-## Login
+For browser-facing HTML views and Django-style cookie sessions, use `login()`,
+`logout()`, and `SessionAuthentication` from `@alexi/core/auth` (backed by
+`@alexi/core/sessions` — see [Sessions](./../core/sessions.md)):
 
 ```typescript
-import { getBackendByName } from "@alexi/db";
+import { login, logout, SessionAuthentication } from "@alexi/core/auth";
+import { UserModel } from "@accounts/models.ts";
 
-const backend = getBackendByName("api") as RestBackend;
+export async function loginView(request: Request): Promise<Response> {
+  const form = await request.formData();
+  const email = String(form.get("email") ?? "");
+  const password = String(form.get("password") ?? "");
 
-try {
-  const { user, tokens } = await backend.login({
-    email: "user@example.com",
-    password: "secretpassword",
-  });
-
-  console.log("Logged in as:", user.email);
-  console.log("User ID:", user.id);
-} catch (error) {
-  if (error instanceof RestApiError) {
-    if (error.status === 401) {
-      console.error("Invalid credentials");
-    } else {
-      console.error("Login failed:", error.message);
-    }
+  const user = await UserModel.objects.filter({ email }).first();
+  if (!user || !(await user.verifyPassword(password))) {
+    return new Response("Invalid credentials", { status: 401 });
   }
+
+  // Rotates session key (session-fixation protection), stores auth hash,
+  // and immediately populates RequestContext.user.
+  await login(request, user);
+  return Response.redirect(new URL("/dashboard/", request.url), 302);
+}
+
+export async function logoutView(request: Request): Promise<Response> {
+  // Flushes session and clears RequestContext.user
+  await logout(request);
+  return Response.redirect(new URL("/", request.url), 302);
 }
 ```
 
-### Login Response
+`SessionAuthentication` integrates directly with `@alexi/restframework` ViewSets
+and automatically enforces CSRF validation on unsafe HTTP methods (`POST`,
+`PUT`, `PATCH`, `DELETE`):
 
 ```typescript
-interface AuthResponse {
-  user: {
-    id: number;
-    email: string;
-    firstName?: string;
-    lastName?: string;
-    isActive: boolean;
-    isStaff: boolean;
-    isSuperuser: boolean;
-    dateJoined: string;
-    lastLogin?: string;
-  };
-  tokens: {
-    accessToken: string;
-    refreshToken: string;
-    expiresIn?: number; // Seconds until expiration
-    expiresAt?: string; // ISO timestamp
-  };
+import {
+  IsAuthenticated,
+  JWTAuthentication,
+  ModelViewSet,
+  SessionAuthentication,
+} from "@alexi/restframework";
+import { ArticleModel } from "./models.ts";
+import { ArticleSerializer } from "./serializers.ts";
+
+export class ArticleViewSet extends ModelViewSet {
+  override model = ArticleModel;
+  override serializerClass = ArticleSerializer;
+  override authenticationClasses = [SessionAuthentication, JWTAuthentication];
+  override permissionClasses = [IsAuthenticated];
 }
 ```
 
-## Registration
+## 5. Server-Side JWT Auth ViewSet Example
 
 ```typescript
-try {
-  const { user, tokens } = await backend.register({
-    email: "newuser@example.com",
-    password: "secretpassword",
-    firstName: "Jane",
-    lastName: "Doe",
-  });
-
-  console.log("Registered and logged in as:", user.email);
-} catch (error) {
-  if (error instanceof RestApiError) {
-    const body = error.parsedBody();
-    if (body?.errors) {
-      console.error("Validation errors:", body.errors);
-    }
-  }
-}
-```
-
-## Logout
-
-```typescript
-await backend.logout();
-
-console.log("Logged out");
-console.log("Is authenticated:", backend.isAuthenticated()); // false
-```
-
-## Check Authentication Status
-
-```typescript
-// Check if user is authenticated
-if (backend.isAuthenticated()) {
-  console.log("User is logged in");
-} else {
-  console.log("User is not logged in");
-}
-```
-
-## Get Current User
-
-```typescript
-if (backend.isAuthenticated()) {
-  const user = await backend.getMe();
-
-  console.log("Email:", user.email);
-  console.log("Name:", user.firstName, user.lastName);
-  console.log("Is Staff:", user.isStaff);
-}
-```
-
-## Update User Profile
-
-```typescript
-const updated = await backend.updateMe({
-  firstName: "Jane",
-  lastName: "Smith",
-});
-
-console.log("Updated name:", updated.firstName, updated.lastName);
-```
-
-## Change Password
-
-```typescript
-try {
-  await backend.changePassword("currentPassword", "newPassword");
-  console.log("Password changed successfully");
-} catch (error) {
-  console.error("Failed to change password:", error.message);
-}
-```
-
-## Token Management
-
-### Automatic Token Refresh
-
-The REST backend automatically refreshes the access token when it expires:
-
-1. Before each request, checks if the access token is expired
-2. If expired, uses the refresh token to get a new access token
-3. If refresh fails, clears tokens (user must log in again)
-
-### Manual Token Reload
-
-If tokens were updated externally (e.g., in another tab):
-
-```typescript
-backend.reloadTokens();
-```
-
-### Token Storage
-
-Tokens are stored in `localStorage` by default:
-
-```typescript
-const backend = new RestBackend({
-  apiUrl: "http://localhost:8000/api",
-  tokenStorageKey: "myapp_auth_tokens", // Custom key
-});
-
-// Tokens are stored as JSON:
-// localStorage.getItem("myapp_auth_tokens")
-// { "accessToken": "...", "refreshToken": "...", "expiresAt": "..." }
-```
-
-### Clear Tokens
-
-To clear tokens without calling the logout endpoint:
-
-```typescript
-import { clearAuthTokens } from "@alexi/db/backends/rest";
-
-clearAuthTokens("myapp_auth_tokens");
-```
-
-## Protected API Requests
-
-When authenticated, all requests through the REST backend automatically include
-the Authorization header:
-
-```typescript
-// This request includes: Authorization: Bearer <accessToken>
-const todos = await TodoModel.objects
-  .using("api")
-  .all()
-  .fetch();
-```
-
-## Server-Side Implementation
-
-Your server needs to provide the authentication endpoints. Here's an example
-ViewSet:
-
-```typescript
-// auth/viewsets.ts
-import { action, ViewSet } from "@alexi/restframework";
+// src/accounts/viewsets.ts
+import {
+  action,
+  AllowAny,
+  IsAuthenticated,
+  JWTAuthentication,
+  status,
+  ViewSet,
+} from "@alexi/restframework";
+import type { ViewSetContext } from "@alexi/restframework";
+import { createTokenPair, getRequestUser } from "@alexi/core/auth";
 import { UserModel } from "./models.ts";
-import { generateTokens, hashPassword, verifyPassword } from "./utils.ts";
 
 export class AuthViewSet extends ViewSet {
+  override authenticationClasses = [JWTAuthentication];
+  override permissionClasses = [AllowAny];
+
   @action({ detail: false, methods: ["POST"] })
   async login(context: ViewSetContext): Promise<Response> {
     const { email, password } = await context.request.json();
 
-    const user = await UserModel.objects.get({ email });
-    if (!user || !await verifyPassword(password, user.password.get())) {
-      return Response.json({ error: "Invalid credentials" }, { status: 401 });
+    const user = await UserModel.objects.filter({ email }).first();
+    if (!user || !(await user.verifyPassword(password))) {
+      return Response.json(
+        { detail: "Invalid credentials" },
+        { status: status.HTTP_401_UNAUTHORIZED },
+      );
     }
 
-    const tokens = generateTokens(user);
+    const tokens = await createTokenPair(
+      user.id.get(),
+      user.email.get(),
+      user.isAdmin.get(),
+    );
 
     return Response.json({
       user: {
@@ -269,32 +269,53 @@ export class AuthViewSet extends ViewSet {
   async register(context: ViewSetContext): Promise<Response> {
     const data = await context.request.json();
 
-    const hashedPassword = await hashPassword(data.password);
-    const user = await UserModel.objects.create({
-      email: data.email,
-      password: hashedPassword,
-      firstName: data.firstName,
-      lastName: data.lastName,
-    });
+    const user = new UserModel();
+    user.email.set(data.email);
+    user.firstName.set(data.firstName ?? "");
+    user.lastName.set(data.lastName ?? "");
+    await user.setPassword(data.password);
+    await user.save();
 
-    const tokens = generateTokens(user);
+    const tokens = await createTokenPair(
+      user.id.get(),
+      user.email.get(),
+      user.isAdmin.get(),
+    );
 
-    return Response.json({
-      user: {
-        id: user.id.get(),
-        email: user.email.get(),
-        firstName: user.firstName.get(),
-        lastName: user.lastName.get(),
+    return Response.json(
+      {
+        user: {
+          id: user.id.get(),
+          email: user.email.get(),
+          firstName: user.firstName.get(),
+          lastName: user.lastName.get(),
+        },
+        tokens,
       },
-      tokens,
-    }, { status: 201 });
+      { status: status.HTTP_201_CREATED },
+    );
   }
 
-  @action({ detail: false, methods: ["GET"] })
+  @action({
+    detail: false,
+    methods: ["GET"],
+    permissionClasses: [IsAuthenticated],
+  })
   async me(context: ViewSetContext): Promise<Response> {
-    const user = await getUserFromRequest(context.request);
+    const authUser = getRequestUser(context.request);
+    if (!authUser) {
+      return Response.json(
+        { detail: "Not authenticated" },
+        { status: status.HTTP_401_UNAUTHORIZED },
+      );
+    }
+
+    const user = await UserModel.objects.filter({ id: authUser.id }).first();
     if (!user) {
-      return Response.json({ error: "Not authenticated" }, { status: 401 });
+      return Response.json(
+        { detail: "User not found" },
+        { status: status.HTTP_404_NOT_FOUND },
+      );
     }
 
     return Response.json({
@@ -307,189 +328,98 @@ export class AuthViewSet extends ViewSet {
 }
 ```
 
-## Authentication Middleware
+## 6. Client-Side JWT Auth with `RestBackend`
 
-Create middleware to protect routes:
+When using `RestBackend` in browser or Service Worker code to talk to an Alexi
+API, `RestBackend` manages access/refresh tokens, automatic token refresh, and
+auth endpoints out of the box.
+
+### Backend Configuration
 
 ```typescript
-import type { Middleware } from "@alexi/http";
-import { UnauthorizedError } from "@alexi/http";
-import { verifyToken } from "./auth/utils.ts";
+import { RestBackend } from "@alexi/core/db/backends/rest";
 
-export const authMiddleware: Middleware = async (request, next) => {
-  // Skip auth for public routes
-  const url = new URL(request.url);
-  const publicPaths = [
-    "/api/auth/login/",
-    "/api/auth/register/",
-    "/api/health/",
-  ];
-
-  if (publicPaths.some((path) => url.pathname.startsWith(path))) {
-    return next();
-  }
-
-  // Check Authorization header
-  const authHeader = request.headers.get("Authorization");
-  if (!authHeader?.startsWith("Bearer ")) {
-    throw new UnauthorizedError("Missing authorization token");
-  }
-
-  const token = authHeader.slice(7);
-
-  try {
-    const payload = await verifyToken(token);
-    // Attach user to request (via header or other mechanism)
-    // Continue to next middleware/view
-    return next();
-  } catch {
-    throw new UnauthorizedError("Invalid or expired token");
-  }
-};
-
-// Usage
-const app = new Application({
-  urls: urlpatterns,
-  middleware: [
-    loggingMiddleware,
-    corsMiddleware(),
-    authMiddleware, // Protect API routes
-  ],
+const backend = new RestBackend({
+  apiUrl: "http://localhost:8000/api",
+  tokenStorageKey: "myapp_auth_tokens",
+  authEndpoints: {
+    login: "/auth/login/",
+    register: "/auth/register/",
+    refresh: "/auth/refresh/",
+    logout: "/auth/logout/",
+    me: "/auth/me/",
+    changePassword: "/auth/change-password/",
+  },
 });
 ```
 
-## Frontend Integration
+### Default Endpoints
 
-### Login Form Example
+| Endpoint         | Default Path             |
+| ---------------- | ------------------------ |
+| `login`          | `/auth/login/`           |
+| `register`       | `/auth/register/`        |
+| `refresh`        | `/auth/refresh/`         |
+| `logout`         | `/auth/logout/`          |
+| `me`             | `/auth/me/`              |
+| `changePassword` | `/auth/change-password/` |
 
-```typescript
-class LoginPage extends HTMLPropsMixin(HTMLElement, {
-  email: prop(""),
-  password: prop(""),
-  error: prop(""),
-  loading: prop(false),
-}) {
-  private handleSubmit = async (e: Event) => {
-    e.preventDefault();
-    this.loading = true;
-    this.error = "";
-
-    try {
-      const backend = getBackendByName("api") as RestBackend;
-      await backend.login({
-        email: this.email,
-        password: this.password,
-      });
-
-      // Redirect to home
-      navigate("/");
-    } catch (error) {
-      if (error instanceof RestApiError) {
-        this.error = error.status === 401
-          ? "Invalid email or password"
-          : "Login failed. Please try again.";
-      }
-    } finally {
-      this.loading = false;
-    }
-  };
-
-  render() {
-    return new Form({
-      onsubmit: this.handleSubmit,
-      content: [
-        new Input({
-          type: "email",
-          placeholder: "Email",
-          value: this.email,
-          oninput: (e) => {
-            this.email = e.target.value;
-          },
-        }),
-        new Input({
-          type: "password",
-          placeholder: "Password",
-          value: this.password,
-          oninput: (e) => {
-            this.password = e.target.value;
-          },
-        }),
-        this.error && new Div({
-          className: "error",
-          textContent: this.error,
-        }),
-        new Button({
-          type: "submit",
-          disabled: this.loading,
-          textContent: this.loading ? "Logging in..." : "Login",
-        }),
-      ],
-    });
-  }
-}
-```
-
-### Auth Context Pattern
+### Login, Register, Logout & Profile
 
 ```typescript
-// auth-context.ts
-import { getBackendByName } from "@alexi/db";
-import type { RestBackend } from "@alexi/db/backends/rest";
+import { getBackendByName } from "@alexi/core/db";
+import {
+  clearAuthTokens,
+  RestApiError,
+  type RestBackend,
+} from "@alexi/core/db/backends/rest";
 
-class AuthContext {
-  private backend: RestBackend;
-  private _user: AuthUser | null = null;
+const backend = getBackendByName("api") as RestBackend;
 
-  constructor() {
-    this.backend = getBackendByName("api") as RestBackend;
-  }
-
-  get isAuthenticated(): boolean {
-    return this.backend.isAuthenticated();
-  }
-
-  get user(): AuthUser | null {
-    return this._user;
-  }
-
-  async login(email: string, password: string): Promise<void> {
-    const response = await this.backend.login({ email, password });
-    this._user = response.user;
-  }
-
-  async logout(): Promise<void> {
-    await this.backend.logout();
-    this._user = null;
-  }
-
-  async loadUser(): Promise<void> {
-    if (this.isAuthenticated) {
-      this._user = await this.backend.getMe();
-    }
+// Login
+try {
+  const { user, tokens } = await backend.login({
+    email: "user@example.com",
+    password: "secretpassword",
+  });
+  console.log("Logged in as:", user.email, "expires:", tokens.expiresAt);
+} catch (error) {
+  if (error instanceof RestApiError && error.status === 401) {
+    console.error("Invalid credentials");
   }
 }
 
-export const authContext = new AuthContext();
+// Check status & fetch profile
+if (backend.isAuthenticated()) {
+  const me = await backend.getMe();
+  await backend.updateMe({ firstName: "Jane", lastName: "Smith" });
+  await backend.changePassword("currentPassword", "newPassword");
+}
+
+// All subsequent ORM queries through this backend include Authorization: Bearer <accessToken>
+const todos = await TodoModel.objects.using("api").all().fetch();
+
+// Reload tokens updated in another tab
+backend.reloadTokens();
+
+// Logout (or clear local tokens directly)
+await backend.logout();
+clearAuthTokens("myapp_auth_tokens");
 ```
 
 ## Best Practices
 
-1. **Use HTTPS in production** — Never send credentials over unencrypted
-   connections
-
-2. **Store tokens securely** — Consider using `httpOnly` cookies instead of
-   localStorage for sensitive applications
-
-3. **Handle token expiration** — The backend handles this automatically, but
-   handle 401 responses in your UI
-
-4. **Validate on server** — Always validate authentication server-side;
-   client-side checks are for UX only
-
-5. **Use short-lived access tokens** — Configure short expiration (15-60
-   minutes) with refresh tokens
-
-6. **Clear tokens on logout** — Ensure tokens are cleared from storage on logout
-
-7. **Protect sensitive routes** — Use middleware to enforce authentication on
-   API routes
+1. **Always set `SECRET_KEY` in production** — Cryptographic HS256 JWT signing
+   and session/CSRF HMACs depend on a strong `SECRET_KEY`.
+2. **Never enable `decodeOnly: true` on a server** — Only use `decodeOnly`
+   inside browser Service Workers that intentionally read claims offline.
+3. **Prefer `SessionMiddleware` + `CsrfViewMiddleware` for browser HTML apps** —
+   Use `HttpOnly` session cookies rather than storing sensitive tokens in
+   `localStorage`.
+4. **Use `AuthenticationMiddleware` + `getRequestContext()`** — Keep all
+   per-request user and session state in `@alexi/core/http`'s unified
+   `RequestContext`.
+5. **Use short-lived access tokens** — Configure `ACCESS_TOKEN_LIFETIME` (e.g.
+   15–60 minutes) paired with refresh tokens.
+6. **Run `manage.ts check --deploy`** — Verifies `SECRET_KEY`, cookie security
+   flags, CSRF settings, and `DEBUG` before deploying.

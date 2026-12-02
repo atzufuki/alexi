@@ -1,7 +1,8 @@
 # Filtering
 
 Alexi REST Framework provides Django REST Framework-style filter backends for
-filtering, ordering, and searching querysets via query parameters.
+filtering, ordering, and multi-field searching of querysets via URL query
+parameters.
 
 ## Overview
 
@@ -16,7 +17,7 @@ GET /api/todos/?search=important
 
 ## Quick Start
 
-Enable filtering on a ViewSet:
+Enable filtering on a ViewSet (or `GenericAPIView`):
 
 ```typescript
 import {
@@ -26,38 +27,38 @@ import {
   SearchFilter,
 } from "@alexi/restframework";
 
-class TodoViewSet extends ModelViewSet {
-  model = TodoModel;
-  serializerClass = TodoSerializer;
+export class TodoViewSet extends ModelViewSet {
+  override model = TodoModel;
+  override serializerClass = TodoSerializer;
 
   // Enable filter backends
-  filterBackends = [
+  override filterBackends = [
     new QueryParamFilterBackend(),
     new OrderingFilter(),
     new SearchFilter(),
   ];
 
   // Configure allowed fields
-  filtersetFields = ["id", "completed", "priority"];
-  orderingFields = ["createdAt", "title", "priority"];
-  searchFields = ["title", "description"];
-  ordering = ["-createdAt"]; // default ordering
+  override filtersetFields = ["id", "completed", "priority"];
+  override orderingFields = ["createdAt", "title", "priority"];
+  override searchFields = ["title", "description"];
+  override ordering = ["-createdAt"]; // default ordering
 }
 ```
 
-## QueryParamFilterBackend
+## `QueryParamFilterBackend`
 
 Filters results based on query parameters matching model fields.
 
 ### Configuration
 
 ```typescript
-class ArticleViewSet extends ModelViewSet {
-  model = ArticleModel;
-  serializerClass = ArticleSerializer;
+export class ArticleViewSet extends ModelViewSet {
+  override model = ArticleModel;
+  override serializerClass = ArticleSerializer;
 
-  filterBackends = [new QueryParamFilterBackend()];
-  filtersetFields = ["id", "status", "authorId", "categoryId"];
+  override filterBackends = [new QueryParamFilterBackend()];
+  override filtersetFields = ["id", "status", "authorId", "categoryId"];
 }
 ```
 
@@ -111,35 +112,35 @@ prevents clients from filtering on sensitive or internal fields.
 
 ```typescript
 // Only these fields can be filtered
-filtersetFields = ["id", "status", "categoryId"];
+override filtersetFields = ["id", "status", "categoryId"];
 
 // This will be ignored:
 // GET /api/articles/?internalScore=100
 ```
 
-## OrderingFilter
+## `OrderingFilter`
 
 Allows clients to order results via the `ordering` query parameter.
 
 ### Configuration
 
 ```typescript
-class ArticleViewSet extends ModelViewSet {
-  model = ArticleModel;
-  serializerClass = ArticleSerializer;
+export class ArticleViewSet extends ModelViewSet {
+  override model = ArticleModel;
+  override serializerClass = ArticleSerializer;
 
-  filterBackends = [new OrderingFilter()];
-  orderingFields = ["createdAt", "title", "viewCount"];
-  ordering = ["-createdAt"]; // default ordering
+  override filterBackends = [new OrderingFilter()];
+  override orderingFields = ["createdAt", "title", "viewCount"];
+  override ordering = ["-createdAt"]; // default ordering
 }
 ```
 
 ### Usage
 
 ```
-GET /api/articles/?ordering=title           # Ascending by title
-GET /api/articles/?ordering=-createdAt      # Descending by createdAt
-GET /api/articles/?ordering=-viewCount,title # Multiple fields
+GET /api/articles/?ordering=title             # Ascending by title
+GET /api/articles/?ordering=-createdAt        # Descending by createdAt
+GET /api/articles/?ordering=-viewCount,title  # Multiple fields
 ```
 
 ### Default Ordering
@@ -148,9 +149,9 @@ Use the `ordering` property to set default ordering when no `ordering` parameter
 is provided:
 
 ```typescript
-ordering = ["-createdAt"]; // newest first
-ordering = ["title"]; // alphabetical
-ordering = ["-priority", "title"]; // by priority, then title
+override ordering = ["-createdAt"]; // newest first
+override ordering = ["title"]; // alphabetical
+override ordering = ["-priority", "title"]; // by priority, then title
 ```
 
 ### Allowed Fields
@@ -160,27 +161,41 @@ set, all fields are allowed.
 
 ```typescript
 // Only allow ordering by these fields
-orderingFields = ["createdAt", "title"];
+override orderingFields = ["createdAt", "title"];
 
 // This will be ignored:
 // GET /api/articles/?ordering=secretScore
 ```
 
-## SearchFilter
+## `SearchFilter`
 
-Provides text search across multiple fields using the `search` query parameter.
+Provides multi-field text search across all configured `searchFields` using
+compound `Q` expression trees (`Q.or()` across fields, `Q.and()` across multiple
+space- or comma-separated search terms).
 
 ### Configuration
 
 ```typescript
-class ArticleViewSet extends ModelViewSet {
-  model = ArticleModel;
-  serializerClass = ArticleSerializer;
+export class ArticleViewSet extends ModelViewSet {
+  override model = ArticleModel;
+  override serializerClass = ArticleSerializer;
 
-  filterBackends = [new SearchFilter()];
-  searchFields = ["title", "body", "summary"];
+  override filterBackends = [new SearchFilter()];
+  override searchFields = ["title", "body", "^slug", "=code"];
 }
 ```
+
+### Lookup Prefixes
+
+Mirrors DRF's `SearchFilter.lookup_prefixes`:
+
+| Prefix   | Lookup        | Description                  |
+| -------- | ------------- | ---------------------------- |
+| _(none)_ | `icontains`   | Case-insensitive contains    |
+| `^field` | `istartswith` | Case-insensitive starts with |
+| `=field` | `iexact`      | Case-insensitive exact match |
+| `$field` | `iregex`      | Case-insensitive regex       |
+| `@field` | `icontains`   | Case-insensitive contains    |
 
 ### Usage
 
@@ -189,31 +204,28 @@ GET /api/articles/?search=typescript
 GET /api/articles/?search=getting%20started
 ```
 
-The search is case-insensitive and uses `icontains` lookup.
-
-**Note:** Currently, SearchFilter searches the first field in `searchFields`.
-Full multi-field OR-based search requires Q objects support (planned for future
-release).
+Multiple terms (`"getting started"`) are ANDed together while each term is ORed
+across every field in `searchFields`.
 
 ## Combining Filter Backends
 
 Multiple filter backends can be combined:
 
 ```typescript
-class ArticleViewSet extends ModelViewSet {
-  model = ArticleModel;
-  serializerClass = ArticleSerializer;
+export class ArticleViewSet extends ModelViewSet {
+  override model = ArticleModel;
+  override serializerClass = ArticleSerializer;
 
-  filterBackends = [
+  override filterBackends = [
     new QueryParamFilterBackend(),
     new OrderingFilter(),
     new SearchFilter(),
   ];
 
-  filtersetFields = ["status", "categoryId", "authorId"];
-  orderingFields = ["createdAt", "title", "viewCount"];
-  searchFields = ["title", "body"];
-  ordering = ["-createdAt"];
+  override filtersetFields = ["status", "categoryId", "authorId"];
+  override orderingFields = ["createdAt", "title", "viewCount"];
+  override searchFields = ["title", "body"];
+  override ordering = ["-createdAt"];
 }
 ```
 
@@ -231,8 +243,8 @@ The following query parameters are reserved and not used for filtering:
 - `offset` — Pagination offset
 - `page` — Page number
 - `page_size` — Page size
-- `ordering` — Used by OrderingFilter
-- `search` — Used by SearchFilter
+- `ordering` — Used by `OrderingFilter`
+- `search` — Used by `SearchFilter`
 - `format` — Response format
 
 ## Custom Filter Backend
@@ -240,15 +252,18 @@ The following query parameters are reserved and not used for filtering:
 Create a custom filter backend by implementing the `FilterBackend` interface:
 
 ```typescript
-import type { FilterableViewSet, FilterBackend } from "@alexi/restframework";
-import type { Model, QuerySet } from "@alexi/db";
-import type { ViewSetContext } from "@alexi/restframework";
+import type {
+  FilterableViewSet,
+  FilterBackend,
+  ViewSetContext,
+} from "@alexi/restframework";
+import type { Model, QuerySet } from "@alexi/core/db";
 
-class MyCustomFilter implements FilterBackend {
+export class MyCustomFilter implements FilterBackend {
   filterQueryset<T extends Model>(
     queryset: QuerySet<T>,
     context: ViewSetContext,
-    viewset: FilterableViewSet,
+    _viewset: FilterableViewSet,
   ): QuerySet<T> {
     const url = new URL(context.request.url);
     const myParam = url.searchParams.get("my_param");
@@ -262,8 +277,8 @@ class MyCustomFilter implements FilterBackend {
 }
 
 // Use it
-class MyViewSet extends ModelViewSet {
-  filterBackends = [new MyCustomFilter()];
+export class MyViewSet extends ModelViewSet {
+  override filterBackends = [new MyCustomFilter()];
 }
 ```
 
@@ -271,7 +286,6 @@ class MyViewSet extends ModelViewSet {
 
 ```typescript
 import {
-  action,
   ModelSerializer,
   ModelViewSet,
   OrderingFilter,
@@ -286,10 +300,11 @@ import {
   IntegerField,
   Manager,
   Model,
-} from "@alexi/db";
+  TextField,
+} from "@alexi/core/db";
 
 // Model
-class TaskModel extends Model {
+export class TaskModel extends Model {
   id = new AutoField({ primaryKey: true });
   title = new CharField({ maxLength: 200 });
   description = new TextField({ blank: true });
@@ -298,12 +313,12 @@ class TaskModel extends Model {
   createdAt = new DateTimeField({ autoNowAdd: true });
 
   static objects = new Manager(TaskModel);
-  static meta = { dbTable: "tasks" };
+  static override meta = { dbTable: "tasks" };
 }
 
 // Serializer
-class TaskSerializer extends ModelSerializer {
-  static Meta = {
+export class TaskSerializer extends ModelSerializer {
+  static override Meta = {
     model: TaskModel,
     fields: [
       "id",
@@ -318,22 +333,22 @@ class TaskSerializer extends ModelSerializer {
 }
 
 // ViewSet with full filtering
-class TaskViewSet extends ModelViewSet {
-  model = TaskModel;
-  serializerClass = TaskSerializer;
+export class TaskViewSet extends ModelViewSet {
+  override model = TaskModel;
+  override serializerClass = TaskSerializer;
 
   // Enable all filter backends
-  filterBackends = [
+  override filterBackends = [
     new QueryParamFilterBackend(),
     new OrderingFilter(),
     new SearchFilter(),
   ];
 
   // Field configurations
-  filtersetFields = ["id", "completed", "priority"];
-  orderingFields = ["createdAt", "title", "priority"];
-  searchFields = ["title", "description"];
-  ordering = ["-createdAt"];
+  override filtersetFields = ["id", "completed", "priority"];
+  override orderingFields = ["createdAt", "title", "priority"];
+  override searchFields = ["title", "description"];
+  override ordering = ["-createdAt"];
 }
 
 // Example API calls:

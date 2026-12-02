@@ -1,341 +1,164 @@
-# Views
+# Views & Templates
 
-Views are functions that handle requests and return responses. Alexi uses the
-same view pattern for both backend APIs and frontend SPAs.
+Alexi provides both function-based views and Django-aligned class-based views
+(CBVs), together with a Django Template Language (DTL) engine in
+`@alexi/core/views` and HTTP response shortcuts in `@alexi/core/http`.
 
-## Overview
+## Function-Based Views
 
-A view function receives a context and URL parameters, then returns a response:
-
-```typescript
-// Backend view (Request → Response)
-async function myView(
-  request: Request,
-  params: Record<string, string>,
-): Promise<Response> {
-  return Response.json({ message: "Hello" });
-}
-
-// Frontend view (ViewContext → Node)
-async function myView(
-  ctx: ViewContext,
-  params: Record<string, string>,
-): Promise<Node> {
-  return new Div({ textContent: "Hello" });
-}
-```
-
-## Backend Views
-
-Backend views handle HTTP requests and return `Response` objects.
-
-### Basic View
+A view function receives a standard Web `Request` and matched URL `params`, and
+returns a `Response`:
 
 ```typescript
-async function healthCheck(
-  request: Request,
-  params: Record<string, string>,
+import {
+  getObjectOr404,
+  HttpResponse,
+  JsonResponse,
+  redirect,
+  render,
+} from "@alexi/core/http";
+import { ArticleModel } from "./models.ts";
+
+export async function healthCheck(
+  _request: Request,
+  _params: Record<string, string>,
 ): Promise<Response> {
-  return Response.json({
+  return new JsonResponse({
     status: "ok",
     timestamp: new Date().toISOString(),
   });
 }
-```
 
-### Reading Request Data
-
-```typescript
-// Query parameters
-async function searchArticles(
+export async function articleDetail(
   request: Request,
   params: Record<string, string>,
 ): Promise<Response> {
-  const url = new URL(request.url);
-  const query = url.searchParams.get("q") || "";
-  const page = parseInt(url.searchParams.get("page") || "1");
-
-  const articles = await ArticleModel.objects
-    .filter({ title__icontains: query })
-    .offset((page - 1) * 20)
-    .limit(20)
-    .fetch();
-
-  return Response.json(articles.array());
-}
-
-// Request body (JSON)
-async function createArticle(
-  request: Request,
-  params: Record<string, string>,
-): Promise<Response> {
-  const data = await request.json();
-
-  const article = await ArticleModel.objects.create({
-    title: data.title,
-    body: data.body,
+  // Automatically throws Http404 if not found
+  const article = await getObjectOr404(ArticleModel, {
+    id: Number(params.id),
   });
 
-  return Response.json(article, { status: 201 });
-}
-
-// URL parameters
-async function getArticle(
-  request: Request,
-  params: Record<string, string>,
-): Promise<Response> {
-  const { id } = params;
-
-  const article = await ArticleModel.objects.get({ id: Number(id) });
-
-  return Response.json(article);
+  return await render(request, "blog/article_detail.html", {
+    article: {
+      id: article.id.get(),
+      title: article.title.get(),
+      body: article.body.get(),
+    },
+  });
 }
 ```
 
-### Response Types
+### HTTP Response & Shortcut Helpers (`@alexi/core/http`)
+
+| Helper                                    | Description                                                      |
+| ----------------------------------------- | ---------------------------------------------------------------- |
+| `render(request, template, ctx)`          | Renders a DTL template with `TEMPLATES` context processors       |
+| `redirect(to, options?)`                  | Returns a 302 (or 301 permanent) redirect `Response`             |
+| `getObjectOr404(source, filter?)`         | Returns a single ORM instance or throws `Http404`                |
+| `getListOr404(source, filter?)`           | Returns a non-empty array of ORM instances or throws `Http404`   |
+| `HttpResponse` / `JsonResponse`           | Thin `Response` subclasses with HTML / JSON content-type headers |
+| `EventStreamResponse` / `sseResponse`     | Server-Sent Events streaming responses                           |
+| `getRequestContext` / `setRequestContext` | Unified per-request `WeakMap` context side-channel               |
+
+---
+
+## Class-Based Views (`@alexi/core/views`)
+
+`@alexi/core/views` provides Django's class-based view hierarchy — mount any CBV
+in `urls.ts` using **`.asView()`**:
+
+| Class           | Purpose                                                      |
+| --------------- | ------------------------------------------------------------ |
+| `View`          | Base HTTP method dispatcher (`get`, `post`, `put`, `delete`) |
+| `TemplateView`  | Renders a template with `getContextData()`                   |
+| `RedirectView`  | Redirects to a static or dynamically computed URL            |
+| `ListView`      | Lists ORM model instances with optional pagination           |
+| `DetailView`    | Displays a single ORM model instance (raises `Http404`)      |
+| `FormView`      | Displays and validates an `@alexi/core/forms` `Form`         |
+| `CreateView`    | Creates a model instance via a `ModelForm`                   |
+| `UpdateView`    | Updates an existing model instance via a `ModelForm`         |
+| `DeleteView`    | Confirms and deletes a model instance                        |
+| `WebSocketView` | Handles WebSocket upgrades (`Deno.upgradeWebSocket`)         |
+
+### CBV Example
 
 ```typescript
-// JSON response
-return Response.json({ data: "value" });
+// src/blog/views.ts
+import {
+  CreateView,
+  DetailView,
+  ListView,
+  TemplateView,
+} from "@alexi/core/views";
+import { ArticleModel } from "./models.ts";
+import { ArticleForm } from "./forms.ts";
 
-// JSON with status code
-return Response.json({ error: "Not found" }, { status: 404 });
+export class HomeView extends TemplateView {
+  override templateName = "blog/home.html";
 
-// Plain text
-return new Response("Hello, World!", {
-  headers: { "Content-Type": "text/plain" },
-});
-
-// HTML
-return new Response("<h1>Hello</h1>", {
-  headers: { "Content-Type": "text/html" },
-});
-
-// Redirect
-return Response.redirect("/new-location/", 302);
-
-// No content
-return new Response(null, { status: 204 });
-```
-
-### Error Handling
-
-```typescript
-async function getArticle(
-  request: Request,
-  params: Record<string, string>,
-): Promise<Response> {
-  const { id } = params;
-
-  try {
-    const article = await ArticleModel.objects.get({ id: Number(id) });
-    return Response.json(article);
-  } catch (error) {
-    if (error.name === "DoesNotExist") {
-      return Response.json({ error: "Article not found" }, { status: 404 });
-    }
-
-    console.error("Error fetching article:", error);
-    return Response.json({ error: "Internal server error" }, { status: 500 });
+  override async getContextData(
+    request: Request,
+    params: Record<string, string>,
+  ) {
+    const context = await super.getContextData(request, params);
+    return { ...context, greeting: "Welcome to Alexi" };
   }
 }
+
+export class ArticleListView extends ListView {
+  override model = ArticleModel;
+  override templateName = "blog/article_list.html";
+  override contextObjectName = "articles";
+  override paginateBy = 20;
+}
+
+export class ArticleDetailView extends DetailView {
+  override model = ArticleModel;
+  override templateName = "blog/article_detail.html";
+  override contextObjectName = "article";
+}
+
+export class ArticleCreateView extends CreateView {
+  override model = ArticleModel;
+  override formClass = ArticleForm;
+  override templateName = "blog/article_form.html";
+  override successUrl = "/articles/";
+}
 ```
 
-### Using with URL Patterns
-
 ```typescript
-// views.ts
-export async function listArticles(
-  request: Request,
-  params: Record<string, string>,
-): Promise<Response> {
-  const articles = await ArticleModel.objects.all().fetch();
-  return Response.json(articles.array());
-}
-
-export async function getArticle(
-  request: Request,
-  params: Record<string, string>,
-): Promise<Response> {
-  const article = await ArticleModel.objects.get({ id: Number(params.id) });
-  return Response.json(article);
-}
-
-export async function createArticle(
-  request: Request,
-  params: Record<string, string>,
-): Promise<Response> {
-  const data = await request.json();
-  const article = await ArticleModel.objects.create(data);
-  return Response.json(article, { status: 201 });
-}
-
-// urls.ts
-import { path } from "@alexi/urls";
-import * as views from "./views.ts";
+// src/blog/urls.ts
+import { path } from "@alexi/core/urls";
+import {
+  ArticleCreateView,
+  ArticleDetailView,
+  ArticleListView,
+  HomeView,
+} from "./views.ts";
 
 export const urlpatterns = [
-  path("articles/", views.listArticles, { name: "article-list" }),
-  path("articles/:id/", views.getArticle, { name: "article-detail" }),
+  path("", HomeView.asView(), { name: "home" }),
+  path("articles/", ArticleListView.asView(), { name: "article-list" }),
+  path("articles/new/", ArticleCreateView.asView(), { name: "article-create" }),
+  path("articles/<int:pk>/", ArticleDetailView.asView(), {
+    name: "article-detail",
+  }),
 ];
 ```
 
-## Template Views
+---
 
-`@alexi/views` provides a Django-style server-side template engine and the
-`templateView` helper for serving rendered HTML pages. Templates use the same
-syntax as Django's template language (DTL).
+## `templateView` Helper
 
-### Template Syntax
-
-| Syntax                                                       | Description                    |
-| ------------------------------------------------------------ | ------------------------------ |
-| `{{ variable }}`                                             | Output variable                |
-| `{{ user.profile.name }}`                                    | Nested dot-notation access     |
-| `{% extends "base.html" %}`                                  | Template inheritance           |
-| `{% block name %}...{% endblock %}`                          | Define / override named blocks |
-| `{% for item in items %}...{% endfor %}`                     | Iteration                      |
-| `{% for item in items %}...{% empty %}...{% endfor %}`       | Empty list fallback            |
-| `{% if cond %}...{% elif cond %}...{% else %}...{% endif %}` | Conditionals                   |
-| `{% include "partial.html" %}`                               | Include a sub-template         |
-| `{# comment #}`                                              | Comment (produces no output)   |
-
-### `templateView` — New API
+For lightweight template-backed views without creating a class, use
+`templateView()` from `@alexi/core/views`:
 
 ```typescript
-import { templateView } from "@alexi/views";
-
-export const noteListView = templateView({
-  templateName: "my-app/note_list.html",
-  context: async (request, params) => ({
-    notes: (await NoteModel.objects.all().fetch())
-      .array()
-      .map((n) => ({ id: n.id.get(), title: n.title.get() })),
-  }),
-});
-```
-
-The view resolves the template from the global `templateRegistry` and renders it
-with the returned context. The `context` function can be async.
-
-### `templateView` — Legacy API
-
-```typescript
-templateView({
-  templatePath: "./src/myapp/templates/index.html",
-  context: {
-    API_URL: "https://api.example.com",
-  },
-});
-```
-
-Reads the template directly from disk and performs simple `{{KEY}}` replacement.
-Does not support template inheritance or other tags.
-
-### Template Registry
-
-Templates are stored in a global in-memory `templateRegistry` that is populated
-at startup. You can also register templates manually (e.g. for tests):
-
-```typescript
-import {
-  ChainTemplateLoader,
-  FilesystemTemplateLoader,
-  MemoryTemplateLoader,
-  templateRegistry,
-} from "@alexi/views";
-
-// Register a template manually (e.g. for tests)
-templateRegistry.register("my-app/note_list.html", source);
-
-// Filesystem loader (server only — uses Deno.readTextFile)
-const fsLoader = new FilesystemTemplateLoader([
-  "./src/my-app/templates",
-]);
-
-// Chain: in-memory first, filesystem as fallback
-const loader = new ChainTemplateLoader([templateRegistry, fsLoader]);
-```
-
-### `AppConfig.templatesDir`
-
-Add `templatesDir` to your app config to enable automatic template loading:
-
-```typescript
-// src/my-app/mod.ts
-import type { AppConfig } from "@alexi/types";
-
-const config: AppConfig = {
-  name: "my-app",
-  // Use file:// URL for published JSR packages:
-  templatesDir: new URL("./templates/", import.meta.url).href,
-  // Or a relative path for project-local apps:
-  // templatesDir: "src/my-app/templates",
-};
-
-export default config;
-```
-
-**`runserver` auto-loading:** At startup, `runserver` scans each installed app's
-`templatesDir` and registers all `.html` files into `templateRegistry`.
-Templates are available in `templateView` without any manual registration.
-
-**`bundle` auto-embedding:** When building a Service Worker bundle, `bundle`
-embeds all templates from each app's `templatesDir` into the bundle. Templates
-are available in the SW context at runtime without requiring filesystem access.
-
-### Template Naming
-
-Templates use Django-style app namespacing. A file at:
-
-```
-src/my-app/templates/my-app/note_list.html
-```
-
-is registered with the name `"my-app/note_list.html"`. Always namespace your
-templates to avoid collisions between apps.
-
-### Full Example
-
-#### Template files
-
-```html
-<!-- src/my-app/templates/my-app/base.html -->
-<!DOCTYPE html>
-<html>
-  <head>
-    <title>{% block title %}My App{% endblock %}</title>
-  </head>
-  <body>
-    <main>{% block content %}{% endblock %}</main>
-  </body>
-</html>
-```
-
-```html
-<!-- src/my-app/templates/my-app/note_list.html -->
-{% extends "my-app/base.html" %} {% block title %}Notes{% endblock %} {% block
-content %}
-<h1>Notes</h1>
-<ul>
-  {% for note in notes %}
-  <li>{{ note.title }}</li>
-  {% empty %}
-  <li>No notes yet.</li>
-  {% endfor %}
-</ul>
-{% endblock %}
-```
-
-#### View
-
-```typescript
-// src/my-app/views.ts
-import { templateView } from "@alexi/views";
+import { templateView } from "@alexi/core/views";
 import { NoteModel } from "./models.ts";
 
 export const noteListView = templateView({
-  templateName: "my-app/note_list.html",
+  templateName: "notes/note_list.html",
   context: async (_request, _params) => {
     const notes = await NoteModel.objects.all().fetch();
     return {
@@ -348,432 +171,194 @@ export const noteListView = templateView({
 });
 ```
 
-#### URLs
+---
+
+## Django Template Language (DTL) Engine
+
+### Template Syntax
+
+| Syntax                                                       | Description                                  |
+| ------------------------------------------------------------ | -------------------------------------------- |
+| `{{ variable }}`                                             | Auto-escaped variable output                 |
+| `{{ user.profile.name }}`                                    | Nested dot-notation access                   |
+| `{{ title \| upper \| truncatechars:40 }}`                   | Built-in & custom filters (`registerFilter`) |
+| `{% extends "base.html" %}`                                  | Template inheritance                         |
+| `{% block name %}...{% endblock %}`                          | Define / override named blocks               |
+| `{% for item in items %}...{% empty %}...{% endfor %}`       | Iteration with empty fallback                |
+| `{% if cond %}...{% elif cond %}...{% else %}...{% endif %}` | Conditionals                                 |
+| `{% include "partial.html" %}`                               | Include a sub-template                       |
+| `{% with total=items.length %}...{% endwith %}`              | Scoped local variables                       |
+| `{% csrf_token %}`                                           | Hidden `<input>` with per-request CSRF token |
+| `{% url 'article-detail' id=article.id %}`                   | Reverse URL resolution                       |
+| `{% static 'blog/css/app.css' %}`                            | Static asset URL resolution                  |
+| `{% autoescape off %}...{% endautoescape %}`                 | Explicit block auto-escaping control         |
+| `{# comment #}`                                              | Template comment (omitted from output)       |
+
+### HTML Auto-Escaping (Security Default)
+
+Every `{{ variable }}` expression is **HTML-escaped by default** to prevent XSS
+vulnerabilities. Only bypass escaping for content you explicitly trust or have
+already sanitized:
 
 ```typescript
-// src/my-app/urls.ts
-import { path } from "@alexi/urls";
-import { noteListView } from "./views.ts";
+import { markSafe } from "@alexi/core/views";
 
-export const urlpatterns = [
-  path("notes/", noteListView, { name: "note-list" }),
+// Mark trusted HTML in a view
+const renderedMarkdown = markSafe("<p>Sanitized HTML</p>");
+```
+
+```html
+<!-- Or use the | safe filter in a template -->
+{{ rendered_markdown | safe }}
+```
+
+### Configuring `TEMPLATES` & Context Processors
+
+Configure template discovery and context processors in `project/settings.ts`:
+
+```typescript
+// project/settings.ts
+import type { TemplatesConfig } from "@alexi/core/apps";
+import {
+  authContextProcessor,
+  csrfContextProcessor,
+  mediaContextProcessor,
+  requestContextProcessor,
+  staticContextProcessor,
+} from "@alexi/core/views";
+import { messagesContextProcessor } from "@alexi/core/messages";
+
+export const TEMPLATES: TemplatesConfig[] = [
+  {
+    APP_DIRS: true, // auto-discovers <appPath>/templates/ for every app in INSTALLED_APPS
+    DIRS: ["./templates"], // optional project-level template directories
+    OPTIONS: {
+      contextProcessors: [
+        requestContextProcessor,
+        authContextProcessor,
+        csrfContextProcessor,
+        staticContextProcessor,
+        mediaContextProcessor,
+        messagesContextProcessor,
+      ],
+    },
+  },
 ];
 ```
 
-#### App config
+Each installed app declares its root via `appPath` in `AppConfig` (from
+`@alexi/core/apps`). When `APP_DIRS: true`, Alexi automatically discovers
+`<appPath>/templates/`:
 
 ```typescript
-// src/my-app/mod.ts
-import type { AppConfig } from "@alexi/types";
+// src/notes/mod.ts
+import type { AppConfig } from "@alexi/core/apps";
 
-const config: AppConfig = {
-  name: "my-app",
-  templatesDir: new URL("./templates/", import.meta.url).href,
+export const NotesConfig: AppConfig = {
+  name: "notes",
+  verboseName: "Notes",
+  appPath: new URL("./", import.meta.url).href,
 };
-
-export default config;
 ```
 
-## Frontend Views
+Always namespace templates inside `src/<app>/templates/<app>/...` (for example
+`src/notes/templates/notes/note_list.html`, referenced as
+`"notes/note_list.html"`) so apps never collide.
 
-Frontend views handle SPA navigation and return `Node` objects (HTML Props
-components).
+### Template Loaders & Manual Registration (Tests / Service Workers)
 
-### View Context
-
-Frontend views receive a `ViewContext` instead of `Request`:
+Alexi uses a `ChainTemplateLoader` combining `MemoryTemplateLoader`
+(`templateRegistry`) and `FilesystemTemplateLoader` so templates work seamlessly
+both on the server and inside offline-first Service Workers (where
+`@alexi/bundler` embeds templates into `templateRegistry`):
 
 ```typescript
-interface ViewContext {
-  url: URL;
-  params: Record<string, string>;
-}
+import {
+  ChainTemplateLoader,
+  FilesystemTemplateLoader,
+  MemoryTemplateLoader,
+  registerFilter,
+  templateRegistry,
+} from "@alexi/core/views";
+
+// Register a template directly (useful in unit tests)
+templateRegistry.register("notes/note_list.html", "<h1>{{ title }}</h1>");
+
+// Register a custom template filter
+registerFilter("exclaim", (value) => `${String(value)}!`);
+
+// Custom loader chain
+const fsLoader = new FilesystemTemplateLoader(["./src/notes/templates"]);
+const loader = new ChainTemplateLoader([templateRegistry, fsLoader]);
 ```
 
-### Basic View
+---
 
-```typescript
-import type { ViewContext } from "./utils.ts";
+## Full Server-Rendered Example
 
-export async function home(
-  ctx: ViewContext,
-  params: Record<string, string>,
-): Promise<Node> {
-  const { HomePage } = await import("./templates/home.ts");
-  return new HomePage();
-}
+```html
+<!-- src/notes/templates/notes/base.html -->
+<!DOCTYPE html>
+<html>
+  <head>
+    <title>{% block title %}Notes{% endblock %}</title>
+  </head>
+  <body>
+    <main>{% block content %}{% endblock %}</main>
+  </body>
+</html>
 ```
 
-### MVT Pattern (Model-View-Template)
-
-Alexi follows Django's MVT pattern for frontend views:
-
-- **Model** — Data layer (ORM)
-- **View** — Handles data fetching and business logic
-- **Template** — Purely presentational components
-
-```typescript
-// views.ts - Handles data and callbacks
-export async function articleList(
-  ctx: ViewContext,
-  params: Record<string, string>,
-): Promise<Node> {
-  const { ArticleListPage } = await import("./templates/article_list.ts");
-
-  // Fetch data from REST API
-  const articles = await ArticleModel.objects
-    .using("api")
-    .all()
-    .fetch();
-
-  // Create refresh callback
-  const refresh = async () => {
-    const fresh = await ArticleModel.objects.using("api").all().fetch();
-    // Update template...
-  };
-
-  // Pass data and callbacks to template
-  return new ArticleListPage({
-    articles,
-    onRefresh: refresh,
-  });
-}
-
-// templates/article_list.ts - Purely presentational
-export class ArticleListPage extends HTMLPropsMixin(HTMLElement, {
-  articles: prop<QuerySet<ArticleModel> | null>(null),
-  onRefresh: prop<(() => Promise<void>) | null>(null),
-}) {
-  render(): Node {
-    // Render UI based on props
-  }
-}
+```html
+<!-- src/notes/templates/notes/note_list.html -->
+{% extends "notes/base.html" %}
+{% block title %}My Notes{% endblock %}
+{% block content %}
+<h1>Notes</h1>
+<form method="post" action="{% url 'note-create' %}">
+  {% csrf_token %}
+  <input type="text" name="title" required />
+  <button type="submit">Add Note</button>
+</form>
+<ul>
+  {% for note in notes %}
+  <li>{{ note.title }}</li>
+  {% empty %}
+  <li>No notes yet.</li>
+  {% endfor %}
+</ul>
+{% endblock %}
 ```
 
-### Data Fetching
+---
 
-```typescript
-export async function articleDetail(
-  ctx: ViewContext,
-  params: Record<string, string>,
-): Promise<Node> {
-  const { ArticleDetailPage } = await import("./templates/article_detail.ts");
-  const { id } = params;
+## REST API Views (`@alexi/restframework`)
 
-  // Fetch from REST API backend
-  const article = await ArticleModel.objects
-    .using("api")
-    .get({ id: Number(id) });
-
-  return new ArticleDetailPage({ article });
-}
-```
-
-### Caching with Multiple Backends
-
-```typescript
-export async function articleList(
-  ctx: ViewContext,
-  params: Record<string, string>,
-): Promise<Node> {
-  const { ArticleListPage } = await import("./templates/article_list.ts");
-  const { ref } = await import("@html-props/core");
-
-  const templateRef = ref<InstanceType<typeof ArticleListPage>>();
-
-  // Load cached data immediately (fast, works offline)
-  const cached = await ArticleModel.objects
-    .using("indexeddb")
-    .all()
-    .fetch();
-
-  // Fetch fresh data callback
-  const refresh = async () => {
-    const template = templateRef.current;
-    if (!template) return;
-
-    try {
-      // Fetch from API
-      const fresh = await ArticleModel.objects
-        .using("api")
-        .all()
-        .fetch();
-
-      // Sync to cache
-      await fresh.using("indexeddb").save();
-
-      // Update template
-      template.articles = fresh;
-    } catch (error) {
-      console.error("Failed to refresh:", error);
-    }
-  };
-
-  return new ArticleListPage({
-    ref: templateRef,
-    articles: cached,
-    onRefresh: refresh,
-  });
-}
-```
-
-### CRUD Callbacks
-
-Views provide callbacks to templates for user interactions:
-
-```typescript
-export async function todoList(
-  ctx: ViewContext,
-  params: Record<string, string>,
-): Promise<Node> {
-  const { TodoListPage } = await import("./templates/todo_list.ts");
-  const { ref } = await import("@html-props/core");
-
-  const templateRef = ref<InstanceType<typeof TodoListPage>>();
-
-  // Initial data
-  const todos = await TodoModel.objects.using("indexeddb").all().fetch();
-
-  // Fetch callback
-  const fetch = async () => {
-    const template = templateRef.current;
-    if (!template) return;
-
-    const fresh = await TodoModel.objects.using("api").all().fetch();
-    await fresh.using("indexeddb").save();
-    template.todos = fresh;
-  };
-
-  // Create callback
-  const createTodo = async (title: string) => {
-    await TodoModel.objects.using("api").create({ title, completed: false });
-    await fetch();
-  };
-
-  // Toggle callback
-  const toggleTodo = async (todo: TodoModel) => {
-    const id = todo.id.get();
-    const fresh = await TodoModel.objects.using("api").get({ id });
-    fresh.completed.set(!fresh.completed.get());
-    await fresh.save();
-    await fetch();
-  };
-
-  // Delete callback
-  const deleteTodo = async (todo: TodoModel) => {
-    await TodoModel.objects.using("api").filter({ id: todo.id.get() }).delete();
-    await fetch();
-  };
-
-  return new TodoListPage({
-    ref: templateRef,
-    todos,
-    fetch,
-    createTodo,
-    toggleTodo,
-    deleteTodo,
-  });
-}
-```
-
-### Lazy Loading Templates
-
-Use dynamic imports for code splitting:
-
-```typescript
-export async function home(
-  ctx: ViewContext,
-  params: Record<string, string>,
-): Promise<Node> {
-  // Template is loaded only when this view is accessed
-  const { HomePage } = await import("./templates/home.ts");
-  return new HomePage();
-}
-
-export async function settings(
-  ctx: ViewContext,
-  params: Record<string, string>,
-): Promise<Node> {
-  // Settings page code is not loaded until user navigates here
-  const { SettingsPage } = await import("./templates/settings.ts");
-  return new SettingsPage();
-}
-```
-
-### Navigation
-
-```typescript
-import { navigate } from "./utils.ts";
-
-// In a view or template
-function handleClick(articleId: number) {
-  navigate(`/articles/${articleId}/`);
-}
-
-// With replace (no history entry)
-function handleSubmit() {
-  navigate("/success/", { replace: true });
-}
-```
-
-## ViewSets (Backend)
-
-For CRUD operations, use ViewSets instead of individual views:
+For JSON REST APIs, use `APIView`, `GenericAPIView`, `ModelViewSet`, or
+`ReadOnlyModelViewSet` from `@alexi/restframework`:
 
 ```typescript
 import { ModelViewSet } from "@alexi/restframework";
+import { ArticleModel } from "./models.ts";
+import { ArticleSerializer } from "./serializers.ts";
 
-class ArticleViewSet extends ModelViewSet {
-  model = ArticleModel;
-  serializerClass = ArticleSerializer;
+export class ArticleViewSet extends ModelViewSet {
+  override model = ArticleModel;
+  override serializerClass = ArticleSerializer;
 }
 ```
 
-See [ViewSets documentation](./restframework/viewsets.md) for details.
+See [Views & ViewSets](./restframework/viewsets.md) for full details.
 
 ## Best Practices
 
-### Backend Views
-
-1. **Keep views thin** — Views should handle HTTP concerns; business logic
-   belongs in models/services
-
-2. **Validate input** — Always validate request data before using it
-
-3. **Handle errors** — Return appropriate HTTP status codes for errors
-
-4. **Use ViewSets for CRUD** — Don't write custom views for standard CRUD
-   operations
-
-### Frontend Views
-
-1. **Follow MVT pattern** — Views handle data, templates handle presentation
-
-2. **Use refs for updates** — Pass refs to templates for updating data after
-   callbacks
-
-3. **Cache data** — Use IndexedDB for offline support and fast initial loads
-
-4. **Lazy load templates** — Use dynamic imports for code splitting
-
-5. **Provide callbacks** — Pass all CRUD operations as callbacks to templates
-
-## Full Example
-
-### Backend
-
-```typescript
-// src/my-app-web/articles/views.ts
-import { ArticleModel } from "./models.ts";
-
-export async function listArticles(
-  request: Request,
-  params: Record<string, string>,
-): Promise<Response> {
-  const url = new URL(request.url);
-  const status = url.searchParams.get("status");
-
-  let qs = ArticleModel.objects.all();
-
-  if (status) {
-    qs = qs.filter({ status });
-  }
-
-  const articles = await qs.orderBy("-createdAt").fetch();
-  return Response.json(articles.array());
-}
-
-export async function getArticle(
-  request: Request,
-  params: Record<string, string>,
-): Promise<Response> {
-  try {
-    const article = await ArticleModel.objects.get({ id: Number(params.id) });
-    return Response.json(article);
-  } catch (error) {
-    if (error.name === "DoesNotExist") {
-      return Response.json({ error: "Article not found" }, { status: 404 });
-    }
-    throw error;
-  }
-}
-
-// src/my-app-web/articles/urls.ts
-import { path } from "@alexi/urls";
-import * as views from "./views.ts";
-
-export const urlpatterns = [
-  path("", views.listArticles, { name: "article-list" }),
-  path(":id/", views.getArticle, { name: "article-detail" }),
-];
-```
-
-### Frontend
-
-```typescript
-// src/my-app-ui/views.ts
-import type { ViewContext } from "./utils.ts";
-import { ref } from "@html-props/core";
-import { ArticleModel } from "./models.ts";
-
-export async function articleList(
-  ctx: ViewContext,
-  params: Record<string, string>,
-): Promise<Node> {
-  const { ArticleListPage } = await import("./templates/article_list.ts");
-
-  const templateRef = ref<InstanceType<typeof ArticleListPage>>();
-
-  // Load cached data
-  const articles = await ArticleModel.objects.using("indexeddb").all().fetch();
-
-  // Refresh callback
-  const refresh = async () => {
-    const template = templateRef.current;
-    if (!template) return;
-
-    template.loading = true;
-
-    try {
-      const fresh = await ArticleModel.objects.using("api").all().fetch();
-      await fresh.using("indexeddb").save();
-      template.articles = fresh;
-    } catch (error) {
-      console.error("Failed to refresh:", error);
-    } finally {
-      template.loading = false;
-    }
-  };
-
-  return new ArticleListPage({
-    ref: templateRef,
-    articles,
-    refresh,
-  });
-}
-
-export async function articleDetail(
-  ctx: ViewContext,
-  params: Record<string, string>,
-): Promise<Node> {
-  const { ArticleDetailPage } = await import("./templates/article_detail.ts");
-  const { id } = params;
-
-  const article = await ArticleModel.objects
-    .using("api")
-    .get({ id: Number(id) });
-
-  return new ArticleDetailPage({ article });
-}
-
-// src/my-app-ui/urls.ts
-import { path } from "@alexi/urls";
-import type { URLPattern } from "@alexi/urls";
-import * as views from "./views.ts";
-
-export const urlpatterns: URLPattern[] = [
-  path("", views.home, { name: "home" }),
-  path("articles/", views.articleList, { name: "article-list" }),
-  path("articles/:id/", views.articleDetail, { name: "article-detail" }),
-];
-```
+1. **Keep views thin** — Put domain logic on models or service modules; keep
+   views focused on HTTP handling.
+2. **Always include `{% csrf_token %}` in POST forms** — Paired with
+   `CsrfViewMiddleware` in `MIDDLEWARE`.
+3. **Never disable auto-escaping globally** — Use `markSafe()` or `| safe` only
+   for trusted/sanitized HTML.
+4. **Use `getObjectOr404()` / CBVs** — Avoid boilerplate `try`/`catch` for
+   missing database rows.
+5. **Namespace templates by app** — Put files in
+   `src/<app>/templates/<app>/...`.

@@ -1,19 +1,31 @@
-# Static Files
+# Static Files & Asset Bundling
 
-Alexi provides Django-style static file handling for serving CSS, JavaScript,
-images, and other assets. The `@alexi/staticfiles` module includes finders,
-storage backends, and middleware for both development and production.
+Alexi provides Django-style static file handling in `@alexi/core/staticfiles`
+for discovering, collecting, and serving CSS, JavaScript, images, and other
+static assets.
+
+> **Pure-TS core vs. opt-in bundler (`@alexi/bundler`):**
+> `@alexi/core/staticfiles` is 100% pure TypeScript with zero native/npm
+> dependencies — it provides finders, `StaticFilesStorage`,
+> `StaticFilesMiddleware` / `MediaFilesMiddleware`, and the `collectstatic`
+> management command. Client and Service Worker TypeScript bundling (`esbuild`,
+> `BundleCommand`, `ASSETFILES_DIRS`, and HMR in `runserver`) lives in the
+> opt-in **`@alexi/bundler`** package (`BundlerConfig`).
 
 ## Overview
 
 Static files in Alexi follow Django's conventions:
 
-- **Finders** locate files in app directories or configured paths
-- **Storage** handles reading and serving files
-- **Middleware** intercepts requests and serves static content
+- **Finders** locate files in app `static/` directories and `STATICFILES_DIRS`
+- **Storage** (`StaticFilesStorage`, unified onto `@alexi/core/storage`) reads
+  and serves collected static files and plugs into `STORAGES.staticfiles`
+- **Middleware** (`StaticFilesMiddleware`, `MediaFilesMiddleware`) intercepts
+  requests and serves static/media content with path-traversal protection
+- **`@alexi/bundler`** (optional) compiles TypeScript frontend and Service
+  Worker entrypoints declared in `ASSETFILES_DIRS`
 
 In development, files are served directly from source directories. In
-production, use `collectstatic` to gather all files into a single directory.
+production, run `collectstatic` to gather all files into `STATIC_ROOT`.
 
 ---
 
@@ -21,10 +33,20 @@ production, use `collectstatic` to gather all files into a single directory.
 
 ### Settings
 
-Configure static files in your settings module:
+Configure static files (and optionally `@alexi/bundler`) in
+`project/settings.ts`:
 
 ```ts
-// project/web.settings.ts
+// project/settings.ts
+import { StaticfilesConfig, StaticFilesStorage } from "@alexi/core/staticfiles";
+import { FileSystemStorage } from "@alexi/core/storage/backends/filesystem";
+import { BundlerConfig } from "@alexi/bundler"; // optional: only if bundling TS/SW assets
+
+export const INSTALLED_APPS = [
+  StaticfilesConfig,
+  BundlerConfig, // optional
+  // ... your apps
+];
 
 // URL prefix for static files
 export const STATIC_URL = "/static/";
@@ -38,13 +60,25 @@ export const STATICFILES_DIRS = [
   "./vendor/static",
 ];
 
-// Development mode
+// Django 4.2+ STORAGES configuration
+export const STORAGES = {
+  default: {
+    BACKEND: new FileSystemStorage({ location: "./media", baseUrl: "/media/" }),
+  },
+  staticfiles: {
+    BACKEND: new StaticFilesStorage({
+      location: STATIC_ROOT,
+      baseUrl: STATIC_URL,
+    }),
+  },
+};
+
 export const DEBUG = true;
 ```
 
 ### Directory Structure
 
-Static files follow a namespaced convention to avoid conflicts:
+Static files follow a namespaced convention to avoid conflicts across apps:
 
 ```
 src/
@@ -70,15 +104,15 @@ Files are accessed via URL: `/static/myapp/css/styles.css`
 
 ## Finders
 
-Finders locate static files in the filesystem. Alexi provides two built-in
-finders:
+Finders locate static files on the filesystem. `@alexi/core/staticfiles`
+provides two built-in finders plus a combined wrapper:
 
-### AppDirectoriesFinder
+### `AppDirectoriesFinder`
 
-Searches for files in each app's `static/` directory:
+Searches for files in each installed app's `<appPath>/static/` directory:
 
 ```ts
-import { AppDirectoriesFinder } from "@alexi/staticfiles";
+import { AppDirectoriesFinder } from "@alexi/core/staticfiles";
 
 const finder = new AppDirectoriesFinder({
   installedApps: ["myapp", "anotherapp"],
@@ -94,12 +128,12 @@ const result = await finder.find("myapp/css/styles.css");
 // → { path: "/abs/path/src/myapp/static/myapp/css/styles.css", source: "myapp" }
 ```
 
-### FileSystemFinder
+### `FileSystemFinder`
 
 Searches additional directories (like `STATICFILES_DIRS`):
 
 ```ts
-import { FileSystemFinder } from "@alexi/staticfiles";
+import { FileSystemFinder } from "@alexi/core/staticfiles";
 
 const finder = new FileSystemFinder({
   directories: ["./assets", "./vendor/static"],
@@ -110,17 +144,17 @@ const result = await finder.find("vendor/jquery.js");
 // → { path: "/abs/path/vendor/static/vendor/jquery.js", source: "./vendor/static" }
 ```
 
-### StaticFileFinders (Combined)
+### `StaticFileFinders` (Combined)
 
 Searches multiple finders in order:
 
 ```ts
-import { conf } from "@alexi/core";
-import { StaticFileFinders } from "@alexi/staticfiles";
+import settings from "@alexi/core/conf";
+import { StaticFileFinders } from "@alexi/core/staticfiles";
 
 const finders = StaticFileFinders.fromSettings({
-  installedApps: conf.INSTALLED_APPS,
-  staticFilesDirs: conf.STATICFILES_DIRS,
+  installedApps: settings.INSTALLED_APPS,
+  staticFilesDirs: settings.STATICFILES_DIRS,
   projectRoot: Deno.cwd(),
 });
 
@@ -132,42 +166,12 @@ const result = await finders.find("myapp/bundle.js");
 
 ## Storage
 
-Storage backends handle reading files and generating URLs.
-
-### FileSystemStorage
-
-Reads files from a base directory:
+`StaticFilesStorage` extends `@alexi/core/storage`'s `FileSystemStorage` (and
+therefore `Storage`), inheriting `safeJoin` path-traversal protection and
+plugging directly into `STORAGES.staticfiles`:
 
 ```ts
-import { FileSystemStorage } from "@alexi/staticfiles";
-
-const storage = new FileSystemStorage({
-  baseDir: "./staticfiles",
-  urlPrefix: "/static/",
-});
-
-// Read a file
-const file = await storage.read("myapp/css/styles.css");
-if (file) {
-  console.log(file.contentType); // "text/css; charset=utf-8"
-  console.log(file.size); // 1234
-  console.log(file.content); // Uint8Array
-}
-
-// Check if file exists
-const exists = await storage.exists("myapp/logo.png");
-
-// Get URL for a file
-const url = storage.url("myapp/logo.png");
-// → "/static/myapp/logo.png"
-```
-
-### StaticFilesStorage
-
-Main storage class with development/production modes:
-
-```ts
-import { StaticFilesStorage } from "@alexi/staticfiles";
+import { StaticFilesStorage } from "@alexi/core/staticfiles";
 
 // Production mode (reads from STATIC_ROOT)
 const storage = StaticFilesStorage.forProduction({
@@ -175,74 +179,102 @@ const storage = StaticFilesStorage.forProduction({
   staticUrl: "/static/",
 });
 
-const file = await storage.read("myapp/bundle.js");
+// Read file with content type and ETag
+const file = await storage.read("myapp/css/styles.css");
+if (file) {
+  console.log(file.contentType); // "text/css; charset=utf-8"
+  console.log(file.size); // 1234
+  console.log(file.content); // Uint8Array
+}
+
+// Check existence and generate URL
+const exists = await storage.exists("myapp/logo.png");
+const url = await storage.url("myapp/logo.png");
+// → "/static/myapp/logo.png"
 ```
 
 ---
 
 ## Middleware
 
-### staticFilesMiddleware
+### `staticFilesMiddleware`
 
-Intercepts requests to `STATIC_URL` and serves files:
+Intercepts requests to `STATIC_URL` and serves files (returns a
+`MiddlewareClass` ready for `MIDDLEWARE`):
 
 ```ts
-import { conf } from "@alexi/core";
-import { staticFilesMiddleware } from "@alexi/staticfiles";
+import settings from "@alexi/core/conf";
+import { staticFilesMiddleware } from "@alexi/core/staticfiles";
 
-// In your settings file:
-export function createMiddleware({ debug }: { debug: boolean }) {
-  return [
-    staticFilesMiddleware({
-      installedApps: conf.INSTALLED_APPS,
-      staticUrl: conf.STATIC_URL,
-      debug,
-    }),
-  ];
-}
+export const MIDDLEWARE = [
+  staticFilesMiddleware({
+    installedApps: ["myapp"],
+    appPaths: { myapp: "./src/myapp" },
+    staticUrl: "/static/",
+    debug: true,
+  }),
+];
 ```
 
 Options:
 
-| Option             | Type       | Default                   | Description            |
-| ------------------ | ---------- | ------------------------- | ---------------------- |
-| `installedApps`    | `string[]` | (required)                | List of installed apps |
-| `staticFilesDirs`  | `string[]` | `[]`                      | Additional directories |
-| `staticUrl`        | `string`   | `"/static/"`              | URL prefix             |
-| `staticRoot`       | `string`   | -                         | Production static root |
-| `debug`            | `boolean`  | `false`                   | Development mode       |
-| `devCacheControl`  | `string`   | `"no-cache"`              | Cache header (dev)     |
-| `prodCacheControl` | `string`   | `"public, max-age=86400"` | Cache header (prod)    |
+| Option                      | Type                     | Default                                 | Description                  |
+| --------------------------- | ------------------------ | --------------------------------------- | ---------------------------- |
+| `installedApps`             | `string[]`               | (required)                              | List of installed app names  |
+| `appPaths`                  | `Record<string, string>` | (required)                              | Map of app names to paths    |
+| `staticFilesDirs`           | `string[]`               | `[]`                                    | Additional directories       |
+| `staticUrl`                 | `string`                 | `"/static/"`                            | URL prefix                   |
+| `staticRoot`                | `string`                 | —                                       | Production static root       |
+| `debug`                     | `boolean`                | `false`                                 | Development mode             |
+| `devCacheControl`           | `string`                 | `"no-cache"`                            | Cache header (dev)           |
+| `prodCacheControl`          | `string`                 | `"public, max-age=86400"`               | Cache header (prod)          |
+| `prodImmutableCacheControl` | `string`                 | `"public, max-age=31536000, immutable"` | Cache header (hashed assets) |
 
-### serveBundleMiddleware
+### `mediaFilesMiddleware`
 
-Serves bundle files from root URL (for development):
+Serves user-uploaded media files during development with built-in path-traversal
+protection:
 
 ```ts
-import { conf } from "@alexi/core";
-import { serveBundleMiddleware } from "@alexi/staticfiles";
+import { mediaFilesMiddleware } from "@alexi/core/staticfiles";
+
+export const MIDDLEWARE = [
+  mediaFilesMiddleware({
+    mediaRoot: "./media",
+    mediaUrl: "/media/",
+  }),
+];
+```
+
+### `serveBundleMiddleware`
+
+Serves bundle files from the root URL (useful for Service Worker scopes like
+`/worker.js` during development):
+
+```ts
+import { serveBundleMiddleware } from "@alexi/core/staticfiles";
 
 const bundleMiddleware = serveBundleMiddleware({
-  installedApps: conf.INSTALLED_APPS,
-  bundleFiles: ["bundle.js", "bundle.css", "chunks/"],
+  installedApps: ["myapp"],
+  appPaths: { myapp: "./src/myapp" },
+  bundleFiles: ["worker.js", "bundle.js", "bundle.css"],
   debug: true,
 });
 ```
 
-This allows accessing `/bundle.js` instead of `/static/myapp/bundle.js`.
-
-### staticServe
+### `staticServe`
 
 Create a view function for URL patterns:
 
 ```ts
-import { conf } from "@alexi/core";
-import { path } from "@alexi/urls";
-import { staticServe } from "@alexi/staticfiles";
+import settings from "@alexi/core/conf";
+import { path } from "@alexi/core/urls";
+import { staticServe } from "@alexi/core/staticfiles";
 
 const serveStatic = staticServe({
-  installedApps: conf.INSTALLED_APPS,
-  debug: conf.DEBUG,
+  installedApps: ["myapp"],
+  appPaths: { myapp: "./src/myapp" },
+  debug: settings.DEBUG,
 });
 
 export const urlpatterns = [
@@ -252,198 +284,105 @@ export const urlpatterns = [
 
 ---
 
-## App Static Directory Configuration
+## App Static Directory Discovery
 
-Each app declares its static directory via `staticDir` in its `app.ts`:
+Static files are auto-discovered by convention from `<appPath>/static/` for
+every app in `INSTALLED_APPS`. Set `appPath` on your `AppConfig` (using
+`import.meta.url` for published JSR packages):
 
 ```ts
-// src/myapp/app.ts
-import type { AppConfig } from "@alexi/types";
+// src/myapp/mod.ts
+import type { AppConfig } from "@alexi/core/apps";
 
-const config: AppConfig = {
+export const MyAppConfig: AppConfig = {
   name: "myapp",
   verboseName: "My App",
-
-  // Project-local app: relative path resolved against src/<name>/
-  staticDir: "./static",
+  appPath: new URL("./", import.meta.url).href,
 };
-
-export default config;
 ```
 
-For **published packages** (e.g. on JSR), use `import.meta.url` so the path
-resolves correctly regardless of where the package is installed:
-
-```ts
-// src/mypkg/app.ts
-import type { AppConfig } from "@alexi/types";
-
-const config: AppConfig = {
-  name: "mypkg",
-  verboseName: "My Package",
-
-  // Resolves to the package's actual install location at runtime —
-  // works in JSR cache, local dev, and any other layout.
-  staticDir: new URL("./static/", import.meta.url).href,
-};
-
-export default config;
-```
-
-`collectstatic` automatically detects `file://` URLs and resolves them to the
-correct filesystem path (including Windows drive letters).
+`collectstatic` resolves both relative paths and `file://` URLs automatically.
 
 ---
 
 ## Management Commands
 
-### collectstatic
+### `collectstatic` (`@alexi/core/staticfiles`)
 
 Collect all static files into `STATIC_ROOT` for production:
 
 ```bash
-deno run -A manage.ts collectstatic
+deno run -A --unstable-kv manage.ts collectstatic --settings ./project/settings.ts
 
 # Skip confirmation
-deno run -A manage.ts collectstatic --no-input
+deno run -A --unstable-kv manage.ts collectstatic --no-input --settings ./project/settings.ts
 
 # Clear existing files first
-deno run -A manage.ts collectstatic --clear
+deno run -A --unstable-kv manage.ts collectstatic --clear --settings ./project/settings.ts
 ```
 
-Output:
+### `bundle` (`@alexi/bundler`)
 
-```
-Collecting static files...
-  myapp/css/styles.css → staticfiles/myapp/css/styles.css
-  myapp/js/app.js → staticfiles/myapp/js/app.js
-  anotherapp/bundle.js → staticfiles/anotherapp/bundle.js
-
-Copied 15 static files to ./staticfiles/
-```
-
-### bundle
-
-Bundle frontend assets for production:
+Client and Service Worker bundling is provided by the opt-in
+**`@alexi/bundler`** package (`BundlerConfig` in `INSTALLED_APPS`). It uses
+`esbuild` + `esbuild-deno-loader` to compile the TypeScript entrypoints
+configured in `ASSETFILES_DIRS`:
 
 ```bash
-# Bundle default app
-deno run -A manage.ts bundle
-
-# Bundle specific app
-deno run -A manage.ts bundle --app myapp-ui
+# Bundle all ASSETFILES_DIRS entrypoints
+deno run -A --unstable-kv manage.ts bundle --settings ./project/settings.ts
 
 # Watch mode
-deno run -A manage.ts bundle --watch
+deno run -A --unstable-kv manage.ts bundle --watch --settings ./project/settings.ts
+```
+
+Add `BundlerConfig` after `StaticfilesConfig` in `INSTALLED_APPS` so `bundle`
+and `runserver` HMR are registered:
+
+```ts
+// project/settings.ts
+import { StaticfilesConfig } from "@alexi/core/staticfiles";
+import { BundlerConfig } from "@alexi/bundler";
+
+export const INSTALLED_APPS = [
+  StaticfilesConfig,
+  BundlerConfig,
+  // ...
+];
 ```
 
 ---
 
-## Content Types
-
-Alexi automatically detects content types from file extensions:
-
-| Extension       | Content-Type                      |
-| --------------- | --------------------------------- |
-| `.html`         | `text/html; charset=utf-8`        |
-| `.css`          | `text/css; charset=utf-8`         |
-| `.js`, `.mjs`   | `text/javascript; charset=utf-8`  |
-| `.json`         | `application/json; charset=utf-8` |
-| `.svg`          | `image/svg+xml`                   |
-| `.png`          | `image/png`                       |
-| `.jpg`, `.jpeg` | `image/jpeg`                      |
-| `.gif`          | `image/gif`                       |
-| `.webp`         | `image/webp`                      |
-| `.woff`         | `font/woff`                       |
-| `.woff2`        | `font/woff2`                      |
-| `.pdf`          | `application/pdf`                 |
-| `.wasm`         | `application/wasm`                |
-
-Get content type programmatically:
+## Content Types & Utilities
 
 ```ts
-import { getContentType } from "@alexi/staticfiles";
+import {
+  extractStaticPath,
+  getContentType,
+  isStaticFileRequest,
+} from "@alexi/core/staticfiles";
 
 const type = getContentType("styles.css");
 // → "text/css; charset=utf-8"
-```
 
----
-
-## Caching
-
-### Development
-
-In development mode (`DEBUG=true`), files are served with:
-
-- `Cache-Control: no-cache`
-- ETag headers for conditional requests
-
-This ensures you always see the latest changes.
-
-### Production
-
-In production, files are served with appropriate cache headers:
-
-- **Immutable files** (with content hashes):
-  `public, max-age=31536000, immutable`
-- **Other files**: `public, max-age=86400`
-
-Configure custom cache headers:
-
-```ts
-staticFilesMiddleware({
-  debug: false,
-  prodCacheControl: "public, max-age=604800", // 1 week
-  prodImmutableCacheControl: "public, max-age=31536000, immutable", // 1 year
-});
-```
-
----
-
-## Utility Functions
-
-### isStaticFileRequest
-
-Check if a request is for a static file:
-
-```ts
-import { isStaticFileRequest } from "@alexi/staticfiles";
-
-if (isStaticFileRequest(request.pathname, "/static/")) {
-  // Handle static file
+if (isStaticFileRequest("/static/myapp/logo.png", "/static/")) {
+  const rel = extractStaticPath("/static/myapp/logo.png", "/static/");
+  // → "myapp/logo.png"
 }
 ```
 
-### extractStaticPath
-
-Extract the file path from a static URL:
-
-```ts
-import { extractStaticPath } from "@alexi/staticfiles";
-
-const path = extractStaticPath("/static/myapp/logo.png", "/static/");
-// → "myapp/logo.png"
-```
-
 ---
 
-## Content-Hash Cache Busting
+## Content-Hash Cache Busting (`@alexi/bundler`)
 
-Alexi supports Django-style content-hash cache busting via esbuild's native
-`entryNames` option. When enabled, the `bundle` command produces output
-filenames that include a content hash (e.g. `document-a1b2c3d4.js`), writes a
-`staticfiles.json` manifest, and rewrites HTML references automatically.
-`AppDirectoriesFinder` then resolves logical filenames to their hashed
-counterparts at request time — callers never need to know the hash.
-
-### Enabling Cache Busting
-
-Set `options.entryNames` on the non-worker entry in `ASSETFILES_DIRS`:
+When using `@alexi/bundler`, set `options.entryNames: "[name]-[hash]"` on
+non-worker entries in `ASSETFILES_DIRS`:
 
 ```ts
-// project/web.settings.ts
-export const ASSETFILES_DIRS = [
+// project/settings.ts
+import type { AssetfilesDirConfig } from "@alexi/core/apps";
+
+export const ASSETFILES_DIRS: AssetfilesDirConfig[] = [
   {
     // Service Worker — always plain [name], no hash (SW URL must stay stable)
     path: "./src/my-app/workers/my-app",
@@ -461,16 +400,12 @@ export const ASSETFILES_DIRS = [
 ];
 ```
 
-Apps scaffolded with `startapp --type browser` get this configuration by
-default.
-
 ### How It Works
 
-1. `bundle` passes `entryNames: "[name]-[hash]"` to esbuild; the output filename
-   includes a content hash (e.g. `document-a1b2c3d4.js`).
-2. After the build, `bundle` parses esbuild's metafile and writes a
-   `staticfiles.json` manifest to the **parent** of `outputDir` (e.g.
-   `static/staticfiles.json`):
+1. `bundle` passes `entryNames: "[name]-[hash]"` to `esbuild`, generating hashed
+   files such as `document-a1b2c3d4.js`.
+2. After the build, `bundle` writes a `staticfiles.json` manifest to
+   `<outputDir>/../staticfiles.json`:
 
    ```json
    {
@@ -481,145 +416,25 @@ default.
    }
    ```
 
-3. `.html` files in the output directory that reference the un-hashed filename
-   are automatically rewritten to use the hashed filename.
-4. `AppDirectoriesFinder.find()` reads the manifest at request time — requesting
+3. `AppDirectoriesFinder.find()` reads the manifest at request time — requesting
    `/static/my-app/document.js` transparently serves
    `my-app/document-a1b2c3d4.js`.
-
-### Service Worker Exception
-
-Service Worker entries (filenames matching `*worker*.js` or `sw.js`) **always**
-use `[name]` (no hash), regardless of the `entryNames` option. This keeps the SW
-registration URL stable across deploys:
-
-```ts
-// worker.js — never hashed
-// document-a1b2c3d4.js — hashed, cache-busted
-```
-
-### Manifest Location
-
-The manifest is written to `<outputDir>/../staticfiles.json` — one level above
-the namespaced output directory (i.e. the app's `static/` root). Multiple
-entries targeting the same `outputDir` are merged into a single manifest file.
-
-### entryNames Option Reference
-
-| Value             | Output filename        | Manifest written? |
-| ----------------- | ---------------------- | ----------------- |
-| `"[name]"`        | `document.js`          | No                |
-| `"[name]-[hash]"` | `document-a1b2c3d4.js` | Yes               |
-| _(omitted)_       | `document.js`          | No                |
+4. Service Worker entries (`*worker*.js`, `sw.js`) always use `[name]` without a
+   hash so browser SW updates work reliably.
 
 ---
 
 ## Best Practices
 
-### 1. Use Namespaced Directories
-
-Always namespace static files by app name:
-
-```
-✅ src/myapp/static/myapp/styles.css
-❌ src/myapp/static/styles.css
-```
-
-### 2. Use collectstatic for Production
-
-Never serve files directly from source in production:
-
-```bash
-# Build step
-deno run -A manage.ts collectstatic --no-input
-
-# Serve from STATIC_ROOT or CDN
-```
-
-### 3. Use Content Hashes for Cache Busting
-
-Use `options: { entryNames: "[name]-[hash]" }` on frontend entries in
-`ASSETFILES_DIRS` to enable automatic content-hash cache busting. See
-[Content-Hash Cache Busting](#content-hash-cache-busting) above.
-
-```ts
-options: {
-  entryNames: "[name]-[hash]";
-}
-```
-
-Never manually name files with hashes — let esbuild and the manifest handle it.
-
-### 4. Separate Static and Media Files
-
-- **Static files**: CSS, JS, images bundled with your app
-- **Media files**: User-uploaded content (use separate storage)
-
-### 5. Configure CORS for CDN
-
-When serving from a CDN, ensure CORS headers are set:
-
-```ts
-corsMiddleware({
-  origins: ["https://cdn.example.com"],
-});
-```
-
----
-
-## API Reference
-
-### Finders
-
-```ts
-interface StaticFileFinder {
-  find(path: string): Promise<FinderResult | null>;
-  list(): AsyncGenerator<[urlPath: string, absPath: string, source: string]>;
-}
-
-interface FinderResult {
-  path: string;    // Absolute file path
-  source: string;  // App or directory name
-}
-
-class AppDirectoriesFinder implements StaticFileFinder { ... }
-class FileSystemFinder implements StaticFileFinder { ... }
-class StaticFileFinders implements StaticFileFinder { ... }
-```
-
-### Storage
-
-```ts
-interface StaticFile {
-  content: Uint8Array;
-  contentType: string;
-  size: number;
-  lastModified?: Date;
-  etag?: string;
-}
-
-interface StaticFileStorage {
-  read(path: string): Promise<StaticFile | null>;
-  exists(path: string): Promise<boolean>;
-  url(path: string): string;
-}
-
-class FileSystemStorage implements StaticFileStorage { ... }
-class StaticFilesStorage { ... }
-```
-
-### Middleware
-
-```ts
-function staticFilesMiddleware(options: StaticServeOptions): Middleware;
-function serveBundleMiddleware(options: BundleServeOptions): Middleware;
-function staticServe(options: StaticServeOptions): View;
-```
-
-### Utilities
-
-```ts
-function getContentType(path: string): string;
-function isStaticFileRequest(pathname: string, staticUrl?: string): boolean;
-function extractStaticPath(pathname: string, staticUrl?: string): string | null;
-```
+1. **Use namespaced directories** — Always put static files in
+   `src/<app>/static/<app>/...` to avoid cross-app collisions.
+2. **Run `collectstatic` for production** — Never serve uncollected source files
+   in production; serve `STATIC_ROOT` via CDN or reverse proxy.
+3. **Keep `@alexi/bundler` opt-in** — Server-only API projects that don't bundle
+   browser TypeScript can omit `@alexi/bundler` completely and rely solely on
+   pure-TS `@alexi/core/staticfiles`.
+4. **Separate static and media files** — Configure `STORAGES.staticfiles` for
+   immutable app assets and `STORAGES.default` for user-uploaded media.
+5. **Use `{% static %}` in templates** — Register `staticContextProcessor` in
+   `TEMPLATES[0].OPTIONS.contextProcessors` and reference assets with
+   `{% static 'myapp/css/styles.css' %}`.
