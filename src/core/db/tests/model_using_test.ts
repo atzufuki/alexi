@@ -34,11 +34,8 @@ class Task extends Model {
 
 Deno.test("Model.save() - uses using parameter over default backend", async () => {
   // Setup two backends
-  const dbPath1 = `./.test-db-using-save-1-${Date.now()}`;
-  const dbPath2 = `./.test-db-using-save-2-${Date.now()}`;
-
-  const backend1 = new DenoKVBackend({ name: "backend1", path: dbPath1 });
-  const backend2 = new DenoKVBackend({ name: "backend2", path: dbPath2 });
+  const backend1 = new DenoKVBackend({ name: "backend1", path: ":memory:" });
+  const backend2 = new DenoKVBackend({ name: "backend2", path: ":memory:" });
 
   await backend1.connect();
   await backend2.connect();
@@ -67,20 +64,12 @@ Deno.test("Model.save() - uses using parameter over default backend", async () =
     await reset();
     await backend1.disconnect();
     await backend2.disconnect();
-
-    try {
-      await Deno.remove(dbPath1, { recursive: true });
-      await Deno.remove(dbPath2, { recursive: true });
-    } catch { /* ignore */ }
   }
 });
 
 Deno.test("Model.save() - uses using parameter with named backend", async () => {
-  const dbPath1 = `./.test-db-using-save-named-1-${Date.now()}`;
-  const dbPath2 = `./.test-db-using-save-named-2-${Date.now()}`;
-
-  const backend1 = new DenoKVBackend({ name: "default", path: dbPath1 });
-  const backend2 = new DenoKVBackend({ name: "secondary", path: dbPath2 });
+  const backend1 = new DenoKVBackend({ name: "default", path: ":memory:" });
+  const backend2 = new DenoKVBackend({ name: "secondary", path: ":memory:" });
 
   await backend1.connect();
   await backend2.connect();
@@ -111,20 +100,12 @@ Deno.test("Model.save() - uses using parameter with named backend", async () => 
     await reset();
     await backend1.disconnect();
     await backend2.disconnect();
-
-    try {
-      await Deno.remove(dbPath1, { recursive: true });
-      await Deno.remove(dbPath2, { recursive: true });
-    } catch { /* ignore */ }
   }
 });
 
 Deno.test("Model.delete() - uses using parameter", async () => {
-  const dbPath1 = `./.test-db-using-delete-1-${Date.now()}`;
-  const dbPath2 = `./.test-db-using-delete-2-${Date.now()}`;
-
-  const backend1 = new DenoKVBackend({ name: "backend1", path: dbPath1 });
-  const backend2 = new DenoKVBackend({ name: "backend2", path: dbPath2 });
+  const backend1 = new DenoKVBackend({ name: "backend1", path: ":memory:" });
+  const backend2 = new DenoKVBackend({ name: "backend2", path: ":memory:" });
 
   await backend1.connect();
   await backend2.connect();
@@ -169,20 +150,12 @@ Deno.test("Model.delete() - uses using parameter", async () => {
     await reset();
     await backend1.disconnect();
     await backend2.disconnect();
-
-    try {
-      await Deno.remove(dbPath1, { recursive: true });
-      await Deno.remove(dbPath2, { recursive: true });
-    } catch { /* ignore */ }
   }
 });
 
 Deno.test("Model.delete() - uses instance _backend when no using parameter", async () => {
-  const dbPath1 = `./.test-db-instance-backend-1-${Date.now()}`;
-  const dbPath2 = `./.test-db-instance-backend-2-${Date.now()}`;
-
-  const backend1 = new DenoKVBackend({ name: "backend1", path: dbPath1 });
-  const backend2 = new DenoKVBackend({ name: "backend2", path: dbPath2 });
+  const backend1 = new DenoKVBackend({ name: "backend1", path: ":memory:" });
+  const backend2 = new DenoKVBackend({ name: "backend2", path: ":memory:" });
 
   await backend1.connect();
   await backend2.connect();
@@ -211,17 +184,11 @@ Deno.test("Model.delete() - uses instance _backend when no using parameter", asy
     await reset();
     await backend1.disconnect();
     await backend2.disconnect();
-
-    try {
-      await Deno.remove(dbPath1, { recursive: true });
-      await Deno.remove(dbPath2, { recursive: true });
-    } catch { /* ignore */ }
   }
 });
 
 Deno.test("Model.save() - update uses instance _backend when no using parameter", async () => {
-  const dbPath = `./.test-db-instance-backend-save-${Date.now()}`;
-  const backend = new DenoKVBackend({ name: "test", path: dbPath });
+  const backend = new DenoKVBackend({ name: "test", path: ":memory:" });
 
   await backend.connect();
   registerBackend("default", backend);
@@ -247,16 +214,11 @@ Deno.test("Model.save() - update uses instance _backend when no using parameter"
   } finally {
     await reset();
     await backend.disconnect();
-
-    try {
-      await Deno.remove(dbPath, { recursive: true });
-    } catch { /* ignore */ }
   }
 });
 
 Deno.test("Model.refresh() - uses using parameter", async () => {
-  const dbPath = `./.test-db-refresh-using-${Date.now()}`;
-  const backend = new DenoKVBackend({ name: "test", path: dbPath });
+  const backend = new DenoKVBackend({ name: "test", path: ":memory:" });
 
   await backend.connect();
   registerBackend("default", backend);
@@ -280,16 +242,11 @@ Deno.test("Model.refresh() - uses using parameter", async () => {
   } finally {
     await reset();
     await backend.disconnect();
-
-    try {
-      await Deno.remove(dbPath, { recursive: true });
-    } catch { /* ignore */ }
   }
 });
 
 Deno.test("Model.save() - throws error for unknown named backend", async () => {
-  const dbPath = `./.test-db-unknown-backend-${Date.now()}`;
-  const backend = new DenoKVBackend({ name: "test", path: dbPath });
+  const backend = new DenoKVBackend({ name: "test", path: ":memory:" });
 
   await backend.connect();
   registerBackend("default", backend);
@@ -307,9 +264,5 @@ Deno.test("Model.save() - throws error for unknown named backend", async () => {
   } finally {
     await reset();
     await backend.disconnect();
-
-    try {
-      await Deno.remove(dbPath, { recursive: true });
-    } catch { /* ignore */ }
   }
 });

@@ -232,26 +232,17 @@ Deno.test("IntegerField - integer validation", () => {
 });
 
 Deno.test("DenoKVBackend - connection", async () => {
-  // Use unique path for this test
-  const dbPath = `./.test-db-conn-${Date.now()}`;
-  const backend = new DenoKVBackend({ name: "test-db", path: dbPath });
+  const backend = new DenoKVBackend({ name: "test-db", path: ":memory:" });
 
   await backend.connect();
   assertEquals(backend.isConnected, true);
 
   await backend.disconnect();
   assertEquals(backend.isConnected, false);
-
-  // Clean up test database
-  try {
-    await Deno.remove(dbPath, { recursive: true });
-  } catch { /* ignore */ }
 });
 
 Deno.test("DenoKVBackend - CRUD operations", async () => {
-  // Use unique path for this test
-  const dbPath = `./.test-db-crud-${Date.now()}`;
-  const backend = new DenoKVBackend({ name: "test-crud", path: dbPath });
+  const backend = new DenoKVBackend({ name: "test-crud", path: ":memory:" });
   await backend.connect();
 
   try {
@@ -290,17 +281,11 @@ Deno.test("DenoKVBackend - CRUD operations", async () => {
     assertEquals(remaining.length, 0);
   } finally {
     await backend.disconnect();
-    // Clean up test database
-    try {
-      await Deno.remove(dbPath, { recursive: true });
-    } catch { /* ignore */ }
   }
 });
 
 Deno.test("DenoKVBackend - filter operations", async () => {
-  // Use unique path for this test
-  const dbPath = `./.test-db-filter-${Date.now()}`;
-  const backend = new DenoKVBackend({ name: "test-filter", path: dbPath });
+  const backend = new DenoKVBackend({ name: "test-filter", path: ":memory:" });
   await backend.connect();
 
   try {
@@ -374,17 +359,14 @@ Deno.test("DenoKVBackend - filter operations", async () => {
     assertEquals(notExists, false);
   } finally {
     await backend.disconnect();
-    // Clean up test database
-    try {
-      await Deno.remove(dbPath, { recursive: true });
-    } catch { /* ignore */ }
   }
 });
 
 Deno.test("DenoKVBackend - aggregation", async () => {
-  // Use unique path for this test
-  const dbPath = `./.test-db-aggregate-${Date.now()}`;
-  const backend = new DenoKVBackend({ name: "test-aggregate", path: dbPath });
+  const backend = new DenoKVBackend({
+    name: "test-aggregate",
+    path: ":memory:",
+  });
   await backend.connect();
 
   try {
@@ -416,10 +398,6 @@ Deno.test("DenoKVBackend - aggregation", async () => {
     assertEquals(stats.maxViews, 300);
   } finally {
     await backend.disconnect();
-    // Clean up test database
-    try {
-      await Deno.remove(dbPath, { recursive: true });
-    } catch { /* ignore */ }
   }
 });
 
@@ -436,9 +414,7 @@ class UniqueEmail extends Model {
 }
 
 Deno.test("DenoKVBackend - unique field constraint", async () => {
-  // Use unique path for this test
-  const dbPath = `./.test-db-unique-${Date.now()}`;
-  const backend = new DenoKVBackend({ name: "test-db", path: dbPath });
+  const backend = new DenoKVBackend({ name: "test-db", path: ":memory:" });
   await backend.connect();
   registerBackend("default", backend);
 
@@ -499,10 +475,6 @@ Deno.test("DenoKVBackend - unique field constraint", async () => {
   } finally {
     await reset();
     await backend.disconnect();
-    // Clean up test database
-    try {
-      await Deno.remove(dbPath, { recursive: true });
-    } catch { /* ignore */ }
   }
 });
 
@@ -637,10 +609,9 @@ Deno.test("Model.toDB - ForeignKey outputs column name format", () => {
 // ============================================================================
 
 Deno.test("DenoKVBackend - getOrCreate creates new object", async () => {
-  const dbPath = `./.test-db-get-or-create-${Date.now()}`;
   const backend = new DenoKVBackend({
     name: "test-get-or-create",
-    path: dbPath,
+    path: ":memory:",
   });
   await backend.connect();
 
@@ -663,17 +634,13 @@ Deno.test("DenoKVBackend - getOrCreate creates new object", async () => {
     assertEquals(count, 1);
   } finally {
     await backend.disconnect();
-    try {
-      await Deno.remove(dbPath, { recursive: true });
-    } catch { /* ignore */ }
   }
 });
 
 Deno.test("DenoKVBackend - getOrCreate returns existing object", async () => {
-  const dbPath = `./.test-db-get-or-create-existing-${Date.now()}`;
   const backend = new DenoKVBackend({
     name: "test-get-or-create",
-    path: dbPath,
+    path: ":memory:",
   });
   await backend.connect();
 
@@ -701,17 +668,13 @@ Deno.test("DenoKVBackend - getOrCreate returns existing object", async () => {
     assertEquals(count, 1);
   } finally {
     await backend.disconnect();
-    try {
-      await Deno.remove(dbPath, { recursive: true });
-    } catch { /* ignore */ }
   }
 });
 
 Deno.test("DenoKVBackend - updateOrCreate creates new object", async () => {
-  const dbPath = `./.test-db-update-or-create-${Date.now()}`;
   const backend = new DenoKVBackend({
     name: "test-update-or-create",
-    path: dbPath,
+    path: ":memory:",
   });
   await backend.connect();
 
@@ -734,17 +697,13 @@ Deno.test("DenoKVBackend - updateOrCreate creates new object", async () => {
     assertEquals(count, 1);
   } finally {
     await backend.disconnect();
-    try {
-      await Deno.remove(dbPath, { recursive: true });
-    } catch { /* ignore */ }
   }
 });
 
 Deno.test("DenoKVBackend - updateOrCreate updates existing object", async () => {
-  const dbPath = `./.test-db-update-or-create-existing-${Date.now()}`;
   const backend = new DenoKVBackend({
     name: "test-update-or-create",
-    path: dbPath,
+    path: ":memory:",
   });
   await backend.connect();
 
@@ -776,8 +735,5 @@ Deno.test("DenoKVBackend - updateOrCreate updates existing object", async () => 
     assertEquals(fetched.email.get(), "updated@example.com");
   } finally {
     await backend.disconnect();
-    try {
-      await Deno.remove(dbPath, { recursive: true });
-    } catch { /* ignore */ }
   }
 });
