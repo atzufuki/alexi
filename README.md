@@ -375,11 +375,14 @@ See the [docs/](./docs/) directory for detailed guides:
 
 ### Core & Modules
 
+- [Settings Reference (`@alexi/core/conf`)](./docs/core/settings.md)
 - [URL Routing](./docs/urls.md)
 - [Views & Templates](./docs/views.md)
+- [Forms & `ModelForm`](./docs/core/forms.md)
 - [Real-Time: SSE & WebSockets](./docs/core/realtime.md)
 - [Offline MPA Guide](./docs/offline-mpa.md)
 - [Middleware](./docs/middleware/middleware.md)
+- [Signals & Exceptions](./docs/core/signals.md)
 - [Management Commands](./docs/core/management.md)
 - [ORM Models](./docs/db/models.md)
 - [Database Backends](./docs/db/backends.md)
@@ -388,6 +391,8 @@ See the [docs/](./docs/) directory for detailed guides:
 - [REST Framework Filtering](./docs/restframework/filtering.md)
 - [REST Framework OpenAPI 3.1 & Docs](./docs/restframework/schema.md)
 - [Static Files](./docs/staticfiles/staticfiles.md)
+- [Asset Bundler (`@alexi/bundler`)](./docs/bundler.md)
+- [Email (`@alexi/core/mail`)](./docs/core/mail.md)
 - [Authentication](./docs/auth/authentication.md)
 - [Sessions](./docs/core/sessions.md)
 - [Flash Messages](./docs/core/messages.md)
