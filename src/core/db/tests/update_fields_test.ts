@@ -49,10 +49,9 @@ class Task extends Model {
 Deno.test(
   "Model.save({ updateFields }) - only listed fields are updated in DenoKV",
   async () => {
-    const dbPath = `./.test-db-update-fields-${Date.now()}`;
     const backend = new DenoKVBackend({
       name: "test-update-fields",
-      path: dbPath,
+      path: ":memory:",
     });
     await backend.connect();
     registerBackend("default", backend);
@@ -92,10 +91,9 @@ Deno.test(
 Deno.test(
   "Model.save({ updateFields }) - multiple fields can be updated at once",
   async () => {
-    const dbPath = `./.test-db-update-fields-multi-${Date.now()}`;
     const backend = new DenoKVBackend({
       name: "test-update-fields-multi",
-      path: dbPath,
+      path: ":memory:",
     });
     await backend.connect();
     registerBackend("default", backend);
@@ -129,10 +127,9 @@ Deno.test(
 Deno.test(
   "Model.save() without updateFields - full update still works",
   async () => {
-    const dbPath = `./.test-db-full-update-${Date.now()}`;
     const backend = new DenoKVBackend({
       name: "test-full-update",
-      path: dbPath,
+      path: ":memory:",
     });
     await backend.connect();
     registerBackend("default", backend);
