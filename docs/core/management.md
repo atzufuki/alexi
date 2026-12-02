@@ -361,6 +361,53 @@ Existing primary keys are updated in place (upsert semantics), and natural
 foreign keys emitted by `dumpdata --natural-foreign` are resolved automatically
 via the target model's `objects.getByNaturalKey()` (or `naturalKey()` lookup).
 
+### makemigrations
+
+Detect model schema changes against existing migrations and generate
+**immediately runnable, self-contained TypeScript migration files** with frozen
+snapshot models — just like Django's `makemigrations`.
+
+```bash
+# Detect model changes and generate a runnable migration for an app
+deno run -A --unstable-kv manage.ts makemigrations blog
+
+# Specify a custom migration name suffix
+deno run -A --unstable-kv manage.ts makemigrations blog --name add_slug_index
+
+# Create a clean empty migration skeleton for manual data or SQL migrations
+deno run -A --unstable-kv manage.ts makemigrations blog --empty
+
+# Check for unmigrated model changes (useful in CI)
+deno run -A --unstable-kv manage.ts makemigrations --check
+
+# Print the generated migration TypeScript without writing to disk
+deno run -A --unstable-kv manage.ts makemigrations blog --dry-run
+```
+
+| Option             | Type       | Default      | Description                                                    |
+| ------------------ | ---------- | ------------ | -------------------------------------------------------------- |
+| `[app]`            | positional | -            | App label to generate a migration for (optional for `--check`) |
+| `--name, -n`       | `string`   | (inferred)   | Custom migration name suffix (e.g. `add_email`)                |
+| `--empty`          | `boolean`  | `false`      | Generate an empty migration skeleton for manual operations     |
+| `--check`          | `boolean`  | `false`      | Exit non-zero if unmigrated model changes exist                |
+| `--dry-run`        | `boolean`  | `false`      | Print the generated migration without writing files            |
+| `--migrations-dir` | `string`   | `Deno.cwd()` | Root directory containing app migration folders                |
+
+Generated migrations automatically emit:
+
+- Only the exact `@alexi/core/db` imports actually used (zero unused imports)
+- Frozen snapshot `Model` subclasses with `static override meta` (`dbTable`,
+  `ordering`, `uniqueTogether`, `indexes`) and target models for `ForeignKey`
+  relations
+- Topologically ordered executable `forwards(schema: MigrationSchemaEditor)`
+  operations (`createModel`, `deprecateModel`, `addField`, `deprecateField`,
+  `alterField`, `createIndex`, `dropIndex`)
+- Automatic rollback via `MigrationExecutor` auto-reversal (`backwards()` is
+  omitted by default)
+
+See the [Database Migrations Guide](../db/migrations.md) for the full
+`makemigrations` → `migrate` → `migrate <app> zero` → `migrate --test` workflow.
+
 ---
 
 ## Creating Custom Commands

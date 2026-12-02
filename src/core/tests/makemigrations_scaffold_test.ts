@@ -1,148 +1,140 @@
 /**
- * Tests for MakemigrationsCommand scaffold template generation
+ * Tests for MakemigrationsCommand generated migration output
  *
- * Verifies that the generated backwards() stubs use `deprecateModel` /
- * `deprecateField` (for forwards-direction removals) and `restoreModel` /
- * `restoreField` (for backwards-direction undos), as documented in AGENTS.md.
+ * Verifies that `MakemigrationsCommand` generates runnable TypeScript
+ * migrations with snapshot models, executable `forwards()` calls using
+ * `deprecateModel` / `deprecateField`, and auto-reversal comments referencing
+ * `restoreModel` / `restoreField` (never the old `undeprecate` terminology).
  *
  * @module @alexi/core/tests/makemigrations_scaffold_test
  */
 
-import { assertMatch, assertStringIncludes } from "jsr:@std/assert@1";
+import {
+  assertEquals,
+  assertMatch,
+  assertStringIncludes,
+} from "jsr:@std/assert@1";
 import { MakemigrationsCommand } from "../management/commands/makemigrations.ts";
+import { AutoField, CharField, Model, type ModelMeta } from "../db/mod.ts";
+import { ModelState, ProjectState } from "../db/migrations/mod.ts";
+
+// =============================================================================
+// Test Models
+// =============================================================================
+
+class Article extends Model {
+  static override meta: ModelMeta = { dbTable: "articles" };
+  id = new AutoField({ primaryKey: true });
+  title = new CharField({ maxLength: 200 });
+}
+
+class ArticleWithLegacy extends Model {
+  static override meta: ModelMeta = { dbTable: "articles" };
+  id = new AutoField({ primaryKey: true });
+  title = new CharField({ maxLength: 200 });
+  legacy = new CharField({ maxLength: 100 });
+}
+Object.defineProperty(ArticleWithLegacy, "name", { value: "Article" });
 
 // =============================================================================
 // Helpers
 // =============================================================================
 
-/** Access private methods on MakemigrationsCommand for testing. */
-// deno-lint-ignore no-explicit-any
-type AnyChange = any;
+async function runDryRun(
+  models: Array<new () => Model>,
+  fromState: ProjectState,
+  extraArgs: Record<string, unknown> = {},
+): Promise<{ exitCode: number; output: string }> {
+  const logs: string[] = [];
+  const command = new MakemigrationsCommand();
+  command.setModels(new Map([["blog", models]]));
+  command.setMigrationState(fromState);
+  command.setConsole({
+    log: (...a: unknown[]) => logs.push(a.map(String).join(" ")),
+    error: (...a: unknown[]) => logs.push(a.map(String).join(" ")),
+    warn: (...a: unknown[]) => logs.push(a.map(String).join(" ")),
+    info: (...a: unknown[]) => logs.push(a.map(String).join(" ")),
+  });
 
-// deno-lint-ignore no-explicit-any
-function cmd(): any {
-  return new MakemigrationsCommand();
+  const result = await command.handle({
+    args: {
+      _: [],
+      app: "blog",
+      check: false,
+      empty: false,
+      "dry-run": true,
+      ...extraArgs,
+    },
+    rawArgs: [],
+    debug: false,
+  });
+
+  return { exitCode: result.exitCode, output: logs.join("\n") };
 }
 
 // =============================================================================
-// Tests — backwards() stubs use deprecate* / restore*
+// Tests
 // =============================================================================
 
 Deno.test(
-  "makemigrations scaffold: backwards stub for create_model uses deprecateModel",
-  () => {
-    const changes: AnyChange[] = [
-      { type: "create_model", modelName: "Article", appLabel: "blog" },
-    ];
-    const result: string = cmd()._generateBackwardsHints(changes);
-    assertStringIncludes(result, "schema.deprecateModel(");
-  },
-);
-
-Deno.test(
-  "makemigrations scaffold: backwards stub for delete_model uses restoreModel",
-  () => {
-    const changes: AnyChange[] = [
-      { type: "delete_model", modelName: "Article", appLabel: "blog" },
-    ];
-    const result: string = cmd()._generateBackwardsHints(changes);
-    assertStringIncludes(result, "schema.restoreModel(");
-  },
-);
-
-Deno.test(
-  "makemigrations scaffold: backwards stub for add_field uses deprecateField",
-  () => {
-    const changes: AnyChange[] = [
-      {
-        type: "add_field",
-        modelName: "Article",
-        appLabel: "blog",
-        fieldName: "title",
-        field: {
-          type: "CharField",
-          options: { maxLength: 200 },
-          columnName: "title",
-        },
-      },
-    ];
-    const result: string = cmd()._generateBackwardsHints(changes);
-    assertStringIncludes(result, "schema.deprecateField(");
-    assertStringIncludes(result, '"title"');
-  },
-);
-
-Deno.test(
-  "makemigrations scaffold: backwards stub for remove_field uses restoreField",
-  () => {
-    const changes: AnyChange[] = [
-      {
-        type: "remove_field",
-        modelName: "Article",
-        appLabel: "blog",
-        fieldName: "legacy",
-        field: {
-          type: "CharField",
-          options: { maxLength: 100 },
-          columnName: "legacy",
-        },
-      },
-    ];
-    const result: string = cmd()._generateBackwardsHints(changes);
-    assertStringIncludes(result, "schema.restoreField(");
-    assertStringIncludes(result, '"legacy"');
-  },
-);
-
-Deno.test(
-  "makemigrations scaffold: forwards stub for delete_model uses deprecateModel",
-  () => {
-    const changes: AnyChange[] = [
-      { type: "delete_model", modelName: "Article", appLabel: "blog" },
-    ];
-    const result: string = cmd()._generateForwardsHints(changes);
-    assertStringIncludes(result, "schema.deprecateModel(");
-  },
-);
-
-Deno.test(
-  "makemigrations scaffold: forwards stub for remove_field uses deprecateField",
-  () => {
-    const changes: AnyChange[] = [
-      {
-        type: "remove_field",
-        modelName: "Article",
-        appLabel: "blog",
-        fieldName: "legacy",
-        field: {
-          type: "CharField",
-          options: { maxLength: 100 },
-          columnName: "legacy",
-        },
-      },
-    ];
-    const result: string = cmd()._generateForwardsHints(changes);
-    assertStringIncludes(result, "schema.deprecateField(");
-    assertStringIncludes(result, '"legacy"');
-  },
-);
-
-Deno.test(
-  "makemigrations scaffold: template comments reference restoreModel/restoreField",
-  () => {
-    const changes: AnyChange[] = [
-      { type: "create_model", modelName: "Article", appLabel: "blog" },
-    ];
-    const result: string = cmd()._generateMigrationTemplate(
-      "blog",
-      "0001_create_article",
-      [],
-      false,
-      changes,
+  "makemigrations: generates runnable createModel migration with snapshot model",
+  async () => {
+    const { exitCode, output } = await runDryRun(
+      [Article],
+      ProjectState.empty(),
     );
-    assertStringIncludes(result, "restoreModel");
-    assertStringIncludes(result, "restoreField");
-    // Must NOT contain the old undeprecate terminology
-    assertMatch(result, /^(?!.*undeprecate)[\s\S]*$/);
+    assertEquals(exitCode, 0);
+    assertStringIncludes(output, "class Article extends Model {");
+    assertStringIncludes(output, 'dbTable: "articles"');
+    assertStringIncludes(output, "await schema.createModel(Article);");
+    assertStringIncludes(output, "restoreModel");
+    assertStringIncludes(output, "restoreField");
+    // Must NOT throw "Migration not implemented" or contain old undeprecate terminology
+    assertMatch(output, /^(?!.*Migration not implemented)[\s\S]*$/);
+    assertMatch(output, /^(?!.*undeprecate)[\s\S]*$/);
+  },
+);
+
+Deno.test(
+  "makemigrations: generates runnable deprecateModel for delete_model",
+  async () => {
+    const fromState = ProjectState.empty().withAddedModel(
+      ModelState.fromModel(Article, "blog"),
+    );
+    const { exitCode, output } = await runDryRun([], fromState);
+    assertEquals(exitCode, 0);
+    assertStringIncludes(output, "await schema.deprecateModel(Article);");
+    assertStringIncludes(output, "restoreModel");
+  },
+);
+
+Deno.test(
+  "makemigrations: generates runnable deprecateField for remove_field",
+  async () => {
+    const fromState = ProjectState.empty().withAddedModel(
+      ModelState.fromModel(ArticleWithLegacy, "blog"),
+    );
+    const { exitCode, output } = await runDryRun([Article], fromState);
+    assertEquals(exitCode, 0);
+    assertStringIncludes(
+      output,
+      'await schema.deprecateField(Article, "legacy");',
+    );
+    assertStringIncludes(output, "restoreField");
+  },
+);
+
+Deno.test(
+  "makemigrations: --empty generates clean runnable empty migration skeleton",
+  async () => {
+    const { exitCode, output } = await runDryRun([], ProjectState.empty(), {
+      empty: true,
+    });
+    assertEquals(exitCode, 0);
+    assertStringIncludes(
+      output,
+      "async forwards(schema: MigrationSchemaEditor): Promise<void>",
+    );
+    assertMatch(output, /^(?!.*Migration not implemented)[\s\S]*$/);
   },
 );

@@ -113,3 +113,14 @@ export type {
 
 export { MigrationNamer } from "./namer.ts";
 export type { MigrationNameSuggestion, MigrationPrefix } from "./namer.ts";
+
+export {
+  generateMigrationFile,
+  orderChangesTopologically,
+  serializeFieldState,
+} from "./codegen.ts";
+export type {
+  GenerateMigrationOptions,
+  SerializedFieldResult,
+  SerializeFieldOptions,
+} from "./codegen.ts";
