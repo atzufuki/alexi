@@ -367,6 +367,11 @@ export class StateComparator {
       changedOptions.push("columnName");
     }
 
+    // Compare relatedModel (for ForeignKey / OneToOneField / ManyToManyField)
+    if (fromField.relatedModel !== toField.relatedModel) {
+      changedOptions.push("relatedModel");
+    }
+
     // Compare options
     const allOptionKeys = new Set([
       ...Object.keys(fromField.options),
@@ -463,7 +468,7 @@ export class StateComparator {
           appLabel,
           modelName,
           indexName: index.name ??
-            `${toModel.dbTable}_${index.fields.join("_")}_idx`,
+            `idx_${toModel.dbTable}_${index.fields.join("_")}`,
           fields: index.fields,
           unique: index.unique ?? false,
         });
@@ -479,7 +484,7 @@ export class StateComparator {
           appLabel,
           modelName,
           indexName: index.name ??
-            `${fromModel.dbTable}_${index.fields.join("_")}_idx`,
+            `idx_${fromModel.dbTable}_${index.fields.join("_")}`,
           fields: index.fields,
         });
       }
@@ -492,7 +497,7 @@ export class StateComparator {
    * Create a unique key for an index
    */
   private indexKey(index: { fields: string[]; unique?: boolean }): string {
-    return `${index.fields.sort().join(",")}:${index.unique ?? false}`;
+    return `${[...index.fields].sort().join(",")}:${index.unique ?? false}`;
   }
 
   /**
@@ -506,8 +511,8 @@ export class StateComparator {
     const toUT = toModel.uniqueTogether;
 
     // Normalize for comparison
-    const fromKeys = new Set(fromUT.map((ut) => ut.sort().join(",")));
-    const toKeys = new Set(toUT.map((ut) => ut.sort().join(",")));
+    const fromKeys = new Set(fromUT.map((ut) => [...ut].sort().join(",")));
+    const toKeys = new Set(toUT.map((ut) => [...ut].sort().join(",")));
 
     // Check if they're the same
     if (fromKeys.size !== toKeys.size) {

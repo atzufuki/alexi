@@ -31,17 +31,42 @@ export interface FieldState {
   options: Record<string, unknown>;
   /** Database column name */
   columnName: string;
+  /**
+   * Target model name for relation fields (`ForeignKey`, `OneToOneField`,
+   * `ManyToManyField`), normalized to a string class name (or `"self"`).
+   */
+  relatedModel?: string;
 }
 
 /**
  * Extract field state from a Field instance
  */
 export function fieldToState(field: Field<unknown>): FieldState {
-  return {
+  const options: Record<string, unknown> = { ...field.options };
+
+  // Normalize class references in `through` (ManyToManyField) to model names
+  // so frozen snapshot models compare equal to live models.
+  if (typeof options.through === "function") {
+    options.through = (options.through as { name: string }).name;
+  }
+
+  const state: FieldState = {
     type: field.constructor.name,
-    options: { ...field.options },
+    options,
     columnName: field.getColumnName(),
   };
+
+  // Capture target model name for relation fields whose first constructor arg
+  // is stored on the field instance rather than inside `field.options`.
+  const rawRelated = (field as unknown as { relatedModel?: unknown })
+    .relatedModel;
+  if (typeof rawRelated === "string") {
+    state.relatedModel = rawRelated;
+  } else if (typeof rawRelated === "function" && rawRelated.name) {
+    state.relatedModel = rawRelated.name;
+  }
+
+  return state;
 }
 
 // ============================================================================
@@ -64,6 +89,8 @@ export interface ModelStateData {
   indexes: IndexDefinition[];
   /** Unique together constraints */
   uniqueTogether: string[][];
+  /** Default ordering for queries */
+  ordering?: string[];
   /** Whether this is an abstract model */
   abstract: boolean;
 }
@@ -78,6 +105,7 @@ export class ModelState {
   readonly fields: Map<string, FieldState>;
   readonly indexes: IndexDefinition[];
   readonly uniqueTogether: string[][];
+  readonly ordering: string[];
   readonly abstract: boolean;
 
   constructor(data: ModelStateData) {
@@ -87,6 +115,7 @@ export class ModelState {
     this.fields = new Map(Object.entries(data.fields));
     this.indexes = data.indexes;
     this.uniqueTogether = data.uniqueTogether;
+    this.ordering = data.ordering ?? [];
     this.abstract = data.abstract;
   }
 
@@ -118,6 +147,7 @@ export class ModelState {
       fields: fieldStates,
       indexes: meta.indexes ?? [],
       uniqueTogether: meta.uniqueTogether ?? [],
+      ordering: meta.ordering ?? [],
       abstract: isOwnAbstract,
     });
   }
@@ -161,6 +191,7 @@ export class ModelState {
       fields: Object.fromEntries(this.fields),
       indexes: [...this.indexes],
       uniqueTogether: [...this.uniqueTogether],
+      ordering: [...this.ordering],
       abstract: this.abstract,
     });
   }
@@ -178,6 +209,7 @@ export class ModelState {
       fields: newFields,
       indexes: this.indexes,
       uniqueTogether: this.uniqueTogether,
+      ordering: this.ordering,
       abstract: this.abstract,
     });
   }
@@ -195,6 +227,7 @@ export class ModelState {
       fields: newFields,
       indexes: this.indexes,
       uniqueTogether: this.uniqueTogether,
+      ordering: this.ordering,
       abstract: this.abstract,
     });
   }
@@ -212,6 +245,7 @@ export class ModelState {
       fields: newFields,
       indexes: this.indexes,
       uniqueTogether: this.uniqueTogether,
+      ordering: this.ordering,
       abstract: this.abstract,
     });
   }
@@ -233,6 +267,7 @@ export class ModelState {
       fields: newFields,
       indexes: this.indexes,
       uniqueTogether: this.uniqueTogether,
+      ordering: this.ordering,
       abstract: this.abstract,
     });
   }
@@ -248,6 +283,7 @@ export class ModelState {
       fields: Object.fromEntries(this.fields),
       indexes: this.indexes,
       uniqueTogether: this.uniqueTogether,
+      ordering: this.ordering,
       abstract: this.abstract,
     };
   }
@@ -466,6 +502,7 @@ export class ProjectState {
       fields: Object.fromEntries(model.fields),
       indexes: model.indexes,
       uniqueTogether: model.uniqueTogether,
+      ordering: model.ordering,
       abstract: model.abstract,
     });
 
@@ -659,9 +696,15 @@ export async function buildProjectStateFromMigrations(
           );
           if (fullName) {
             const existing = state.getModel(fullName)!;
-            const newIndexes = existing.indexes.filter(
-              (idx) => idx.name !== op.indexName,
-            );
+            const newIndexes = existing.indexes.filter((idx) => {
+              const resolvedName = idx.name ??
+                `idx_${existing.dbTable}_${idx.fields.join("_")}`;
+              const legacyName = `${existing.dbTable}_${
+                idx.fields.join("_")
+              }_idx`;
+              return resolvedName !== op.indexName &&
+                legacyName !== op.indexName;
+            });
             const updated = new ModelState({
               ...existing.toJSON(),
               indexes: newIndexes,

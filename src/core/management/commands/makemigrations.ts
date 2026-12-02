@@ -1,7 +1,7 @@
 /**
  * Makemigrations Command
  *
- * Generate migration templates based on model changes.
+ * Generate runnable Django-style migration files based on detected model changes.
  *
  * @module @alexi/core/commands/makemigrations
  */
@@ -16,6 +16,8 @@ import {
   buildProjectStateFromMigrations,
   type Change,
   formatChange,
+  generateMigrationFile,
+  type MigrationDependency,
   MigrationLoader,
   ProjectState,
   StateComparator,
@@ -27,10 +29,11 @@ import { isAbstractModel, Model, ModelRegistry } from "../../db/models/mod.ts";
 // =============================================================================
 
 /**
- * Generate migration templates
+ * Generate runnable migration files from model changes.
  *
- * Creates a new migration file with detected changes as comments.
- * The developer then fills in the forwards() and backwards() implementations.
+ * Compares the schema reconstructed from existing migrations against current
+ * model definitions via {@link StateComparator}, and emits a self-contained,
+ * immediately runnable TypeScript migration with frozen snapshot models.
  *
  * @example Create a new migration
  * ```bash
@@ -51,8 +54,8 @@ export class MakemigrationsCommand extends BaseCommand {
   readonly name = "makemigrations";
   readonly help = "Generate new migration file";
   override readonly description =
-    "Creates a new migration file with a template. Detected model changes " +
-    "are added as comments to guide implementation.";
+    "Detects model changes against existing migrations and generates an " +
+    "immediately runnable TypeScript migration file with snapshot models.";
 
   override readonly examples = [
     "manage.ts makemigrations users                - Create migration for 'users' app",
@@ -135,6 +138,20 @@ export class MakemigrationsCommand extends BaseCommand {
     fromState?: ProjectState;
     models?: Map<string, Array<new () => Model>>;
   }): Promise<Change[]> {
+    const { changes } = await this._analyzeStates(options);
+    return changes;
+  }
+
+  private async _analyzeStates(options?: {
+    appLabel?: string;
+    migrationsDir?: string;
+    fromState?: ProjectState;
+    models?: Map<string, Array<new () => Model>>;
+  }): Promise<{
+    changes: Change[];
+    fromState: ProjectState;
+    toState: ProjectState;
+  }> {
     const appLabel = options?.appLabel;
     const baseDir = options?.migrationsDir ?? Deno.cwd();
 
@@ -157,14 +174,16 @@ export class MakemigrationsCommand extends BaseCommand {
       await this._discoverModels(baseDir, appLabel);
     const toState = ProjectState.fromModels(modelsMap);
 
-    // 3. Compare with StateComparator
-    const comparator = new StateComparator();
+    // 3. Compare with StateComparator (non-interactive mode disables heuristic
+    //    rename guessing so add/remove pairs emit executable schema operations)
+    const comparator = new StateComparator({ detectRenames: false });
     const allChanges = comparator.compare(fromState, toState);
 
-    if (appLabel) {
-      return allChanges.filter((c) => c.appLabel === appLabel);
-    }
-    return allChanges;
+    const changes = appLabel
+      ? allChanges.filter((c) => c.appLabel === appLabel)
+      : allChanges;
+
+    return { changes, fromState, toState };
   }
 
   // ===========================================================================
@@ -192,9 +211,14 @@ export class MakemigrationsCommand extends BaseCommand {
       );
 
       // Run StateComparator change detection (skipped only for --empty)
-      const detectedChanges = isEmpty
-        ? []
-        : await this.detectChanges({ appLabel, migrationsDir });
+      const analysis = isEmpty
+        ? {
+          changes: [] as Change[],
+          fromState: undefined as ProjectState | undefined,
+          toState: undefined as ProjectState | undefined,
+        }
+        : await this._analyzeStates({ appLabel, migrationsDir });
+      const detectedChanges = analysis.changes;
 
       if (checkOnly) {
         if (detectedChanges.length > 0) {
@@ -223,13 +247,15 @@ export class MakemigrationsCommand extends BaseCommand {
           : this._inferMigrationName(detectedChanges, existingMigrations));
       const fullName = `${nextNum}_${migrationName}`;
 
-      // Generate migration content with detected changes wired into template
+      // Generate runnable migration TypeScript source
       const content = this._generateMigrationTemplate(
         appLabel!,
         fullName,
         existingMigrations,
         isEmpty,
         detectedChanges,
+        analysis.fromState,
+        analysis.toState,
       );
 
       // Output or write
@@ -406,6 +432,7 @@ export class MakemigrationsCommand extends BaseCommand {
     const migrationPaths = [
       `${baseDir}/${appLabel}/migrations`,
       `${baseDir}/migrations/${appLabel}`,
+      `${baseDir}/apps/${appLabel}/migrations`,
       `${baseDir}/migrations`,
     ];
 
@@ -453,263 +480,23 @@ export class MakemigrationsCommand extends BaseCommand {
     existingMigrations: string[],
     isEmpty: boolean,
     detectedChanges: Change[] = [],
+    fromState?: ProjectState,
+    toState?: ProjectState,
   ): string {
-    const className = `Migration${migrationName.replace(/_/g, "")}`;
     const lastMigration = existingMigrations[existingMigrations.length - 1];
-    const dependency = lastMigration ? `"${lastMigration}"` : "";
+    const dependencies: MigrationDependency[] = lastMigration
+      ? [lastMigration]
+      : [];
 
-    // Format detected changes as comments
-    let changesComment = "";
-    if (!isEmpty && detectedChanges.length > 0) {
-      changesComment = `
-  // =========================================================================
-  // Detected changes (implement these operations):
-  // =========================================================================
-  //
-${detectedChanges.map((c) => `  // ${formatChange(c)}`).join("\n")}
-  //
-   // For forwards():
-  // - Add new models with: await schema.createModel(ModelClass)
-  // - Add fields with: await schema.addField(Model, "fieldName", new FieldType())
-  // - Alter fields with: await schema.alterField(Model, "fieldName", new FieldType())
-  // - Create indexes with: await schema.createIndex(Model, ["field1", "field2"])
-  // - Remove models with: await schema.deprecateModel("table_name")
-  // - Remove fields with: await schema.deprecateField(Model, "fieldName")
-  //
-  // backwards() is auto-generated from the forwards() operation log:
-  // - createModel  → deprecateModel  |  deprecateModel  → restoreModel
-  // - addField     → deprecateField  |  deprecateField  → restoreField
-  // - alterField   → restore previous field definition
-  // - createIndex  → dropIndex
-  // Override backwards() only if forwards() uses schema.executeSQL().
-  //
-  // See: https://alexi.dev/docs/migrations
-\`;
-    } else if (!isEmpty) {
-      changesComment = \`
-  // TODO: Implement this migration
-  //
-   // For forwards():
-  // - Add new models with: await schema.createModel(ModelClass)
-  // - Add fields with: await schema.addField(Model, "fieldName", new FieldType())
-  // - Alter fields with: await schema.alterField(Model, "fieldName", new FieldType())
-  // - Create indexes with: await schema.createIndex(Model, ["field1", "field2"])
-  // - Remove models with: await schema.deprecateModel("table_name")
-  // - Remove fields with: await schema.deprecateField(Model, "fieldName")
-  //
-  // backwards() is auto-generated from the forwards() operation log:
-  // - createModel  → deprecateModel  |  deprecateModel  → restoreModel
-  // - addField     → deprecateField  |  deprecateField  → restoreField
-  // - alterField   → restore previous field definition
-  // - createIndex  → dropIndex
-  // Override backwards() only if forwards() uses schema.executeSQL().
-  //
-  // See: https://alexi.dev/docs/migrations
-`;
-    }
-
-    // Generate forwards() implementation hints based on changes
-    const forwardsHints = this._generateForwardsHints(detectedChanges);
-
-    return `/**
- * Migration: ${migrationName}
- *
- * App: ${appLabel}
- * Created: ${new Date().toISOString()}
- */
-
-import { Migration } from "@alexi/core/db/migrations";
-import type { MigrationSchemaEditor } from "@alexi/core/db/migrations";
-// import { Model, AutoField, CharField, ... } from "@alexi/core/db";
-
-// ============================================================================
-// Snapshot Models (frozen at this migration's point in time)
-// ============================================================================
-
-// Define your models here as they should exist AFTER this migration runs.
-// These are "snapshot" models - they won't change when you modify the actual
-// model classes later.
-//
-// Example:
-// class UserModel extends Model {
-//   static meta = { dbTable: "users" };
-//   id = new AutoField({ primaryKey: true });
-//   email = new CharField({ maxLength: 255 });
-// }
-
-// ============================================================================
-// Migration
-// ============================================================================
-
-export default class ${className} extends Migration {
-  name = "${migrationName}";
-  dependencies = [${dependency}];
-${changesComment}
-  async forwards(schema: MigrationSchemaEditor): Promise<void> {
-${forwardsHints}
-  }
-
-  // backwards() is auto-generated from the forwards() operation log.
-  // Override this method only if forwards() calls schema.executeSQL().
-}
-`;
-  }
-
-  /**
-   * Generate forwards() implementation hints based on detected changes
-   */
-  private _generateForwardsHints(changes: Change[]): string {
-    if (changes.length === 0) {
-      return '    // Implement forward migration here\n    throw new Error("Migration not implemented");';
-    }
-
-    const lines: string[] = [];
-
-    for (const change of changes) {
-      switch (change.type) {
-        case "create_model":
-          lines.push(
-            `    // await schema.createModel(${change.modelName}Model);`,
-          );
-          break;
-        case "delete_model":
-          lines.push(
-            `    // await schema.deprecateModel(${change.modelName}Model);`,
-          );
-          break;
-        case "add_field":
-          lines.push(
-            `    // await schema.addField(${change.modelName}Model, "${change.fieldName}", new ${change.field.type}(${
-              JSON.stringify(change.field.options)
-            }));`,
-          );
-          break;
-        case "remove_field":
-          lines.push(
-            `    // await schema.deprecateField(${change.modelName}Model, "${change.fieldName}");`,
-          );
-          break;
-        case "alter_field":
-          lines.push(
-            `    // await schema.alterField(${change.modelName}Model, "${change.fieldName}", new ${change.newField.type}(${
-              JSON.stringify(change.newField.options)
-            }));`,
-          );
-          break;
-        case "rename_field":
-          lines.push(
-            `    // await schema.renameField(${change.modelName}Model, "${change.oldFieldName}", "${change.newFieldName}");`,
-          );
-          break;
-        case "rename_model":
-          lines.push(
-            `    // await schema.renameModel(${change.oldModelName}Model, "${change.newModelName}");`,
-          );
-          break;
-        case "add_index":
-          lines.push(
-            `    // await schema.addIndex(${change.modelName}Model, ${
-              JSON.stringify(change.fields)
-            }${change.unique ? ", { unique: true }" : ""});`,
-          );
-          break;
-        case "remove_index":
-          lines.push(
-            `    // await schema.removeIndex(${change.modelName}Model, ${
-              JSON.stringify(change.fields)
-            });`,
-          );
-          break;
-      }
-    }
-
-    if (lines.length > 0) {
-      lines.push("");
-      lines.push(
-        '    throw new Error("Migration not implemented - uncomment and verify the operations above");',
-      );
-    }
-
-    return lines.join("\n");
-  }
-
-  /**
-   * Generate backwards() implementation hints based on detected changes
-   */
-  private _generateBackwardsHints(changes: Change[]): string {
-    if (changes.length === 0) {
-      return '    // Implement backward migration here (undo forwards)\n    throw new Error("Migration backwards not implemented");';
-    }
-
-    const lines: string[] = [];
-
-    // Reverse the order for backwards
-    const reversedChanges = [...changes].reverse();
-
-    for (const change of reversedChanges) {
-      switch (change.type) {
-        case "create_model":
-          lines.push(
-            `    // await schema.deprecateModel(${change.modelName}Model);`,
-          );
-          break;
-        case "delete_model":
-          lines.push(
-            `    // await schema.restoreModel("${change.modelName.toLowerCase()}");`,
-          );
-          break;
-        case "add_field":
-          lines.push(
-            `    // await schema.deprecateField(${change.modelName}Model, "${change.fieldName}");`,
-          );
-          break;
-        case "remove_field":
-          lines.push(
-            `    // await schema.restoreField(${change.modelName}Model, "${change.fieldName}");`,
-          );
-          break;
-        case "alter_field":
-          lines.push(
-            `    // await schema.alterField(${change.modelName}Model, "${change.fieldName}", new ${change.oldField.type}(${
-              JSON.stringify(change.oldField.options)
-            }));`,
-          );
-          break;
-        case "rename_field":
-          lines.push(
-            `    // await schema.renameField(${change.modelName}Model, "${change.newFieldName}", "${change.oldFieldName}");`,
-          );
-          break;
-        case "rename_model":
-          lines.push(
-            `    // await schema.renameModel(${change.newModelName}Model, "${change.oldModelName}");`,
-          );
-          break;
-        case "add_index":
-          lines.push(
-            `    // await schema.removeIndex(${change.modelName}Model, ${
-              JSON.stringify(change.fields)
-            });`,
-          );
-          break;
-        case "remove_index":
-          lines.push(
-            `    // await schema.addIndex(${change.modelName}Model, ${
-              JSON.stringify(change.fields)
-            });`,
-          );
-          break;
-      }
-    }
-
-    if (lines.length > 0) {
-      lines.push("");
-      lines.push(
-        '    throw new Error("Migration backwards not implemented - uncomment and verify the operations above");',
-      );
-    }
-
-    return lines.join("\n");
+    return generateMigrationFile({
+      appLabel,
+      migrationName,
+      dependencies,
+      changes: detectedChanges,
+      fromState,
+      toState,
+      isEmpty,
+    });
   }
 
   private async _getMigrationPath(

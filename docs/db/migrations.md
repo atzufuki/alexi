@@ -16,45 +16,61 @@ The migration system allows you to:
 
 ## Quick Start
 
-### 1. Create a Migration
+### 1. Generate a Migration
 
 ```bash
-deno task manage makemigrations users --name create_users
+deno task manage makemigrations users
 ```
 
-This creates a migration file at `src/users/migrations/0001_create_users.ts`.
+`makemigrations` compares your current model definitions against existing
+migrations using `StateComparator` and generates an **immediately runnable,
+self-contained TypeScript migration file** (for example,
+`src/users/migrations/0001_initial.ts`) — complete with frozen snapshot models,
+exact minimal `@alexi/core/db` imports, topologically ordered `ForeignKey`
+operations, and automatic `backwards()` reversal.
 
-### 2. Edit the Migration
+### 2. Review the Generated Migration
+
+For standard schema changes (`createModel`, `deprecateModel`, `addField`,
+`deprecateField`, `alterField`, `createIndex`, `dropIndex`), no manual editing
+is required:
 
 ```typescript
-import {
-  Migration,
-  type MigrationSchemaEditor,
+import { Migration } from "@alexi/core/db/migrations";
+import type {
+  MigrationDependency,
+  MigrationSchemaEditor,
 } from "@alexi/core/db/migrations";
 import { AutoField, CharField, DateTimeField, Model } from "@alexi/core/db";
 
-// Snapshot model at this point in time
+// Snapshot model frozen at this migration's point in time
 class UserModel extends Model {
-  static override meta = { dbTable: "users" };
+  static override meta = {
+    dbTable: "users",
+  };
+
   id = new AutoField({ primaryKey: true });
   email = new CharField({ maxLength: 255, unique: true });
   name = new CharField({ maxLength: 100 });
   createdAt = new DateTimeField({ autoNowAdd: true });
 }
 
-export default class Migration0001 extends Migration {
-  name = "0001_create_users";
-  dependencies = [];
+export default class Migration0001Initial extends Migration {
+  readonly name: string = "0001_initial";
+  override dependencies: MigrationDependency[] = [];
 
   async forwards(schema: MigrationSchemaEditor): Promise<void> {
     await schema.createModel(UserModel);
   }
 
-  async backwards(schema: MigrationSchemaEditor): Promise<void> {
-    await schema.deprecateModel(UserModel);
-  }
+  // backwards() is auto-generated from the forwards() operation log
 }
 ```
+
+If a field has a non-serializable option (such as a callable
+`default: () => ...` or `uploadTo` function), `makemigrations` omits that option
+and inserts a clear `// TODO:` comment so the generated file still compiles
+cleanly.
 
 ### 3. Apply Migrations
 
@@ -62,9 +78,16 @@ export default class Migration0001 extends Migration {
 deno task manage migrate
 ```
 
-### 4. Check Status
+### 4. Verify & Check Status
 
 ```bash
+# Confirm models and migrations are in sync (exits 0 with "No changes detected.")
+deno task manage makemigrations --check
+
+# Verify forward → rollback → re-apply reversibility
+deno task manage migrate --test
+
+# Show applied and pending migrations
 deno task manage showmigrations
 ```
 
@@ -299,20 +322,24 @@ export default class Migration0003 extends DataMigration {
 
 ### `makemigrations`
 
+Detects model changes against existing migrations and generates runnable
+TypeScript migration files with frozen snapshot models and executable
+`forwards()` operations.
+
 ```bash
-# Create migration for an app
+# Detect changes and generate a runnable migration for an app
 deno task manage makemigrations users
 
-# With custom name
+# With custom migration name suffix
 deno task manage makemigrations users --name add_profile_fields
 
-# Create empty migration
+# Create an empty migration skeleton for manual data or raw SQL migrations
 deno task manage makemigrations users --empty
 
 # Check for unmigrated changes (CI)
 deno task manage makemigrations --check
 
-# Dry run
+# Preview generated TypeScript without writing files
 deno task manage makemigrations users --dry-run
 ```
 
@@ -416,7 +443,10 @@ const applied = await recorder.getAppliedMigrations();
 2. **Always use frozen snapshot models** with
    `static override meta = { dbTable: "..." }` — never import live application
    models inside migration files.
-3. **Implement `backwards()`** unless a transformation is truly irreversible.
+3. **Rely on auto-reversal for schema operations** — omit `backwards()` for
+   standard schema migrations so `MigrationExecutor` reverses them
+   automatically, and override `backwards()` when using `executeSQL()` or custom
+   rollback logic.
 4. **Use `deprecateField()` / `deprecateModel()`** instead of destructive drops.
 5. **Run `migrate --test`** in CI to verify forward → rollback → re-apply. See
    [CI Migration Testing](./migrations-ci.md).
@@ -452,8 +482,9 @@ import type {
   IMigrationRecorder,
 } from "@alexi/core/db/migrations";
 
-// State comparison & execution
+// State comparison, code generation & execution
 import {
+  generateMigrationFile,
   MigrationExecutor,
   MigrationLoader,
   ModelState,

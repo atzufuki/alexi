@@ -582,9 +582,20 @@ export class MigrationSchemaEditor {
     this._log(`Altering field ${fieldName} on ${model.name}...`);
 
     if (!this._recordOnly) {
-      // Step 1: Add new column with temporary name
+      // Step 1: Add new column with temporary name.
+      // SQLite and PostgreSQL reject `ADD COLUMN ... NOT NULL` without a
+      // default on populated tables (and SQLite rejects `ADD COLUMN ... UNIQUE`).
+      // Stage the temporary column as nullable/non-unique before copying data.
       this._logVerbose(`  Step 1: Adding temp column ${tempName}`);
-      await this._backendEditor.addColumn(tableName, tempName, newField);
+      const needsNullableStaging = (!newField.options?.null &&
+        !(typeof newField.hasDefault === "function" &&
+          newField.hasDefault())) ||
+        Boolean(newField.options?.unique);
+      const tempField =
+        needsNullableStaging && typeof newField.clone === "function"
+          ? newField.clone({ null: true, unique: false })
+          : newField;
+      await this._backendEditor.addColumn(tableName, tempName, tempField);
 
       // Step 2: Copy data from old column to new column
       this._logVerbose(`  Step 2: Copying data ${fieldName} → ${tempName}`);
@@ -601,6 +612,18 @@ export class MigrationSchemaEditor {
       // Step 3: Deprecate old column
       this._logVerbose(`  Step 3: Deprecating old column ${fieldName}`);
       const deprecatedName = this._getDeprecatedName(fieldName);
+      // If a stale deprecated column from a prior rollback cycle exists,
+      // drop it before renaming so repeated rollback/re-apply cycles succeed.
+      const staleExists = await this._backendEditor.columnExists(
+        tableName,
+        deprecatedName,
+      );
+      if (staleExists) {
+        this._logVerbose(
+          `  Dropping stale deprecated column ${deprecatedName} from prior rollback`,
+        );
+        await this._backendEditor.dropColumn(tableName, deprecatedName);
+      }
       await this._backendEditor.renameColumn(
         tableName,
         fieldName,
@@ -988,6 +1011,11 @@ export class MigrationSchemaEditor {
    * All other fields use the field name directly.
    */
   private _resolveColumnName(fieldName: string, field: AnyField): string {
+    const dbColumn = (field as unknown as { options?: { dbColumn?: string } })
+      .options?.dbColumn;
+    if (typeof dbColumn === "string" && dbColumn.length > 0) {
+      return dbColumn;
+    }
     const typeName = (field as unknown as { _type?: string })._type ??
       (field as unknown as { constructor?: { name?: string } }).constructor
         ?.name;
