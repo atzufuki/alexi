@@ -22,6 +22,7 @@ import { generateHttpTs } from "./templates/root/http_ts.ts";
 import { generateManageTs } from "./templates/root/manage_ts.ts";
 import { generateGitignore } from "./templates/root/gitignore.ts";
 import { generateReadme } from "./templates/root/readme.ts";
+import { generateZedSettingsJson } from "./templates/root/zed_settings_json.ts";
 
 // Template imports - Project settings & root URLs
 import {
@@ -128,6 +129,8 @@ async function createDirectories(
   const dirs: string[] = [
     // Root
     name,
+    // Editor configuration
+    `${name}/.zed`,
     // Project configuration
     `${name}/project`,
   ];
@@ -175,6 +178,10 @@ async function generateFiles(
     {
       path: `${name}/.gitignore`,
       content: generateGitignore(),
+    },
+    {
+      path: `${name}/.zed/settings.json`,
+      content: generateZedSettingsJson(),
     },
     {
       path: `${name}/README.md`,

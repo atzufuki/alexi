@@ -82,6 +82,8 @@ my-project/
 ├── manage.ts                    # Management CLI entry point
 ├── deno.jsonc                   # Tasks, import map (@alexi/core) & compiler options
 ├── .gitignore
+├── .zed/
+│   └── settings.json            # Zed Deno LSP configuration
 ├── README.md
 └── project/
     ├── settings.ts              # Development settings (DEBUG = true)
@@ -108,6 +110,17 @@ src/my-project/                  # Unified app (--template posts)
 ├── assets/                      # Frontend TypeScript source
 └── workers/                     # Service Worker source
 ```
+
+## Editor Setup
+
+### Zed
+
+Install Zed's official **Deno** extension (`Extensions` → search for `Deno`).
+Both this repository and every project scaffolded with `@alexi/create` include a
+`.zed/settings.json` file that automatically enables the Deno language server
+and formatter for JavaScript, TypeScript, and TSX files while disabling `vtsls`,
+`typescript-language-server`, and `eslint` so `deno.json(c)` `jsr:` imports and
+workspace links resolve cleanly without false `ts 2307` diagnostics.
 
 ## Core Concepts
 

@@ -58,6 +58,7 @@ Deno.test({
 
     await t.step("creates root directory structure", async () => {
       const expectedDirs = [
+        ".zed",
         "project",
         "src",
         `src/${project.name}`,
@@ -89,6 +90,7 @@ Deno.test({
         "deno.jsonc",
         "manage.ts",
         ".gitignore",
+        ".zed/settings.json",
         "README.md",
         "project/http.ts",
         "project/urls.ts",
@@ -111,6 +113,13 @@ Deno.test({
         );
       }
     });
+
+    await t.step(
+      "generates valid .zed/settings.json for Deno LSP",
+      async () => {
+        await assertValidZedSettings(project.path);
+      },
+    );
 
     await t.step("deno.jsonc contains project name", async () => {
       const content = await Deno.readTextFile(`${project.path}/deno.jsonc`);
@@ -1028,6 +1037,32 @@ async function assertPathNotFound(
   }
 }
 
+async function assertValidZedSettings(projectPath: string): Promise<void> {
+  const raw = await Deno.readTextFile(`${projectPath}/.zed/settings.json`);
+  const config = JSON.parse(raw);
+
+  assertEquals(config.lsp?.deno?.settings?.deno?.enable, true);
+
+  for (const language of ["JavaScript", "TypeScript", "TSX"]) {
+    assertEquals(config.languages?.[language], {
+      language_servers: [
+        "deno",
+        "!typescript-language-server",
+        "!vtsls",
+        "!eslint",
+      ],
+      formatter: "language_server",
+    });
+  }
+
+  const gitignore = await Deno.readTextFile(`${projectPath}/.gitignore`);
+  assertEquals(
+    gitignore.includes(".zed"),
+    false,
+    ".gitignore must not ignore .zed/settings.json",
+  );
+}
+
 Deno.test({
   name: "Scaffold Tests (default / --template minimal)",
   ...TEST_OPTIONS,
@@ -1055,6 +1090,7 @@ Deno.test({
         "deno.jsonc",
         "manage.ts",
         ".gitignore",
+        ".zed/settings.json",
         "README.md",
         "project/settings.ts",
         "project/production.ts",
@@ -1066,6 +1102,8 @@ Deno.test({
         const stat = await Deno.stat(`${project.path}/${file}`);
         assertEquals(stat.isFile, true, `${file} should exist`);
       }
+
+      await assertValidZedSettings(project.path);
 
       // Must NOT create Posts, Service Worker, WebUI, or Capacitor files
       const forbiddenPaths = [
@@ -1285,6 +1323,7 @@ Deno.test({
           "deno.jsonc",
           "manage.ts",
           ".gitignore",
+          ".zed/settings.json",
           "README.md",
           "project/settings.ts",
           "project/production.ts",
@@ -1296,6 +1335,8 @@ Deno.test({
           const stat = await Deno.stat(`${project.path}/${file}`);
           assertEquals(stat.isFile, true, `${file} should exist`);
         }
+
+        await assertValidZedSettings(project.path);
 
         for (const rel of ["src", "project/webui.ts", "project/capacitor.ts"]) {
           await assertPathNotFound(
