@@ -319,6 +319,25 @@ function resolveLiveBackend(): DatabaseBackend | undefined {
   return undefined;
 }
 
+function isBackendDisconnected(value: unknown): boolean {
+  return (
+    value != null &&
+    typeof value === "object" &&
+    "isConnected" in value &&
+    (value as { isConnected?: unknown }).isConnected === false
+  );
+}
+
+function resolveBoundBackend(objects: Record<string, unknown>): unknown {
+  if ("backend" in objects && objects.backend != null) {
+    return objects.backend;
+  }
+  if ("_backend" in objects && objects._backend != null) {
+    return objects._backend;
+  }
+  return undefined;
+}
+
 async function lookupLiveUser(
   userId: number | string,
   userModelOverride?: UserModelClass,
@@ -333,7 +352,40 @@ async function lookupLiveUser(
 
   const objects = (userModel as { objects?: Record<string, unknown> }).objects;
   if (!objects || typeof objects !== "object") {
-    return { checked: false, instance: null };
+    return { checked: true, instance: null };
+  }
+
+  // Honor a backend explicitly bound to the manager itself (e.g. via
+  // `manager.using(backend)`, `manager.setBackend(backend)`, or `_backend`)
+  // even when global ORM initialization (`isInitialized()`) has not run.
+  const boundBackend = resolveBoundBackend(objects);
+  if (boundBackend !== undefined) {
+    if (isBackendDisconnected(boundBackend)) {
+      return { checked: true, instance: null };
+    }
+    if (
+      typeof objects.filter === "function" &&
+      (typeof objects.using !== "function" || objects.backend === boundBackend)
+    ) {
+      const instance = await (objects.filter as (
+        q: Record<string, unknown>,
+      ) => { first(): Promise<unknown> })({ id: userId }).first();
+      return { checked: true, instance };
+    }
+    if (typeof objects.using === "function") {
+      const qs = (objects.using as (b: DatabaseBackend) => {
+        filter(q: Record<string, unknown>): { first(): Promise<unknown> };
+      })(boundBackend as DatabaseBackend);
+      const instance = await qs.filter({ id: userId }).first();
+      return { checked: true, instance };
+    }
+    if (typeof objects.filter === "function") {
+      const instance = await (objects.filter as (
+        q: Record<string, unknown>,
+      ) => { first(): Promise<unknown> })({ id: userId }).first();
+      return { checked: true, instance };
+    }
+    return { checked: true, instance: null };
   }
 
   const resolvedBackend = resolveLiveBackend();
@@ -356,7 +408,10 @@ async function lookupLiveUser(
     return { checked: true, instance };
   }
 
-  return { checked: false, instance: null };
+  // A userModel is explicitly configured (via `this.userModel` or
+  // `conf.AUTH_USER_MODEL`), so never silently skip live verification and trust
+  // stale JWT claims when no connected backend is available.
+  return { checked: true, instance: null };
 }
 
 function readModelField(

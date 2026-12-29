@@ -8,7 +8,7 @@ import { assertEquals, assertNotEquals } from "jsr:@std/assert@1";
 import { Application, setup } from "@alexi/core";
 import { AbstractUser, AuthenticationMiddleware } from "@alexi/core/auth";
 import { createTokenPair } from "@alexi/core/auth/jwt";
-import { BooleanField, Manager, shutdown } from "@alexi/core/db";
+import { BooleanField, isInitialized, Manager, shutdown } from "@alexi/core/db";
 import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
 import { setRequestContext } from "@alexi/core/http";
 import { overrideSettings } from "@alexi/core/test";
@@ -1435,6 +1435,445 @@ Deno.test({
           401,
         );
       },
+    );
+  },
+});
+
+// ============================================================================
+// Standalone JWTAuthentication explicitly bound manager without setup() (#560)
+// ============================================================================
+
+Deno.test({
+  name:
+    "JWTAuthentication standalone (#560): enforces live checks for Manager.using(backend) without global setup()",
+  async fn() {
+    class BoundUsingOrmUser extends AbstractUser {
+      isStaff = new BooleanField({ default: false });
+      isSuperuser = new BooleanField({ default: false });
+      static objects = new Manager(BoundUsingOrmUser);
+      static override meta = { dbTable: "drf_jwt_bound_using_users" };
+    }
+
+    const backend = new DenoKVBackend({
+      name: "drf_jwt_bound_using_test",
+      path: ":memory:",
+    });
+    await backend.connect();
+    BoundUsingOrmUser.objects = BoundUsingOrmUser.objects.using(backend);
+
+    try {
+      assertEquals(isInitialized(), false);
+
+      const created = await BoundUsingOrmUser.objects.create({
+        email: "bound-admin@example.com",
+        password: "hashed-password",
+        isActive: true,
+        isAdmin: true,
+        isStaff: true,
+        isSuperuser: true,
+      });
+      const userId = created.id.get() as number;
+
+      class BoundUserJWTAuth extends JWTAuthentication {
+        override secretKey = TEST_SECRET;
+        override userModel = BoundUsingOrmUser;
+      }
+
+      class AdminApiView extends APIView {
+        override authenticationClasses = [BoundUserJWTAuth];
+        override permissionClasses = [IsAuthenticated, IsAdminUser];
+
+        override async get(context: ViewSetContext): Promise<Response> {
+          return Response.json({
+            id: context.user?.id,
+            isAdmin: context.user?.isAdmin,
+            isStaff: context.user?.isStaff,
+            isSuperuser: context.user?.isSuperuser,
+          });
+        }
+      }
+
+      class ProfileViewSet extends ViewSet {
+        override authenticationClasses = [BoundUserJWTAuth];
+        override permissionClasses = [IsAuthenticated];
+
+        override async list(context: ViewSetContext): Promise<Response> {
+          return Response.json({
+            id: context.user?.id,
+            isAdmin: context.user?.isAdmin,
+            isStaff: context.user?.isStaff,
+            isSuperuser: context.user?.isSuperuser,
+          });
+        }
+      }
+
+      const adminView = AdminApiView.asView();
+      const profileView = ProfileViewSet.asView({ GET: "list" });
+
+      const token = await createSignedJWT(
+        {
+          userId,
+          email: "bound-admin@example.com",
+          isActive: true,
+          isAdmin: true,
+          isStaff: true,
+          isSuperuser: true,
+          tokenType: "access",
+        },
+        TEST_SECRET,
+      );
+      const headers = { Authorization: `Bearer ${token}` };
+
+      // 1. Active admin succeeds against the bound backend without setup()
+      const rOk = await adminView(
+        new Request("http://localhost/api/admin/", { headers }),
+        {},
+      );
+      assertEquals(rOk.status, 200);
+      assertEquals(await rOk.json(), {
+        id: userId,
+        isAdmin: true,
+        isStaff: true,
+        isSuperuser: true,
+      });
+
+      // 2. Demote user -> 403 on admin endpoint, downgraded flags on profile
+      await BoundUsingOrmUser.objects.filter({ id: userId }).update({
+        isAdmin: false,
+        isStaff: false,
+        isSuperuser: false,
+      });
+      const rDemotedAdmin = await adminView(
+        new Request("http://localhost/api/admin/", { headers }),
+        {},
+      );
+      assertEquals(rDemotedAdmin.status, 403);
+
+      const rDemotedProfile = await profileView(
+        new Request("http://localhost/api/profile/", { headers }),
+        {},
+      );
+      assertEquals(rDemotedProfile.status, 200);
+      assertEquals(await rDemotedProfile.json(), {
+        id: userId,
+        isAdmin: false,
+        isStaff: false,
+        isSuperuser: false,
+      });
+
+      // 3. Deactivate user -> 401 on both endpoints
+      await BoundUsingOrmUser.objects.filter({ id: userId }).update({
+        isActive: false,
+      });
+      assertEquals(
+        (await adminView(
+          new Request("http://localhost/api/admin/", { headers }),
+          {},
+        )).status,
+        401,
+      );
+      assertEquals(
+        (await profileView(
+          new Request("http://localhost/api/profile/", { headers }),
+          {},
+        )).status,
+        401,
+      );
+
+      // 4. Delete user -> 401 on both endpoints
+      await BoundUsingOrmUser.objects.filter({ id: userId }).delete();
+      assertEquals(
+        (await adminView(
+          new Request("http://localhost/api/admin/", { headers }),
+          {},
+        )).status,
+        401,
+      );
+      assertEquals(
+        (await profileView(
+          new Request("http://localhost/api/profile/", { headers }),
+          {},
+        )).status,
+        401,
+      );
+    } finally {
+      await backend.disconnect();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "JWTAuthentication standalone (#560): enforces live checks for Manager.setBackend(backend) via AUTH_USER_MODEL without global setup()",
+  async fn() {
+    class BoundSetBackendUser extends AbstractUser {
+      isStaff = new BooleanField({ default: false });
+      isSuperuser = new BooleanField({ default: false });
+      static objects = new Manager(BoundSetBackendUser);
+      static override meta = { dbTable: "drf_jwt_bound_set_backend_users" };
+    }
+
+    const backend = new DenoKVBackend({
+      name: "drf_jwt_bound_set_backend_test",
+      path: ":memory:",
+    });
+    await backend.connect();
+    BoundSetBackendUser.objects.setBackend(backend);
+
+    try {
+      assertEquals(isInitialized(), false);
+
+      await overrideSettings(
+        {
+          SECRET_KEY: TEST_SECRET,
+          AUTH_USER_MODEL: BoundSetBackendUser,
+        },
+        async () => {
+          const created = await BoundSetBackendUser.objects.create({
+            email: "set-backend-admin@example.com",
+            password: "hashed-password",
+            isActive: true,
+            isAdmin: true,
+            isStaff: true,
+            isSuperuser: true,
+          });
+          const userId = created.id.get() as number;
+
+          const token = await createSignedJWT(
+            {
+              userId,
+              email: "set-backend-admin@example.com",
+              isAdmin: true,
+              isStaff: true,
+              isSuperuser: true,
+              tokenType: "access",
+            },
+            TEST_SECRET,
+          );
+
+          const auth = new JWTAuthentication();
+
+          const u1 = await auth.authenticate(
+            createContext({ authorizationHeader: `Bearer ${token}` }),
+          );
+          assertNotEquals(u1, null);
+          assertEquals(u1?.isAdmin, true);
+
+          await BoundSetBackendUser.objects.filter({ id: userId }).update({
+            isAdmin: false,
+            isStaff: false,
+            isSuperuser: false,
+          });
+          const u2 = await auth.authenticate(
+            createContext({ authorizationHeader: `Bearer ${token}` }),
+          );
+          assertNotEquals(u2, null);
+          assertEquals(u2?.isAdmin, false);
+          assertEquals(u2?.isStaff, false);
+          assertEquals(u2?.isSuperuser, false);
+
+          await BoundSetBackendUser.objects.filter({ id: userId }).update({
+            isActive: false,
+          });
+          assertEquals(
+            await auth.authenticate(
+              createContext({ authorizationHeader: `Bearer ${token}` }),
+            ),
+            null,
+          );
+
+          await BoundSetBackendUser.objects.filter({ id: userId }).delete();
+          assertEquals(
+            await auth.authenticate(
+              createContext({ authorizationHeader: `Bearer ${token}` }),
+            ),
+            null,
+          );
+        },
+      );
+    } finally {
+      await backend.disconnect();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "JWTAuthentication standalone (#560): prefers manager's explicitly bound backend over global default backend",
+  async fn() {
+    class MultiDbUser extends AbstractUser {
+      static objects = new Manager(MultiDbUser);
+      static override meta = { dbTable: "drf_jwt_multi_db_users" };
+    }
+
+    const defaultBackend = new DenoKVBackend({
+      name: "drf_jwt_default_db",
+      path: ":memory:",
+    });
+    const authBackend = new DenoKVBackend({
+      name: "drf_jwt_auth_db",
+      path: ":memory:",
+    });
+    await defaultBackend.connect();
+    await authBackend.connect();
+    await setup({ DATABASES: { default: defaultBackend } });
+
+    try {
+      // Seed a stale active admin record in defaultBackend
+      const defaultUser = await MultiDbUser.objects.using(defaultBackend)
+        .create({
+          email: "multi@example.com",
+          password: "hashed-password",
+          isActive: true,
+          isAdmin: true,
+        });
+      const userId = defaultUser.id.get() as number;
+
+      // Bind the model manager explicitly to authBackend where user is demoted
+      MultiDbUser.objects = MultiDbUser.objects.using(authBackend);
+      await MultiDbUser.objects.create({
+        id: userId,
+        email: "multi@example.com",
+        password: "hashed-password",
+        isActive: true,
+        isAdmin: false,
+      });
+
+      const token = await createSignedJWT(
+        {
+          userId,
+          email: "multi@example.com",
+          isAdmin: true,
+          tokenType: "access",
+        },
+        TEST_SECRET,
+      );
+
+      const auth = new JWTAuthentication();
+      auth.secretKey = TEST_SECRET;
+      auth.userModel = MultiDbUser;
+
+      // Must read live demoted status from authBackend, NOT defaultBackend
+      const demoted = await auth.authenticate(
+        createContext({ authorizationHeader: `Bearer ${token}` }),
+      );
+      assertNotEquals(demoted, null);
+      assertEquals(demoted?.isAdmin, false);
+
+      // Deactivating in authBackend must reject even while defaultBackend is active admin
+      await MultiDbUser.objects.filter({ id: userId }).update({
+        isActive: false,
+      });
+      assertEquals(
+        await auth.authenticate(
+          createContext({ authorizationHeader: `Bearer ${token}` }),
+        ),
+        null,
+      );
+    } finally {
+      await authBackend.disconnect();
+      await shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "JWTAuthentication standalone (#560): supports manager with _backend only and fails closed when bound backend is disconnected or missing",
+  async fn() {
+    // 1. Duck-typed manager exposing only `_backend` + `using()`
+    const rows = new Map<
+      number,
+      { id: number; email: string; isActive: boolean; isAdmin: boolean }
+    >([
+      [1, { id: 1, email: "u@example.com", isActive: true, isAdmin: false }],
+    ]);
+    const fakeConnectedBackend = { isConnected: true };
+    const UnderscoreBoundUser = {
+      objects: {
+        _backend: fakeConnectedBackend,
+        using(backend: unknown) {
+          assertEquals(backend, fakeConnectedBackend);
+          return {
+            filter(query: Record<string, unknown>) {
+              return {
+                async first() {
+                  const row = rows.get(Number(query["id"]));
+                  if (!row) return null;
+                  return {
+                    id: { get: () => row.id },
+                    email: { get: () => row.email },
+                    isActive: { get: () => row.isActive },
+                    isAdmin: { get: () => row.isAdmin },
+                  };
+                },
+              };
+            },
+          };
+        },
+        filter() {
+          throw new Error("should use _backend via using()");
+        },
+      },
+    };
+
+    const token = await createSignedJWT(
+      {
+        userId: 1,
+        email: "u@example.com",
+        isAdmin: true,
+        tokenType: "access",
+      },
+      TEST_SECRET,
+    );
+
+    assertEquals(isInitialized(), false);
+    const underscoreAuth = new JWTAuthentication();
+    underscoreAuth.secretKey = TEST_SECRET;
+    underscoreAuth.userModel = UnderscoreBoundUser;
+
+    const u1 = await underscoreAuth.authenticate(
+      createContext({ authorizationHeader: `Bearer ${token}` }),
+    );
+    assertNotEquals(u1, null);
+    assertEquals(u1?.isAdmin, false);
+
+    // 2. Disconnected explicitly bound backend fails closed (does not trust stale admin claim)
+    class DisconnectedBoundUser extends AbstractUser {
+      static objects = new Manager(DisconnectedBoundUser);
+      static override meta = { dbTable: "drf_jwt_disconnected_bound_users" };
+    }
+    const disconnectedBackend = new DenoKVBackend({
+      name: "drf_jwt_disconnected_test",
+      path: ":memory:",
+    });
+    assertEquals(disconnectedBackend.isConnected, false);
+    DisconnectedBoundUser.objects.setBackend(disconnectedBackend);
+
+    const disconnectedAuth = new JWTAuthentication();
+    disconnectedAuth.secretKey = TEST_SECRET;
+    disconnectedAuth.userModel = DisconnectedBoundUser;
+    assertEquals(
+      await disconnectedAuth.authenticate(
+        createContext({ authorizationHeader: `Bearer ${token}` }),
+      ),
+      null,
+    );
+
+    // 3. Explicitly configured userModel with unbound Manager & no setup() fails closed
+    class UnboundConfiguredUser extends AbstractUser {
+      static objects = new Manager(UnboundConfiguredUser);
+      static override meta = { dbTable: "drf_jwt_unbound_configured_users" };
+    }
+
+    const unboundAuth = new JWTAuthentication();
+    unboundAuth.secretKey = TEST_SECRET;
+    unboundAuth.userModel = UnboundConfiguredUser;
+    assertEquals(
+      await unboundAuth.authenticate(
+        createContext({ authorizationHeader: `Bearer ${token}` }),
+      ),
+      null,
     );
   },
 });
