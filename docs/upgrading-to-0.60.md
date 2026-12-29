@@ -1,9 +1,10 @@
 # Upgrading from Alexi 0.53.x to 0.60.0
 
 Alexi **v0.60.0** consolidates the 15 micro-packages from `0.53.x` into a
-Django-aligned **6-package architecture**: one pure-TypeScript, zero-FFI core
+Django-aligned **7-package architecture**: one pure-TypeScript, zero-FFI core
 package (`@alexi/core`) plus focused opt-in packages for DRF, PostgreSQL,
-SQLite, asset bundling, and project scaffolding.
+SQLite, Cloudflare Workers adapters (`@alexi/cloudflare`, starting with
+`@alexi/cloudflare/d1`), asset bundling, and project scaffolding.
 
 This guide walks you step by step through upgrading an existing `0.53.x` project
 to `0.60.0`.
@@ -80,6 +81,7 @@ opt-in packages your project actually uses.
     "@alexi/restframework": "jsr:@alexi/restframework@^0.60.0", // REST APIs & OpenAPI 3.1
     "@alexi/postgres": "jsr:@alexi/postgres@^0.60.0", // PostgreSQL driver (npm:pg)
     "@alexi/sqlite": "jsr:@alexi/sqlite@^0.60.0", // SQLite native FFI driver
+    "@alexi/cloudflare": "jsr:@alexi/cloudflare@^0.60.0", // Cloudflare Workers adapters (e.g. @alexi/cloudflare/d1)
     "@alexi/bundler": "jsr:@alexi/bundler@^0.60.0" // esbuild client/SW bundling
   },
   "compilerOptions": {
@@ -126,10 +128,10 @@ with **unversioned** JSR specifiers:
 > once you remove `"links"` after publication.
 
 Deno resolves workspace members (`@alexi/core`, `@alexi/restframework`,
-`@alexi/postgres`, `@alexi/sqlite`, `@alexi/bundler`) directly from your local
-`../alexi` checkout (you can also link individual package directories such as
-`"../alexi/src/core"`). Remove `"links"` once you switch to the published JSR
-release.
+`@alexi/postgres`, `@alexi/sqlite`, `@alexi/cloudflare`, `@alexi/bundler`)
+directly from your local `../alexi` checkout (you can also link individual
+package directories such as `"../alexi/src/core"`). Remove `"links"` once you
+switch to the published JSR release.
 
 ---
 
