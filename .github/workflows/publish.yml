@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   verify:
-    name: Verify Release & Dry-Run (All 6 Packages)
+    name: Verify Release & Dry-Run (All 7 Packages)
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.meta.outputs.version }}
@@ -65,6 +65,7 @@ jobs:
               "src/restframework/deno.jsonc",
               "src/db-postgres/deno.jsonc",
               "src/db-sqlite/deno.jsonc",
+              "src/cloudflare/deno.jsonc",
               "src/bundler/deno.jsonc",
               "src/create/deno.jsonc",
             ];
@@ -90,7 +91,7 @@ jobs:
               console.error(`src/create/version.ts does not match expected version ${expected}`);
               Deno.exit(1);
             }
-            console.log(`All 6 packages and src/create/version.ts match ${expected}.`);
+            console.log(`All 7 packages and src/create/version.ts match ${expected}.`);
           '
 
       - name: Guard 5 — Format, lint, typecheck & unit tests
@@ -120,15 +121,15 @@ jobs:
         env:
           HEADLESS: "true"
 
-      - name: Guard 6 — All-or-nothing JSR publish dry-run (6 packages)
+      - name: Guard 6 — All-or-nothing JSR publish dry-run (7 packages)
         run: |
-          for dir in src/core src/restframework src/db-postgres src/db-sqlite src/bundler src/create; do
+          for dir in src/core src/restframework src/db-postgres src/db-sqlite src/cloudflare src/bundler src/create; do
             echo "=== Dry-run: $dir ==="
             (cd "$dir" && deno publish --dry-run)
           done
 
   publish:
-    name: Publish 6 Packages to JSR
+    name: Publish 7 Packages to JSR
     needs: verify
     runs-on: ubuntu-latest
     environment:
@@ -219,6 +220,7 @@ jobs:
           publish_package "src/restframework" || true
           publish_package "src/db-postgres" || true
           publish_package "src/db-sqlite" || true
+          publish_package "src/cloudflare" || true
           publish_package "src/bundler" || true
           publish_package "src/create" || true
 
