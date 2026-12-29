@@ -140,6 +140,8 @@ export async function verifyHmac(
       ["verify"],
     );
     const sigBytes = base64UrlToBytes(signatureB64);
+    // Reject non-canonical base64url signatures (e.g. altered unused trailing bits)
+    if (bytesToBase64Url(sigBytes) !== signatureB64) return false;
     return await crypto.subtle.verify(
       "HMAC",
       keyMaterial,
