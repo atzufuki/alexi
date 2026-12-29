@@ -335,6 +335,8 @@ export class MakemigrationsCommand extends BaseCommand {
       const candidates = [
         `${baseDir}/${appLabel}/models.ts`,
         `${baseDir}/${appLabel}/models/mod.ts`,
+        `${baseDir}/src/${appLabel}/models.ts`,
+        `${baseDir}/src/${appLabel}/models/mod.ts`,
         `${baseDir}/apps/${appLabel}/models.ts`,
         `${baseDir}/apps/${appLabel}/models/mod.ts`,
       ];
@@ -345,7 +347,7 @@ export class MakemigrationsCommand extends BaseCommand {
       }
     } else {
       // Scan subdirectories for `<app>/models.ts` or `<app>/models/mod.ts`
-      const scanDirs = [baseDir, `${baseDir}/apps`];
+      const scanDirs = [baseDir, `${baseDir}/src`, `${baseDir}/apps`];
       for (const dir of scanDirs) {
         try {
           for await (const entry of Deno.readDir(dir)) {
@@ -431,8 +433,9 @@ export class MakemigrationsCommand extends BaseCommand {
     const baseDir = migrationsDir ?? Deno.cwd();
     const migrationPaths = [
       `${baseDir}/${appLabel}/migrations`,
-      `${baseDir}/migrations/${appLabel}`,
+      `${baseDir}/src/${appLabel}/migrations`,
       `${baseDir}/apps/${appLabel}/migrations`,
+      `${baseDir}/migrations/${appLabel}`,
       `${baseDir}/migrations`,
     ];
 
@@ -509,8 +512,9 @@ export class MakemigrationsCommand extends BaseCommand {
     // Try common directory structures
     const possibleDirs = [
       `${baseDir}/${appLabel}/migrations`,
-      `${baseDir}/migrations/${appLabel}`,
+      `${baseDir}/src/${appLabel}/migrations`,
       `${baseDir}/apps/${appLabel}/migrations`,
+      `${baseDir}/migrations/${appLabel}`,
     ];
 
     // Check which one exists
@@ -519,6 +523,23 @@ export class MakemigrationsCommand extends BaseCommand {
         const stat = await Deno.stat(dir);
         if (stat.isDirectory) {
           return `${dir}/${migrationName}.ts`;
+        }
+      } catch {
+        // Directory doesn't exist
+      }
+    }
+
+    // If no migrations/ directory exists yet, place it inside the matching app directory
+    const appDirs = [
+      `${baseDir}/${appLabel}`,
+      `${baseDir}/src/${appLabel}`,
+      `${baseDir}/apps/${appLabel}`,
+    ];
+    for (const appDir of appDirs) {
+      try {
+        const stat = await Deno.stat(appDir);
+        if (stat.isDirectory) {
+          return `${appDir}/migrations/${migrationName}.ts`;
         }
       } catch {
         // Directory doesn't exist
