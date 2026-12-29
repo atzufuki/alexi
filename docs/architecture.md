@@ -116,9 +116,9 @@ packages**:
       to `develop` following Git Flow).
 - [x] Remove legacy `.opencode/` skills and old `AGENTS.md`.
 - [x] Author updated `AGENTS.md` and `docs/architecture.md`.
-- [ ] _(Maintainer with `workflows` scope)_ Add `develop` to
-      `.github/workflows/test.yml` triggers and update
-      `.github/workflows/publish.yml` for the 6-package layout.
+- [x] Add `develop` to `.github/workflows/test.yml` triggers and update
+      `.github/workflows/publish.yml` for the 7-package layout (including
+      `@alexi/cloudflare`).
 
 ---
 
