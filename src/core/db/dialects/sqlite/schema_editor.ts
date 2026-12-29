@@ -794,13 +794,35 @@ export abstract class BaseSQLiteSchemaEditor
   // Migration Lifecycle & Table-Rebuild Operations
   // ==========================================================================
 
+  private static readonly _DESTRUCTIVE_ON_DELETE_ACTIONS = new Set([
+    "CASCADE",
+    "SET NULL",
+    "SET DEFAULT",
+  ]);
+  private static readonly _ORIG_COL_META_PREFIX = "/* alexi:orig=";
+  private static readonly _ORIG_COL_META_REGEX =
+    /\s*\/\*\s*alexi:orig=([0-9a-fA-F]+)\s*\*\//;
+
+  /**
+   * Whether this SQLite engine allows disabling `PRAGMA foreign_keys = OFF`
+   * across DDL table rebuilds.
+   *
+   * Native SQLite connections support turning `PRAGMA foreign_keys = OFF`
+   * outside a transaction. Cloudflare D1 enforces foreign keys across every
+   * `db.batch()` execution and does not persist `PRAGMA foreign_keys = OFF`
+   * across DDL drops, so `D1SchemaEditor` overrides this to `false`.
+   */
+  protected _canDisableForeignKeys(): boolean {
+    return true;
+  }
+
   /**
    * Suspend `PRAGMA foreign_keys` before a migration transaction starts so
    * SQLite table rebuilds (`DROP TABLE` + `ALTER TABLE RENAME`) do not trigger
    * `ON DELETE CASCADE` on child tables.
    */
   async beginMigration(): Promise<void> {
-    if (this._dryRun) return;
+    if (this._dryRun || !this._canDisableForeignKeys()) return;
     try {
       const rows = await this.queryRows<{ foreign_keys?: number }>(
         "PRAGMA foreign_keys",
@@ -815,8 +837,8 @@ export abstract class BaseSQLiteSchemaEditor
         }
       }
     } catch {
-      // Some SQLite environments (e.g. restricted D1 modes) may disallow toggling
-      // PRAGMA foreign_keys; table rebuild falls back to defer_foreign_keys.
+      // Some SQLite environments may disallow toggling PRAGMA foreign_keys;
+      // table rebuilds will fail closed if destructive child FKs exist.
     }
   }
 
@@ -852,7 +874,9 @@ export abstract class BaseSQLiteSchemaEditor
    * - The altered column gets the full requested DDL (`NOT NULL`, `UNIQUE`,
    *   `DEFAULT`, `CHECK`, `REFERENCES`, etc.).
    * - The original values are preserved in `deprecatedName` with `NOT NULL`
-   *   and `UNIQUE` stripped so subsequent inserts are never blocked.
+   *   and `UNIQUE` stripped so subsequent inserts are never blocked, while the
+   *   original column DDL is embedded in an inline SQL comment so rollback can
+   *   restore original constraints accurately.
    * - All other columns, table constraints, indexes, and triggers are kept.
    */
   async alterFieldWithDeprecation(
@@ -904,11 +928,22 @@ export abstract class BaseSQLiteSchemaEditor
       );
     }
 
-    // Build relaxed deprecated column definition (nullable, non-unique)
+    const oldColParsed = parsed.columns.find((c) => c.name === columnName);
+    if (!oldColParsed) {
+      throw new Error(
+        `Could not locate column "${columnName}" in DDL for table "${tableName}"`,
+      );
+    }
+
+    // Build relaxed deprecated column definition (nullable, non-unique) while
+    // storing the original column DDL in an inline comment so rollback restores
+    // NOT NULL, UNIQUE, DEFAULT, CHECK, REFERENCES, etc.
+    const origColSql = this._stripOrigColumnMeta(oldColParsed.sql);
+    const origMetaComment = this._encodeOrigColumnMeta(origColSql);
     const deprecatedType = oldColInfo.type.trim();
     const deprecatedColDef = deprecatedType.length > 0
-      ? `${this.quote(deprecatedName)} ${deprecatedType}`
-      : this.quote(deprecatedName);
+      ? `${this.quote(deprecatedName)} ${deprecatedType} ${origMetaComment}`
+      : `${this.quote(deprecatedName)} ${origMetaComment}`;
 
     const rebuiltColDefs: string[] = [];
     const targetCols: string[] = [];
@@ -921,7 +956,6 @@ export abstract class BaseSQLiteSchemaEditor
       ? this.formatDefault(options.default, fieldType)
       : null;
 
-    let replaced = false;
     for (const col of parsed.columns) {
       if (col.name === deprecatedName) {
         // Drop stale deprecated column from a prior rollback cycle
@@ -939,18 +973,11 @@ export abstract class BaseSQLiteSchemaEditor
         } else {
           selectExprs.push(this.quote(columnName));
         }
-        replaced = true;
       } else {
         rebuiltColDefs.push(col.sql);
         targetCols.push(this.quote(col.name));
         selectExprs.push(this.quote(col.name));
       }
-    }
-
-    if (!replaced) {
-      throw new Error(
-        `Could not locate column "${columnName}" in DDL for table "${tableName}"`,
-      );
     }
 
     // Append relaxed deprecated column storing the pre-alter values
@@ -972,7 +999,8 @@ export abstract class BaseSQLiteSchemaEditor
 
   /**
    * Reverse an `alterFieldWithDeprecation()` via SQLite table reconstruction
-   * so data is swapped back from `deprecatedName` → `columnName` while keeping
+   * so data and original column constraints (`NOT NULL`, `UNIQUE`, `DEFAULT`,
+   * etc.) are restored from `deprecatedName` → `columnName` while keeping
    * `deprecatedName` nullable and non-unique (never blocking inserts or cleanup).
    */
   async reverseAlterFieldWithDeprecation(
@@ -1000,10 +1028,16 @@ export abstract class BaseSQLiteSchemaEditor
       );
     }
 
+    const depColParsed = parsed.columns.find((c) => c.name === deprecatedName);
+    const savedOrigColDef = depColParsed
+      ? this._decodeOrigColumnMeta(depColParsed.sql, columnName)
+      : null;
+
     const restoredType = depColInfo.type.trim();
-    const restoredColDef = restoredType.length > 0
-      ? `${this.quote(columnName)} ${restoredType}`
-      : this.quote(columnName);
+    const restoredColDef = savedOrigColDef ??
+      (restoredType.length > 0
+        ? `${this.quote(columnName)} ${restoredType}`
+        : this.quote(columnName));
 
     const parkedType = currentColInfo.type.trim();
     const parkedColDef = parkedType.length > 0
@@ -1200,7 +1234,7 @@ export abstract class BaseSQLiteSchemaEditor
       })),
     ];
 
-    await this._withForeignKeysSuspended(async () => {
+    await this._withForeignKeysSuspended(tableName, async () => {
       try {
         await this.executeStatements(statements);
       } catch (err) {
@@ -1223,6 +1257,7 @@ export abstract class BaseSQLiteSchemaEditor
   }
 
   private async _withForeignKeysSuspended(
+    tableName: string,
     fn: () => Promise<void>,
   ): Promise<void> {
     if (this._dryRun) {
@@ -1231,34 +1266,71 @@ export abstract class BaseSQLiteSchemaEditor
     }
 
     if (this._foreignKeysDisabledByMigration) {
+      // Double-check PRAGMA foreign_keys is genuinely OFF right now so a
+      // backend that resets PRAGMA state between calls can never silently
+      // cascade-delete child rows.
+      let stillDisabled = false;
+      try {
+        const check = await this.queryRows<{ foreign_keys?: number }>(
+          "PRAGMA foreign_keys",
+        );
+        stillDisabled = Number(check[0]?.foreign_keys ?? 1) === 0;
+      } catch {
+        stillDisabled = false;
+      }
+
+      if (!stillDisabled) {
+        await this._assertNoDestructiveReferencingForeignKeys(tableName);
+      }
       await fn();
       await this._assertForeignKeysValid("after table rebuild");
       return;
     }
 
-    // Direct call outside MigrationExecutor (or backend where beginMigration
-    // was not invoked): try suspending foreign_keys for the rebuild.
+    // Direct call outside MigrationExecutor, or backend (like Cloudflare D1)
+    // where PRAGMA foreign_keys cannot be disabled across DDL rebuilds.
     let disabledHere = false;
-    let foreignKeysWereOn = false;
-    try {
-      const rows = await this.queryRows<{ foreign_keys?: number }>(
-        "PRAGMA foreign_keys",
-      );
-      foreignKeysWereOn = Number(rows[0]?.foreign_keys ?? 0) === 1;
-      if (foreignKeysWereOn) {
-        await this.runDDL("PRAGMA foreign_keys = OFF");
-        const after = await this.queryRows<{ foreign_keys?: number }>(
+    let foreignKeysStillActive = true;
+
+    if (this._canDisableForeignKeys()) {
+      try {
+        const rows = await this.queryRows<{ foreign_keys?: number }>(
           "PRAGMA foreign_keys",
         );
-        if (Number(after[0]?.foreign_keys ?? 1) === 0) {
-          disabledHere = true;
+        const fkOn = Number(rows[0]?.foreign_keys ?? 1) === 1;
+        if (!fkOn) {
+          foreignKeysStillActive = false;
         } else {
-          // Already inside an explicit user transaction — defer FK checks
+          await this.runDDL("PRAGMA foreign_keys = OFF");
+          const after = await this.queryRows<{ foreign_keys?: number }>(
+            "PRAGMA foreign_keys",
+          );
+          if (Number(after[0]?.foreign_keys ?? 1) === 0) {
+            disabledHere = true;
+            foreignKeysStillActive = false;
+          }
+        }
+      } catch {
+        // Treat PRAGMA errors conservatively: assume foreign keys are active.
+        foreignKeysStillActive = true;
+      }
+    }
+
+    if (foreignKeysStillActive) {
+      // Foreign key enforcement remains active during DROP TABLE (e.g.
+      // Cloudflare D1 or an already-open SQLite transaction). Refuse to drop a
+      // parent table that has referencing child tables with ON DELETE CASCADE,
+      // SET NULL, or SET DEFAULT, because DROP TABLE would silently delete or
+      // mutate child rows even with PRAGMA defer_foreign_keys = ON.
+      await this._assertNoDestructiveReferencingForeignKeys(tableName);
+
+      if (this._canDisableForeignKeys()) {
+        try {
           await this.runDDL("PRAGMA defer_foreign_keys = ON");
+        } catch {
+          // Ignore PRAGMA errors on restricted SQLite engines
         }
       }
-    } catch {
-      // Ignore PRAGMA errors on restricted SQLite engines
     }
 
     try {
@@ -1274,6 +1346,98 @@ export abstract class BaseSQLiteSchemaEditor
           // Ignore restore errors
         }
       }
+    }
+  }
+
+  private async _assertNoDestructiveReferencingForeignKeys(
+    tableName: string,
+  ): Promise<void> {
+    const tables = await this.queryRows<{ name: string }>(
+      `SELECT name FROM sqlite_master
+       WHERE type = 'table'
+         AND name NOT LIKE 'sqlite_%'
+         AND name NOT LIKE '_cf_%'`,
+    );
+
+    const targetLower = tableName.toLowerCase();
+    const rebuildLower = `_alexi_rebuild_${tableName}`.toLowerCase();
+    const destructiveRefs: string[] = [];
+
+    for (const { name: childTable } of tables) {
+      const childLower = childTable.toLowerCase();
+      if (childLower === targetLower || childLower === rebuildLower) {
+        continue;
+      }
+
+      const fks = await this.queryRows<{
+        table: string;
+        from: string;
+        on_delete: string;
+      }>(`PRAGMA foreign_key_list(${this.quote(childTable)})`);
+
+      for (const fk of fks) {
+        if (String(fk.table ?? "").toLowerCase() !== targetLower) {
+          continue;
+        }
+        const onDelete = String(fk.on_delete ?? "").trim().toUpperCase();
+        if (
+          BaseSQLiteSchemaEditor._DESTRUCTIVE_ON_DELETE_ACTIONS.has(onDelete)
+        ) {
+          destructiveRefs.push(
+            `"${childTable}"."${fk.from}" (ON DELETE ${onDelete})`,
+          );
+        }
+      }
+    }
+
+    if (destructiveRefs.length > 0) {
+      throw new Error(
+        `Cannot rebuild table "${tableName}" while SQLite foreign key enforcement ` +
+          `cannot be disabled (e.g. Cloudflare D1 or inside an active transaction): ` +
+          `DROP TABLE "${tableName}" would silently trigger destructive foreign key ` +
+          `actions on referencing table(s): ${destructiveRefs.join(", ")}. ` +
+          `Refusing to rebuild to prevent data loss.`,
+      );
+    }
+  }
+
+  private _stripOrigColumnMeta(colSql: string): string {
+    return colSql.replace(BaseSQLiteSchemaEditor._ORIG_COL_META_REGEX, "")
+      .trim();
+  }
+
+  private _encodeOrigColumnMeta(origColSql: string): string {
+    const bytes = new TextEncoder().encode(origColSql);
+    let hex = "";
+    for (const b of bytes) {
+      hex += b.toString(16).padStart(2, "0");
+    }
+    return `${BaseSQLiteSchemaEditor._ORIG_COL_META_PREFIX}${hex} */`;
+  }
+
+  private _decodeOrigColumnMeta(
+    depColSql: string,
+    expectedColumnName: string,
+  ): string | null {
+    const match = BaseSQLiteSchemaEditor._ORIG_COL_META_REGEX.exec(depColSql);
+    if (!match) return null;
+    const hex = match[1];
+    if (hex.length === 0 || hex.length % 2 !== 0) return null;
+
+    try {
+      const bytes = new Uint8Array(hex.length / 2);
+      for (let i = 0; i < bytes.length; i++) {
+        bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+      }
+      const decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+        .trim();
+      const leading = this._readLeadingToken(decoded);
+      if (!leading || leading.value !== expectedColumnName) {
+        return null;
+      }
+      return decoded;
+    } catch {
+      return null;
     }
   }
 

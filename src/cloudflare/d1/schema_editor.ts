@@ -116,6 +116,17 @@ export class D1SchemaEditor extends BaseSQLiteSchemaEditor {
   }
 
   /**
+   * Cloudflare D1 enforces foreign keys across every `db.batch()` execution
+   * (implicit transaction) and does not persist `PRAGMA foreign_keys = OFF`
+   * across DDL statements. Table rebuilds must therefore guard against
+   * destructive `ON DELETE CASCADE` / `SET NULL` / `SET DEFAULT` child FKs
+   * before issuing `DROP TABLE`.
+   */
+  protected override _canDisableForeignKeys(): boolean {
+    return false;
+  }
+
+  /**
    * Get all user table names in the D1 database, excluding Cloudflare D1's
    * internal `_cf_*` metadata tables.
    */
