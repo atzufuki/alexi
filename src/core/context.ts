@@ -86,6 +86,16 @@ export interface RequestContext {
   authRejected?: boolean;
 
   /**
+   * Reason `AuthenticationMiddleware` set {@link authRejected}:
+   * - `"invalid_token"`: Bearer token failed verification against the default
+   *   `SECRET_KEY` (allows DRF authenticators with a custom `secretKey` to
+   *   verify against their own key).
+   * - `"revoked"`: User account was rejected due to inactive/deleted status or
+   *   invalidated session credentials.
+   */
+  authRejectReason?: "invalid_token" | "revoked";
+
+  /**
    * Authentication mechanism that populated {@link user} (e.g. `"bearer"` or
    * `"session"`), set by `AuthenticationMiddleware`.
    */

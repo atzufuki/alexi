@@ -5,9 +5,11 @@
  */
 
 import { assertEquals, assertNotEquals } from "jsr:@std/assert@1";
-import { Application } from "@alexi/core";
-import { AuthenticationMiddleware } from "@alexi/core/auth";
+import { Application, setup } from "@alexi/core";
+import { AbstractUser, AuthenticationMiddleware } from "@alexi/core/auth";
 import { createTokenPair } from "@alexi/core/auth/jwt";
+import { BooleanField, Manager, shutdown } from "@alexi/core/db";
+import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
 import { setRequestContext } from "@alexi/core/http";
 import { overrideSettings } from "@alexi/core/test";
 import { path } from "@alexi/core/urls";
@@ -886,5 +888,553 @@ Deno.test({
       );
       assertEquals(rProfileDeleted.status, 401);
     });
+  },
+});
+
+// ============================================================================
+// Standalone JWTAuthentication live ORM revocation & custom secretKey (#553)
+// ============================================================================
+
+Deno.test({
+  name:
+    "JWTAuthentication standalone (#553): enforces live ORM isActive, isAdmin/isStaff/isSuperuser revocation, and user deletion via AUTH_USER_MODEL",
+  async fn() {
+    interface LiveUserRow {
+      id: number;
+      email: string;
+      isActive: boolean;
+      isAdmin: boolean;
+      isStaff: boolean;
+      isSuperuser: boolean;
+    }
+
+    const dbUsers = new Map<number, LiveUserRow>([
+      [
+        1,
+        {
+          id: 1,
+          email: "admin@example.com",
+          isActive: true,
+          isAdmin: true,
+          isStaff: true,
+          isSuperuser: true,
+        },
+      ],
+    ]);
+
+    class StandaloneLiveUserModel {
+      static objects = {
+        filter(query: Record<string, unknown>) {
+          return {
+            async first() {
+              const row = dbUsers.get(Number(query["id"]));
+              if (!row) return null;
+              return {
+                id: { get: () => row.id },
+                email: { get: () => row.email },
+                isActive: { get: () => row.isActive },
+                isAdmin: { get: () => row.isAdmin },
+                isStaff: { get: () => row.isStaff },
+                isSuperuser: { get: () => row.isSuperuser },
+              };
+            },
+          };
+        },
+      };
+    }
+
+    await overrideSettings(
+      {
+        SECRET_KEY: TEST_SECRET,
+        AUTH_USER_MODEL: StandaloneLiveUserModel,
+      },
+      async () => {
+        // Standalone APIView & ViewSet (NO AuthenticationMiddleware installed)
+        class AdminApiView extends APIView {
+          override authenticationClasses = [JWTAuthentication];
+          override permissionClasses = [IsAuthenticated, IsAdminUser];
+
+          override async get(context: ViewSetContext): Promise<Response> {
+            return Response.json({
+              id: context.user?.id,
+              email: context.user?.email,
+              isActive: context.user?.isActive,
+              isAdmin: context.user?.isAdmin,
+              isStaff: context.user?.isStaff,
+              isSuperuser: context.user?.isSuperuser,
+            });
+          }
+        }
+
+        class ProfileViewSet extends ViewSet {
+          override authenticationClasses = [JWTAuthentication];
+          override permissionClasses = [IsAuthenticated];
+
+          override async list(context: ViewSetContext): Promise<Response> {
+            return Response.json({
+              id: context.user?.id,
+              email: context.user?.email,
+              isActive: context.user?.isActive,
+              isAdmin: context.user?.isAdmin,
+              isStaff: context.user?.isStaff,
+              isSuperuser: context.user?.isSuperuser,
+            });
+          }
+        }
+
+        const adminView = AdminApiView.asView();
+        const profileView = ProfileViewSet.asView({ GET: "list" });
+
+        // Mint a signed JWT carrying stale admin/staff/superuser claims
+        const token = await createSignedJWT(
+          {
+            userId: 1,
+            email: "admin@example.com",
+            isActive: true,
+            isAdmin: true,
+            isStaff: true,
+            isSuperuser: true,
+            tokenType: "access",
+          },
+          TEST_SECRET,
+        );
+        const authHeaders = { Authorization: `Bearer ${token}` };
+
+        // 1. Active privileged user succeeds on both endpoints
+        const rAdminOk = await adminView(
+          new Request("http://localhost/api/admin/", { headers: authHeaders }),
+          {},
+        );
+        assertEquals(rAdminOk.status, 200);
+        assertEquals(await rAdminOk.json(), {
+          id: 1,
+          email: "admin@example.com",
+          isActive: true,
+          isAdmin: true,
+          isStaff: true,
+          isSuperuser: true,
+        });
+
+        // 2. Revoke isAdmin/isStaff/isSuperuser & update email in DB while reusing stale JWT
+        const row = dbUsers.get(1)!;
+        row.isAdmin = false;
+        row.isStaff = false;
+        row.isSuperuser = false;
+        row.email = "demoted@example.com";
+
+        const rAdminRevoked = await adminView(
+          new Request("http://localhost/api/admin/", { headers: authHeaders }),
+          {},
+        );
+        assertEquals(rAdminRevoked.status, 403);
+
+        const rProfileRevoked = await profileView(
+          new Request("http://localhost/api/profile/", {
+            headers: authHeaders,
+          }),
+          {},
+        );
+        assertEquals(rProfileRevoked.status, 200);
+        assertEquals(await rProfileRevoked.json(), {
+          id: 1,
+          email: "demoted@example.com",
+          isActive: true,
+          isAdmin: false,
+          isStaff: false,
+          isSuperuser: false,
+        });
+
+        // 3. Deactivate user (isActive = false) -> 401 on both endpoints
+        row.isActive = false;
+
+        const rAdminInactive = await adminView(
+          new Request("http://localhost/api/admin/", { headers: authHeaders }),
+          {},
+        );
+        assertEquals(rAdminInactive.status, 401);
+
+        const rProfileInactive = await profileView(
+          new Request("http://localhost/api/profile/", {
+            headers: authHeaders,
+          }),
+          {},
+        );
+        assertEquals(rProfileInactive.status, 401);
+
+        // 4. Delete user from DB -> 401 on both endpoints
+        dbUsers.delete(1);
+
+        const rAdminDeleted = await adminView(
+          new Request("http://localhost/api/admin/", { headers: authHeaders }),
+          {},
+        );
+        assertEquals(rAdminDeleted.status, 401);
+
+        const rProfileDeleted = await profileView(
+          new Request("http://localhost/api/profile/", {
+            headers: authHeaders,
+          }),
+          {},
+        );
+        assertEquals(rProfileDeleted.status, 401);
+      },
+    );
+  },
+});
+
+Deno.test({
+  name:
+    "JWTAuthentication standalone (#553): enforces live AbstractUser ORM record backed by DenoKVBackend",
+  async fn() {
+    class StandaloneOrmUser extends AbstractUser {
+      isStaff = new BooleanField({ default: false });
+      isSuperuser = new BooleanField({ default: false });
+      static objects = new Manager(StandaloneOrmUser);
+      static override meta = { dbTable: "drf_jwt_standalone_users" };
+    }
+
+    const backend = new DenoKVBackend({
+      name: "drf_jwt_standalone_test",
+      path: ":memory:",
+    });
+    await backend.connect();
+    await setup({ DATABASES: { default: backend } });
+
+    try {
+      await overrideSettings(
+        {
+          SECRET_KEY: TEST_SECRET,
+          AUTH_USER_MODEL: StandaloneOrmUser,
+        },
+        async () => {
+          const created = await StandaloneOrmUser.objects.create({
+            email: "orm-admin@example.com",
+            password: "hashed-password",
+            isActive: true,
+            isAdmin: true,
+            isStaff: true,
+            isSuperuser: true,
+          });
+          const userId = created.id.get() as number;
+
+          const token = await createSignedJWT(
+            {
+              userId,
+              email: "orm-admin@example.com",
+              isAdmin: true,
+              isStaff: true,
+              isSuperuser: true,
+              tokenType: "access",
+            },
+            TEST_SECRET,
+          );
+
+          const auth = new JWTAuthentication();
+
+          // 1. Active ORM admin authenticates with live flags
+          const u1 = await auth.authenticate(
+            createContext({ authorizationHeader: `Bearer ${token}` }),
+          );
+          assertNotEquals(u1, null);
+          assertEquals(u1?.id, userId);
+          assertEquals(u1?.isAdmin, true);
+          assertEquals(u1?.isStaff, true);
+          assertEquals(u1?.isSuperuser, true);
+
+          // 2. Revoke privileges in ORM -> live flags refreshed
+          await StandaloneOrmUser.objects.filter({ id: userId }).update({
+            isAdmin: false,
+            isStaff: false,
+            isSuperuser: false,
+          });
+          const u2 = await auth.authenticate(
+            createContext({ authorizationHeader: `Bearer ${token}` }),
+          );
+          assertNotEquals(u2, null);
+          assertEquals(u2?.isAdmin, false);
+          assertEquals(u2?.isStaff, false);
+          assertEquals(u2?.isSuperuser, false);
+
+          // 3. Deactivate in ORM -> rejected
+          await StandaloneOrmUser.objects.filter({ id: userId }).update({
+            isActive: false,
+          });
+          const u3 = await auth.authenticate(
+            createContext({ authorizationHeader: `Bearer ${token}` }),
+          );
+          assertEquals(u3, null);
+
+          // 4. Delete from ORM -> rejected
+          await StandaloneOrmUser.objects.filter({ id: userId }).delete();
+          const u4 = await auth.authenticate(
+            createContext({ authorizationHeader: `Bearer ${token}` }),
+          );
+          assertEquals(u4, null);
+        },
+      );
+    } finally {
+      await shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "JWTAuthentication (#553): custom secretKey is never bypassed by AuthenticationMiddleware RequestContext reuse",
+  async fn() {
+    const APP_SECRET = "global-app-secret-key";
+    const CUSTOM_SECRET = "endpoint-custom-secret-key";
+
+    interface LiveUserRow {
+      id: number;
+      email: string;
+      isActive: boolean;
+      isAdmin: boolean;
+    }
+
+    const dbUsers = new Map<number, LiveUserRow>([
+      [
+        1,
+        {
+          id: 1,
+          email: "alice@example.com",
+          isActive: true,
+          isAdmin: true,
+        },
+      ],
+    ]);
+
+    class CustomKeyUserModel {
+      static objects = {
+        filter(query: Record<string, unknown>) {
+          return {
+            async first() {
+              const row = dbUsers.get(Number(query["id"]));
+              if (!row) return null;
+              return {
+                id: { get: () => row.id },
+                email: { get: () => row.email },
+                isActive: { get: () => row.isActive },
+                isAdmin: { get: () => row.isAdmin },
+              };
+            },
+          };
+        },
+      };
+    }
+
+    await overrideSettings(
+      {
+        SECRET_KEY: APP_SECRET,
+        AUTH_USER_MODEL: CustomKeyUserModel,
+      },
+      async () => {
+        class CustomSecretJWTAuth extends JWTAuthentication {
+          override secretKey = CUSTOM_SECRET;
+        }
+
+        class EmptySecretJWTAuth extends JWTAuthentication {
+          override secretKey = "";
+        }
+
+        class PartnerApiView extends APIView {
+          override authenticationClasses = [CustomSecretJWTAuth];
+          override permissionClasses = [IsAuthenticated, IsAdminUser];
+
+          override async get(context: ViewSetContext): Promise<Response> {
+            return Response.json({
+              id: context.user?.id,
+              isAdmin: context.user?.isAdmin,
+            });
+          }
+        }
+
+        class EmptySecretApiView extends APIView {
+          override authenticationClasses = [EmptySecretJWTAuth];
+          override permissionClasses = [IsAuthenticated];
+
+          override async get(context: ViewSetContext): Promise<Response> {
+            return Response.json({ id: context.user?.id });
+          }
+        }
+
+        const app = new Application({
+          middleware: [
+            AuthenticationMiddleware.configure({
+              userModel: CustomKeyUserModel,
+            }),
+          ],
+          urls: [
+            path("api/partner/", PartnerApiView.asView()),
+            path("api/empty-secret/", EmptySecretApiView.asView()),
+          ],
+        });
+
+        const appToken = await createSignedJWT(
+          {
+            userId: 1,
+            email: "alice@example.com",
+            isAdmin: true,
+            tokenType: "access",
+          },
+          APP_SECRET,
+        );
+        const customToken = await createSignedJWT(
+          {
+            userId: 1,
+            email: "alice@example.com",
+            isAdmin: true,
+            tokenType: "access",
+          },
+          CUSTOM_SECRET,
+        );
+
+        // 1. Token signed with global APP_SECRET is verified by AuthenticationMiddleware
+        //    and populates RequestContext.user, but PartnerApiView MUST reject it
+        //    because CustomSecretJWTAuth requires CUSTOM_SECRET!
+        const rWrongSecret = await app.handler(
+          new Request("http://localhost/api/partner/", {
+            headers: { Authorization: `Bearer ${appToken}` },
+          }),
+        );
+        assertEquals(rWrongSecret.status, 401);
+
+        // 2. Empty custom secretKey override also MUST NOT be bypassed by middleware context
+        const rEmptySecret = await app.handler(
+          new Request("http://localhost/api/empty-secret/", {
+            headers: { Authorization: `Bearer ${appToken}` },
+          }),
+        );
+        assertEquals(rEmptySecret.status, 401);
+
+        // 3. Token signed with CUSTOM_SECRET succeeds on PartnerApiView even though
+        //    AuthenticationMiddleware could not verify it with APP_SECRET
+        const rCustomOk = await app.handler(
+          new Request("http://localhost/api/partner/", {
+            headers: { Authorization: `Bearer ${customToken}` },
+          }),
+        );
+        assertEquals(rCustomOk.status, 200);
+        assertEquals(await rCustomOk.json(), { id: 1, isAdmin: true });
+
+        // 4. Custom-secret token STILL enforces live ORM revocation (isAdmin=false -> 403)
+        dbUsers.get(1)!.isAdmin = false;
+        const rCustomRevokedAdmin = await app.handler(
+          new Request("http://localhost/api/partner/", {
+            headers: { Authorization: `Bearer ${customToken}` },
+          }),
+        );
+        assertEquals(rCustomRevokedAdmin.status, 403);
+
+        // 5. Custom-secret token STILL enforces live ORM deactivation (isActive=false -> 401)
+        dbUsers.get(1)!.isAdmin = true;
+        dbUsers.get(1)!.isActive = false;
+        const rCustomInactive = await app.handler(
+          new Request("http://localhost/api/partner/", {
+            headers: { Authorization: `Bearer ${customToken}` },
+          }),
+        );
+        assertEquals(rCustomInactive.status, 401);
+
+        // 6. Custom-secret token STILL rejects deleted ORM user -> 401
+        dbUsers.delete(1);
+        const rCustomDeleted = await app.handler(
+          new Request("http://localhost/api/partner/", {
+            headers: { Authorization: `Bearer ${customToken}` },
+          }),
+        );
+        assertEquals(rCustomDeleted.status, 401);
+      },
+    );
+  },
+});
+
+Deno.test({
+  name:
+    "JWTAuthentication (#553): plain AuthenticationMiddleware (without userModel) still enforces conf.AUTH_USER_MODEL live checks",
+  async fn() {
+    const dbUsers = new Map<
+      number,
+      { id: number; email: string; isActive: boolean; isAdmin: boolean }
+    >([
+      [
+        1,
+        { id: 1, email: "admin@example.com", isActive: true, isAdmin: true },
+      ],
+    ]);
+
+    class ConfUserModel {
+      static objects = {
+        filter(query: Record<string, unknown>) {
+          return {
+            async first() {
+              const row = dbUsers.get(Number(query["id"]));
+              if (!row) return null;
+              return {
+                id: { get: () => row.id },
+                email: { get: () => row.email },
+                isActive: { get: () => row.isActive },
+                isAdmin: { get: () => row.isAdmin },
+              };
+            },
+          };
+        },
+      };
+    }
+
+    await overrideSettings(
+      {
+        SECRET_KEY: TEST_SECRET,
+        AUTH_USER_MODEL: ConfUserModel,
+      },
+      async () => {
+        class AdminView extends APIView {
+          override authenticationClasses = [JWTAuthentication];
+          override permissionClasses = [IsAuthenticated, IsAdminUser];
+
+          override async get(context: ViewSetContext): Promise<Response> {
+            return Response.json({ id: context.user?.id });
+          }
+        }
+
+        const app = new Application({
+          // Plain AuthenticationMiddleware (no .configure({ userModel }))
+          middleware: [AuthenticationMiddleware],
+          urls: [path("api/admin/", AdminView.asView())],
+        });
+
+        const { accessToken } = await createTokenPair(
+          1,
+          "admin@example.com",
+          true,
+          TEST_SECRET,
+        );
+        const headers = { Authorization: `Bearer ${accessToken}` };
+
+        assertEquals(
+          (await app.handler(
+            new Request("http://localhost/api/admin/", { headers }),
+          )).status,
+          200,
+        );
+
+        dbUsers.get(1)!.isAdmin = false;
+        assertEquals(
+          (await app.handler(
+            new Request("http://localhost/api/admin/", { headers }),
+          )).status,
+          403,
+        );
+
+        dbUsers.get(1)!.isAdmin = true;
+        dbUsers.get(1)!.isActive = false;
+        assertEquals(
+          (await app.handler(
+            new Request("http://localhost/api/admin/", { headers }),
+          )).status,
+          401,
+        );
+      },
+    );
   },
 });
