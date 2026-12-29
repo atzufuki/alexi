@@ -369,6 +369,9 @@ export class AuthenticationMiddleware extends BaseMiddleware {
    */
   override async call(request: Request): Promise<Response> {
     const Ctor = this.constructor as typeof AuthenticationMiddleware;
+    const hasBearerHeader = /^Bearer\s+.+$/i.test(
+      request.headers.get("Authorization") ?? "",
+    );
     let user = await _resolveUser(request, Ctor._decodeOnly);
     let fromSession = false;
 
@@ -381,16 +384,32 @@ export class AuthenticationMiddleware extends BaseMiddleware {
     }
 
     const req = request as unknown as Record<string, unknown>;
+    if (user && user.isActive === false) {
+      if (fromSession) {
+        await getSession(request)?.flush();
+      }
+      setRequestContext(request, {
+        user: undefined,
+        userInstance: undefined,
+        authChecked: true,
+        authRejected: true,
+        authScheme: undefined,
+      });
+      req["user"] = null;
+      return this.getResponse(request);
+    }
+
     if (user) {
       // If a userModel is configured, resolve the full ORM instance and
-      // use it as request.user (Django parity).
+      // refresh authorization flags from the live model record (Django parity).
       if (Ctor._userModel) {
+        const useFromJWT = Boolean(Ctor._fromJWT && !fromSession);
         let instance: unknown = null;
-        if (Ctor._fromJWT && !fromSession) {
+        if (useFromJWT) {
           // Service Worker path: construct from payload, no DB call.
-          instance = Ctor._fromJWT(user);
+          instance = Ctor._fromJWT!(user);
         } else {
-          // Server path: fetch from database.
+          // Server path: fetch live record from database.
           instance = await Ctor._userModel.objects
             .filter({ id: user.id })
             .first();
@@ -402,11 +421,9 @@ export class AuthenticationMiddleware extends BaseMiddleware {
         if (fromSession && instance != null) {
           const session = getSession(request);
           const storedHash = session?.get<string>(SESSION_AUTH_USER_HASH_KEY);
-          const pwField = (instance as Record<string, unknown>)["password"] as
-            | { get?: () => unknown }
-            | undefined;
-          const currentPwHash = typeof pwField?.get === "function"
-            ? pwField.get()
+          const currentPwField = _readModelField(instance, "password");
+          const currentPwHash = currentPwField.present
+            ? currentPwField.value
             : undefined;
           if (
             storedHash &&
@@ -419,30 +436,81 @@ export class AuthenticationMiddleware extends BaseMiddleware {
             );
             if (!hashValid) {
               await session?.flush();
+              setRequestContext(request, {
+                user: undefined,
+                userInstance: undefined,
+                authChecked: true,
+                authRejected: true,
+                authScheme: undefined,
+              });
               req["user"] = null;
               return this.getResponse(request);
             }
           }
         }
 
-        if (fromSession && instance == null) {
-          // User was deleted from the database — invalidate session
-          await getSession(request)?.flush();
+        // Server path: user deleted from the database — deny access.
+        if (!useFromJWT && instance == null) {
+          if (fromSession) {
+            await getSession(request)?.flush();
+          }
+          setRequestContext(request, {
+            user: undefined,
+            userInstance: undefined,
+            authChecked: true,
+            authRejected: true,
+            authScheme: undefined,
+          });
           req["user"] = null;
           return this.getResponse(request);
         }
 
-        setRequestContext(request, { user });
-        req["user"] = user;
-        if (instance != null) {
-          setRequestContext(request, { userInstance: instance });
-          req["user"] = instance; // override with ORM instance
+        // Refresh authorization principal flags from the live ORM user record
+        // and reject inactive users immediately even when the JWT is still valid.
+        const refreshed = instance != null
+          ? _refreshUserFromInstance(user, instance)
+          : { user, isActive: user.isActive !== false };
+
+        if (!refreshed.isActive) {
+          if (fromSession) {
+            await getSession(request)?.flush();
+          }
+          setRequestContext(request, {
+            user: undefined,
+            userInstance: undefined,
+            authChecked: true,
+            authRejected: true,
+            authScheme: undefined,
+          });
+          req["user"] = null;
+          return this.getResponse(request);
         }
+
+        setRequestContext(request, {
+          user: refreshed.user,
+          authChecked: true,
+          authScheme: fromSession ? "session" : "bearer",
+          ...(instance != null ? { userInstance: instance } : {}),
+        });
+        req["user"] = instance != null ? instance : refreshed.user;
       } else {
-        setRequestContext(request, { user });
+        setRequestContext(request, {
+          user,
+          authChecked: true,
+          authScheme: fromSession ? "session" : "bearer",
+        });
         req["user"] = user; // default: plain AuthenticatedUser
       }
     } else {
+      if (hasBearerHeader) {
+        setRequestContext(request, {
+          user: undefined,
+          userInstance: undefined,
+          authChecked: true,
+          authRejected: true,
+          authScheme: undefined,
+        });
+      }
       req["user"] = null;
     }
     return this.getResponse(request);
@@ -495,5 +563,77 @@ async function _resolveUser(
     id: userId as number | string,
     email: payload.email,
     isAdmin: payload.isAdmin ?? false,
+  };
+}
+
+/**
+ * Read a field value from an ORM model instance (supporting `.get()` Field
+ * accessors as well as plain properties).
+ *
+ * @internal
+ */
+function _readModelField(
+  instance: unknown,
+  key: string,
+): { present: boolean; value: unknown } {
+  if (instance == null || typeof instance !== "object") {
+    return { present: false, value: undefined };
+  }
+  const obj = instance as Record<string, unknown>;
+  if (!(key in obj)) {
+    return { present: false, value: undefined };
+  }
+  const field = obj[key];
+  if (
+    field !== null &&
+    typeof field === "object" &&
+    typeof (field as { get?: unknown }).get === "function"
+  ) {
+    return { present: true, value: (field as { get(): unknown }).get() };
+  }
+  return { present: true, value: field };
+}
+
+/**
+ * Refresh authorization flags (`isActive`, `isAdmin`, `isStaff`,
+ * `isSuperuser`, and `email` when present) on an {@link AuthenticatedUser}
+ * from a live ORM user instance.
+ *
+ * @internal
+ */
+function _refreshUserFromInstance(
+  baseUser: AuthenticatedUser,
+  instance: unknown,
+): { user: AuthenticatedUser; isActive: boolean } {
+  const refreshed: AuthenticatedUser = { ...baseUser };
+
+  const isActiveField = _readModelField(instance, "isActive");
+  if (isActiveField.present) {
+    refreshed.isActive = Boolean(isActiveField.value);
+  }
+
+  const isAdminField = _readModelField(instance, "isAdmin");
+  if (isAdminField.present) {
+    refreshed.isAdmin = Boolean(isAdminField.value);
+  }
+
+  const isStaffField = _readModelField(instance, "isStaff");
+  if (isStaffField.present) {
+    refreshed.isStaff = Boolean(isStaffField.value);
+  }
+
+  const isSuperuserField = _readModelField(instance, "isSuperuser");
+  if (isSuperuserField.present) {
+    refreshed.isSuperuser = Boolean(isSuperuserField.value);
+  }
+
+  const emailField = _readModelField(instance, "email");
+  if (emailField.present && typeof emailField.value === "string") {
+    refreshed.email = emailField.value;
+  }
+
+  return {
+    user: refreshed,
+    isActive: refreshed.isActive !== false,
   };
 }

@@ -54,8 +54,14 @@ export interface AuthenticatedUser {
   id: number | string;
   /** The user's email address. */
   email?: string;
+  /** Whether the user account is active. */
+  isActive?: boolean;
   /** Whether the user has admin privileges. */
   isAdmin?: boolean;
+  /** Whether the user has staff privileges. */
+  isStaff?: boolean;
+  /** Whether the user has superuser privileges. */
+  isSuperuser?: boolean;
   /** Additional JWT claims forwarded from the token payload. */
   [key: string]: unknown;
 }
@@ -192,8 +198,11 @@ export function loginRequired(
   ): Promise<Response> {
     const existingCtx = getRequestContext(request);
     const existingUser = existingCtx.user as AuthenticatedUser | undefined;
-    const user = existingUser ?? (await _resolveUser(request, decodeOnly));
-    if (!user) {
+    const user = existingUser ??
+      (existingCtx.authRejected || existingCtx.authChecked
+        ? null
+        : await _resolveUser(request, decodeOnly));
+    if (!user || user.isActive === false) {
       return Response.json(
         { detail: "Authentication required." },
         { status: 401 },
@@ -243,8 +252,11 @@ export function permissionRequired(
   ): Promise<Response> {
     const existingCtx = getRequestContext(request);
     const existingUser = existingCtx.user as AuthenticatedUser | undefined;
-    const user = existingUser ?? (await _resolveUser(request, decodeOnly));
-    if (!user) {
+    const user = existingUser ??
+      (existingCtx.authRejected || existingCtx.authChecked
+        ? null
+        : await _resolveUser(request, decodeOnly));
+    if (!user || user.isActive === false) {
       return Response.json(
         { detail: "Authentication required." },
         { status: 401 },
@@ -299,6 +311,7 @@ async function _resolveUser(
 
   const userId = payload.userId ?? (payload as Record<string, unknown>).sub;
   if (userId == null) return null;
+  if ((payload as Record<string, unknown>).isActive === false) return null;
 
   // Spread all payload fields so that extra claims (e.g. firstName, lastName)
   // are accessible on AuthenticatedUser without a cast.

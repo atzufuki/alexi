@@ -5,6 +5,7 @@ import {
   assertRejects,
 } from "@std/assert";
 import { configureSettings, resetSettings } from "../mod.ts";
+import { ImproperlyConfigured } from "../exceptions/mod.ts";
 import {
   createTokenPair,
   decodeToken,
@@ -13,12 +14,31 @@ import {
   verifyToken,
 } from "./jwt.ts";
 
+const TEST_SECRET = "jwt-unit-test-secret-key";
+
+function makeUnsignedToken(
+  header: Record<string, unknown>,
+  payload: Record<string, unknown>,
+): string {
+  const encode = (obj: Record<string, unknown>) =>
+    btoa(JSON.stringify(obj))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+  return `${encode(header)}.${encode(payload)}.`;
+}
+
 // =============================================================================
 // createTokenPair
 // =============================================================================
 
 Deno.test("createTokenPair: returns accessToken, refreshToken, expiresAt", async () => {
-  const tokens = await createTokenPair(1, "user@example.com", false);
+  const tokens = await createTokenPair(
+    1,
+    "user@example.com",
+    false,
+    TEST_SECRET,
+  );
 
   assertExists(tokens.accessToken);
   assertExists(tokens.refreshToken);
@@ -29,13 +49,23 @@ Deno.test("createTokenPair: returns accessToken, refreshToken, expiresAt", async
 });
 
 Deno.test("createTokenPair: access and refresh tokens are different", async () => {
-  const tokens = await createTokenPair(1, "user@example.com", false);
+  const tokens = await createTokenPair(
+    1,
+    "user@example.com",
+    false,
+    TEST_SECRET,
+  );
   assertNotEquals(tokens.accessToken, tokens.refreshToken);
 });
 
 Deno.test("createTokenPair: expiresAt is in the future", async () => {
   const before = Math.floor(Date.now() / 1000);
-  const tokens = await createTokenPair(1, "user@example.com", false);
+  const tokens = await createTokenPair(
+    1,
+    "user@example.com",
+    false,
+    TEST_SECRET,
+  );
   const after = Math.floor(Date.now() / 1000);
 
   // expiresAt should be ~1 hour ahead (3600s default)
@@ -44,7 +74,12 @@ Deno.test("createTokenPair: expiresAt is in the future", async () => {
 });
 
 Deno.test("createTokenPair: tokens are compact JWT (3 parts separated by dots)", async () => {
-  const tokens = await createTokenPair(42, "admin@example.com", true);
+  const tokens = await createTokenPair(
+    42,
+    "admin@example.com",
+    true,
+    TEST_SECRET,
+  );
 
   const accessParts = tokens.accessToken.split(".");
   const refreshParts = tokens.refreshToken.split(".");
@@ -53,29 +88,84 @@ Deno.test("createTokenPair: tokens are compact JWT (3 parts separated by dots)",
   assertEquals(refreshParts.length, 3);
 });
 
+Deno.test("signJWT & createTokenPair: throw ImproperlyConfigured when SECRET_KEY is empty or missing", async () => {
+  const orig = Deno.env.get("SECRET_KEY");
+  Deno.env.delete("SECRET_KEY");
+  resetSettings();
+
+  try {
+    await assertRejects(
+      () => signJWT({ userId: 1 }, ""),
+      ImproperlyConfigured,
+      "SECRET_KEY",
+    );
+    await assertRejects(
+      () => signJWT({ userId: 1 }, "   "),
+      ImproperlyConfigured,
+      "SECRET_KEY",
+    );
+    await assertRejects(
+      () => createTokenPair(1, "user@example.com", false),
+      ImproperlyConfigured,
+      "SECRET_KEY",
+    );
+    await assertRejects(
+      () => createTokenPair(1, "user@example.com", false, ""),
+      ImproperlyConfigured,
+      "SECRET_KEY",
+    );
+  } finally {
+    if (orig !== undefined) Deno.env.set("SECRET_KEY", orig);
+  }
+});
+
 // =============================================================================
 // verifyToken
 // =============================================================================
 
-Deno.test("verifyToken: returns payload for unsigned token in dev mode", async () => {
-  // When no SECRET_KEY is set, tokens are unsigned and verifyToken accepts them
-  const unsigned = await signJWT(
-    {
-      userId: 1,
-      email: "a@b.com",
-      isAdmin: false,
-      exp: Math.floor(Date.now() / 1000) + 3600,
-      iat: Math.floor(Date.now() / 1000),
-    },
-    "",
+Deno.test("verifyToken: rejects unsigned (alg: none) and missing-alg tokens even when SECRET_KEY is empty or DEBUG is true", async () => {
+  const orig = Deno.env.get("SECRET_KEY");
+  Deno.env.delete("SECRET_KEY");
+
+  const now = Math.floor(Date.now() / 1000);
+  const payload = {
+    userId: 1,
+    email: "attacker@example.com",
+    isAdmin: true,
+    tokenType: "access",
+    exp: now + 3600,
+    iat: now,
+  };
+  const algNoneToken = makeUnsignedToken(
+    { alg: "none", typ: "JWT" },
+    payload,
   );
+  const missingAlgToken = makeUnsignedToken({ typ: "JWT" }, payload);
 
-  const payload = await verifyToken(unsigned, "");
+  try {
+    // No settings configured, no SECRET_KEY
+    resetSettings();
+    assertEquals(await verifyToken(algNoneToken, ""), null);
+    assertEquals(await verifyToken(algNoneToken), null);
+    assertEquals(await verifyToken(missingAlgToken, ""), null);
+    assertEquals(await verifyJWT(algNoneToken, ""), null);
+    assertEquals(await verifyJWT(missingAlgToken, ""), null);
 
-  assertExists(payload);
-  assertEquals(payload!.userId, 1);
-  assertEquals(payload!.email, "a@b.com");
-  assertEquals(payload!.isAdmin, false);
+    // DEBUG = true with empty SECRET_KEY must still fail closed
+    configureSettings({ DEBUG: true, SECRET_KEY: "" });
+    assertEquals(await verifyToken(algNoneToken), null);
+    assertEquals(await verifyToken(missingAlgToken), null);
+    assertEquals(await verifyJWT(algNoneToken, ""), null);
+
+    // DEBUG = true with non-empty SECRET_KEY must still reject unsigned tokens
+    configureSettings({ DEBUG: true, SECRET_KEY: TEST_SECRET });
+    assertEquals(await verifyToken(algNoneToken), null);
+    assertEquals(await verifyToken(missingAlgToken), null);
+    assertEquals(await verifyJWT(algNoneToken, TEST_SECRET), null);
+  } finally {
+    resetSettings();
+    if (orig !== undefined) Deno.env.set("SECRET_KEY", orig);
+  }
 });
 
 Deno.test("verifyToken: returns payload for HS256 signed token", async () => {
@@ -139,13 +229,13 @@ Deno.test("verifyToken: returns null for malformed token", async () => {
 
 Deno.test("verifyToken: returns null for unsigned token when secret is set", async () => {
   // Unsigned tokens must be rejected when a secret key is configured
-  const unsigned = await signJWT(
+  const unsigned = makeUnsignedToken(
+    { alg: "none", typ: "JWT" },
     {
       userId: 1,
       exp: Math.floor(Date.now() / 1000) + 3600,
       iat: Math.floor(Date.now() / 1000),
     },
-    "",
   );
 
   const payload = await verifyToken(unsigned, "some-secret-key");
@@ -179,25 +269,6 @@ Deno.test("createTokenPair + verifyToken: round-trip with secret key", async () 
   }
 });
 
-Deno.test("createTokenPair + verifyToken: round-trip without secret key (dev mode)", async () => {
-  const originalSecret = Deno.env.get("SECRET_KEY");
-  Deno.env.delete("SECRET_KEY");
-
-  try {
-    const tokens = await createTokenPair(7, "dev@example.com", false);
-    const payload = await verifyToken(tokens.accessToken);
-
-    assertExists(payload);
-    assertEquals(payload!.userId, 7);
-    assertEquals(payload!.email, "dev@example.com");
-    assertEquals(payload!.isAdmin, false);
-  } finally {
-    if (originalSecret !== undefined) {
-      Deno.env.set("SECRET_KEY", originalSecret);
-    }
-  }
-});
-
 // =============================================================================
 // verifyJWT (internal) — also used by JWTAuthentication
 // =============================================================================
@@ -217,16 +288,15 @@ Deno.test("verifyJWT: returns raw payload for valid HS256 token", async () => {
   assertEquals(raw!.custom, "value");
 });
 
-Deno.test("verifyJWT: accepts unsigned token when no secret set", async () => {
+Deno.test("verifyJWT: rejects valid HS256 token when secret is empty", async () => {
   const now = Math.floor(Date.now() / 1000);
   const token = await signJWT(
     { sub: "42", exp: now + 3600, iat: now },
-    "",
+    TEST_SECRET,
   );
 
-  const raw = await verifyJWT(token, "");
-  assertExists(raw);
-  assertEquals(raw!.sub, "42");
+  assertEquals(await verifyJWT(token, ""), null);
+  assertEquals(await verifyJWT(token, "   "), null);
 });
 
 Deno.test("verifyJWT: returns null for tampered payload", async () => {
@@ -356,4 +426,46 @@ Deno.test("JWT: base64UrlDecode properly decodes multi-byte UTF-8 payloads", asy
   const decoded = decodeToken(token);
   assertExists(decoded);
   assertEquals(decoded!["name"], "Åke Öberg 日本語 🚀");
+});
+
+Deno.test("verifyJWT, verifyToken, and decodeToken: return null (no TypeError) for non-object JSON header or payload", async () => {
+  const toB64Url = (raw: string) =>
+    btoa(raw)
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+
+  const validHeader = toB64Url(JSON.stringify({ alg: "HS256", typ: "JWT" }));
+  const validPayload = toB64Url(
+    JSON.stringify({
+      userId: 1,
+      tokenType: "access",
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    }),
+  );
+
+  const nonObjectSegments = [
+    toB64Url("null"), // bnVsbA
+    toB64Url("[]"), // W10
+    toB64Url("[1,2,3]"),
+    toB64Url("123"),
+    toB64Url('"string"'),
+    toB64Url("true"),
+    toB64Url("false"),
+  ];
+
+  // Explicit vectors from security review
+  const malformedTokens = [
+    "bnVsbA.bnVsbA.aaaa",
+    "eyJhbGciOiJIUzI1NiJ9.bnVsbA.aaaa",
+    ...nonObjectSegments.map((seg) => `${seg}.${seg}.aaaa`),
+    ...nonObjectSegments.map((seg) => `${validHeader}.${seg}.aaaa`),
+    ...nonObjectSegments.map((seg) => `${seg}.${validPayload}.aaaa`),
+  ];
+
+  for (const token of malformedTokens) {
+    assertEquals(await verifyJWT(token, TEST_SECRET), null);
+    assertEquals(await verifyToken(token, TEST_SECRET), null);
+    assertEquals(decodeToken(token), null);
+  }
 });

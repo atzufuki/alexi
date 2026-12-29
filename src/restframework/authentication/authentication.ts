@@ -8,6 +8,7 @@
  */
 
 import { getSecretKey, verifyJWT } from "@alexi/core/auth/jwt";
+import { getRequestContext } from "@alexi/core/http";
 import { SessionAuthentication as CoreSessionAuthentication } from "@alexi/core/sessions";
 import type { ViewSetContext } from "../viewsets/viewset.ts";
 
@@ -23,7 +24,10 @@ export type { ViewSetContext } from "../viewsets/viewset.ts";
 export type AuthenticatedUser = {
   id: number | string;
   email?: string;
+  isActive?: boolean;
   isAdmin?: boolean;
+  isStaff?: boolean;
+  isSuperuser?: boolean;
   [key: string]: unknown;
 };
 
@@ -127,11 +131,32 @@ export class JWTAuthentication extends BaseAuthentication {
   async authenticate(
     context: ViewSetContext,
   ): Promise<AuthenticatedUser | null> {
+    const existingCtx = getRequestContext(context.request);
+    if (existingCtx.authRejected) return null;
+
     const authHeader = context.request.headers.get("Authorization");
     if (!authHeader) return null;
 
     const [scheme, token] = authHeader.split(" ");
     if (scheme?.toLowerCase() !== "bearer" || !token) return null;
+
+    // Reuse the user already verified and refreshed from the live ORM record
+    // by AuthenticationMiddleware when present on RequestContext.
+    if (existingCtx.user && existingCtx.authScheme !== "session") {
+      if (existingCtx.user.isActive === false) return null;
+      const rawId = existingCtx.user.id ?? existingCtx.user.userId;
+      if (rawId == null) return null;
+      return {
+        ...existingCtx.user,
+        id: rawId,
+        email: typeof existingCtx.user.email === "string"
+          ? existingCtx.user.email
+          : undefined,
+        isAdmin: existingCtx.user.isAdmin === true,
+      };
+    }
+
+    if (existingCtx.authChecked) return null;
 
     try {
       const payload = await verifyJWT(token, this.secretKey);
@@ -145,14 +170,16 @@ export class JWTAuthentication extends BaseAuthentication {
         return null;
       }
 
+      if (payload.isActive === false) return null;
+
       const userId = payload.userId ?? payload.sub;
       if (userId == null) return null;
 
       return {
+        ...payload,
         id: typeof userId === "number" ? userId : Number(userId) || userId,
         email: typeof payload.email === "string" ? payload.email : undefined,
         isAdmin: payload.isAdmin === true,
-        ...payload,
       } as AuthenticatedUser;
     } catch {
       return null;

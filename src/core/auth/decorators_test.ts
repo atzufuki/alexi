@@ -5,22 +5,34 @@ import {
   permissionRequired,
 } from "./decorators.ts";
 import { createTokenPair, signJWT } from "./jwt.ts";
+import { overrideSettings } from "../test/mod.ts";
 import "./test_types.ts";
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-/** Build a Request with a valid JWT bearer token for the given user. */
+const TEST_SECRET = "auth-decorators-test-secret";
+
+/** Build a Request with a valid signed JWT bearer token for the given user. */
 async function requestWithToken(
   userId: number,
   email: string,
   isAdmin = false,
 ): Promise<Request> {
-  const { accessToken } = await createTokenPair(userId, email, isAdmin);
+  const { accessToken } = await createTokenPair(
+    userId,
+    email,
+    isAdmin,
+    TEST_SECRET,
+  );
   return new Request("http://localhost/test", {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
+}
+
+function withTestSecret<T>(fn: () => Promise<T>): Promise<T> {
+  return overrideSettings({ SECRET_KEY: TEST_SECRET }, fn);
 }
 
 /** A minimal view that always returns 200 OK. */
@@ -36,10 +48,12 @@ async function okView(
 // ---------------------------------------------------------------------------
 
 Deno.test("loginRequired: allows authenticated request", async () => {
-  const request = await requestWithToken(1, "user@example.com");
-  const view = loginRequired(okView);
-  const response = await view(request, {});
-  assertEquals(response.status, 200);
+  await withTestSecret(async () => {
+    const request = await requestWithToken(1, "user@example.com");
+    const view = loginRequired(okView);
+    const response = await view(request, {});
+    assertEquals(response.status, 200);
+  });
 });
 
 Deno.test("loginRequired: returns 401 with no Authorization header", async () => {
@@ -79,33 +93,37 @@ Deno.test("getRequestUser: returns undefined for unauthenticated request", () =>
 });
 
 Deno.test("getRequestUser: returns user inside loginRequired view", async () => {
-  const request = await requestWithToken(42, "alice@example.com", false);
-  let capturedUser: ReturnType<typeof getRequestUser>;
+  await withTestSecret(async () => {
+    const request = await requestWithToken(42, "alice@example.com", false);
+    let capturedUser: ReturnType<typeof getRequestUser>;
 
-  const view = loginRequired(async (req, _params) => {
-    capturedUser = getRequestUser(req);
-    return new Response("ok");
+    const view = loginRequired(async (req, _params) => {
+      capturedUser = getRequestUser(req);
+      return new Response("ok");
+    });
+
+    await view(request, {});
+
+    assertEquals(capturedUser?.id, 42);
+    assertEquals(capturedUser?.email, "alice@example.com");
+    assertEquals(capturedUser?.isAdmin, false);
   });
-
-  await view(request, {});
-
-  assertEquals(capturedUser?.id, 42);
-  assertEquals(capturedUser?.email, "alice@example.com");
-  assertEquals(capturedUser?.isAdmin, false);
 });
 
 Deno.test("getRequestUser: returns admin user inside loginRequired view", async () => {
-  const request = await requestWithToken(1, "admin@example.com", true);
-  let capturedUser: ReturnType<typeof getRequestUser>;
+  await withTestSecret(async () => {
+    const request = await requestWithToken(1, "admin@example.com", true);
+    let capturedUser: ReturnType<typeof getRequestUser>;
 
-  const view = loginRequired(async (req, _params) => {
-    capturedUser = getRequestUser(req);
-    return new Response("ok");
+    const view = loginRequired(async (req, _params) => {
+      capturedUser = getRequestUser(req);
+      return new Response("ok");
+    });
+
+    await view(request, {});
+
+    assertEquals(capturedUser?.isAdmin, true);
   });
-
-  await view(request, {});
-
-  assertEquals(capturedUser?.isAdmin, true);
 });
 
 // ---------------------------------------------------------------------------
@@ -113,19 +131,23 @@ Deno.test("getRequestUser: returns admin user inside loginRequired view", async 
 // ---------------------------------------------------------------------------
 
 Deno.test("permissionRequired: allows admin user with 'admin' perm", async () => {
-  const request = await requestWithToken(1, "admin@example.com", true);
-  const view = permissionRequired("admin", okView);
-  const response = await view(request, {});
-  assertEquals(response.status, 200);
+  await withTestSecret(async () => {
+    const request = await requestWithToken(1, "admin@example.com", true);
+    const view = permissionRequired("admin", okView);
+    const response = await view(request, {});
+    assertEquals(response.status, 200);
+  });
 });
 
 Deno.test("permissionRequired: returns 403 for non-admin user with 'admin' perm", async () => {
-  const request = await requestWithToken(2, "user@example.com", false);
-  const view = permissionRequired("admin", okView);
-  const response = await view(request, {});
-  assertEquals(response.status, 403);
-  const body = await response.json();
-  assertEquals(body.detail, "Permission denied.");
+  await withTestSecret(async () => {
+    const request = await requestWithToken(2, "user@example.com", false);
+    const view = permissionRequired("admin", okView);
+    const response = await view(request, {});
+    assertEquals(response.status, 403);
+    const body = await response.json();
+    assertEquals(body.detail, "Permission denied.");
+  });
 });
 
 Deno.test("permissionRequired: returns 401 with no token", async () => {
@@ -138,25 +160,29 @@ Deno.test("permissionRequired: returns 401 with no token", async () => {
 });
 
 Deno.test("permissionRequired: returns 403 for unknown permission string", async () => {
-  const request = await requestWithToken(1, "user@example.com", true);
-  const view = permissionRequired("superpower", okView);
-  const response = await view(request, {});
-  assertEquals(response.status, 403);
+  await withTestSecret(async () => {
+    const request = await requestWithToken(1, "user@example.com", true);
+    const view = permissionRequired("superpower", okView);
+    const response = await view(request, {});
+    assertEquals(response.status, 403);
+  });
 });
 
 Deno.test("permissionRequired: sets user on request when allowed", async () => {
-  const request = await requestWithToken(7, "admin@example.com", true);
-  let capturedUser: ReturnType<typeof getRequestUser>;
+  await withTestSecret(async () => {
+    const request = await requestWithToken(7, "admin@example.com", true);
+    let capturedUser: ReturnType<typeof getRequestUser>;
 
-  const view = permissionRequired("admin", async (req, _params) => {
-    capturedUser = getRequestUser(req);
-    return new Response("ok");
+    const view = permissionRequired("admin", async (req, _params) => {
+      capturedUser = getRequestUser(req);
+      return new Response("ok");
+    });
+
+    await view(request, {});
+
+    assertEquals(capturedUser?.id, 7);
+    assertEquals(capturedUser?.isAdmin, true);
   });
-
-  await view(request, {});
-
-  assertEquals(capturedUser?.id, 7);
-  assertEquals(capturedUser?.isAdmin, true);
 });
 
 // ---------------------------------------------------------------------------
@@ -164,17 +190,19 @@ Deno.test("permissionRequired: sets user on request when allowed", async () => {
 // ---------------------------------------------------------------------------
 
 Deno.test("loginRequired: sets request.user for authenticated request", async () => {
-  const request = await requestWithToken(5, "eve@example.com", false);
+  await withTestSecret(async () => {
+    const request = await requestWithToken(5, "eve@example.com", false);
 
-  const view = loginRequired(async (req, _params) => {
-    return Response.json({ user: req.user });
+    const view = loginRequired(async (req, _params) => {
+      return Response.json({ user: req.user });
+    });
+
+    await view(request, {});
+
+    assertEquals(request.user?.id, 5);
+    assertEquals(request.user?.email, "eve@example.com");
+    assertEquals(request.user?.isAdmin, false);
   });
-
-  await view(request, {});
-
-  assertEquals(request.user?.id, 5);
-  assertEquals(request.user?.email, "eve@example.com");
-  assertEquals(request.user?.isAdmin, false);
 });
 
 Deno.test("loginRequired: request.user is not set for unauthenticated request", async () => {
@@ -191,32 +219,36 @@ Deno.test("loginRequired: request.user is not set for unauthenticated request", 
 });
 
 Deno.test("permissionRequired: sets request.user for authorised request", async () => {
-  const request = await requestWithToken(9, "admin@example.com", true);
+  await withTestSecret(async () => {
+    const request = await requestWithToken(9, "admin@example.com", true);
 
-  const view = permissionRequired("admin", async (req, _params) => {
-    return Response.json({ user: req.user });
+    const view = permissionRequired("admin", async (req, _params) => {
+      return Response.json({ user: req.user });
+    });
+
+    await view(request, {});
+
+    assertEquals(request.user?.id, 9);
+    assertEquals(request.user?.isAdmin, true);
   });
-
-  await view(request, {});
-
-  assertEquals(request.user?.id, 9);
-  assertEquals(request.user?.isAdmin, true);
 });
 
 Deno.test("loginRequired: extra JWT claims available via request.user", async () => {
-  // createTokenPair includes standard fields; verify index-signature access
-  const request = await requestWithToken(3, "frank@example.com", false);
-  let capturedUser: Request["user"];
+  await withTestSecret(async () => {
+    // createTokenPair includes standard fields; verify index-signature access
+    const request = await requestWithToken(3, "frank@example.com", false);
+    let capturedUser: Request["user"];
 
-  const view = loginRequired(async (req, _params) => {
-    capturedUser = req.user;
-    return new Response("ok");
+    const view = loginRequired(async (req, _params) => {
+      capturedUser = req.user;
+      return new Response("ok");
+    });
+
+    await view(request, {});
+
+    assertEquals(capturedUser?.id, 3);
+    assertEquals(capturedUser?.email, "frank@example.com");
   });
-
-  await view(request, {});
-
-  assertEquals(capturedUser?.id, 3);
-  assertEquals(capturedUser?.email, "frank@example.com");
 });
 
 // ---------------------------------------------------------------------------
@@ -276,13 +308,20 @@ Deno.test("loginRequired (server mode): rejects tampered JWT when SECRET_KEY is 
 });
 
 Deno.test("loginRequired: rejects refresh token", async () => {
-  const { refreshToken } = await createTokenPair(1, "user@example.com", true);
-  const request = new Request("http://localhost/test", {
-    headers: { Authorization: `Bearer ${refreshToken}` },
+  await withTestSecret(async () => {
+    const { refreshToken } = await createTokenPair(
+      1,
+      "user@example.com",
+      true,
+      TEST_SECRET,
+    );
+    const request = new Request("http://localhost/test", {
+      headers: { Authorization: `Bearer ${refreshToken}` },
+    });
+    const view = loginRequired(okView);
+    const response = await view(request, {});
+    assertEquals(response.status, 401);
   });
-  const view = loginRequired(okView);
-  const response = await view(request, {});
-  assertEquals(response.status, 401);
 });
 
 // ---------------------------------------------------------------------------
@@ -356,34 +395,35 @@ Deno.test("permissionRequired (SW mode): sets request.user with explicit decodeO
 });
 
 // ---------------------------------------------------------------------------
-// Extra JWT claims via spread (server mode, unsigned token)
+// Extra JWT claims via spread (server mode, signed token)
 // ---------------------------------------------------------------------------
 
 Deno.test("loginRequired: extra JWT claims spread onto request.user (server mode)", async () => {
-  const now = Math.floor(Date.now() / 1000);
-  // Unsigned token (alg:none) accepted in dev mode (no SECRET_KEY set)
-  const token = await signJWT(
-    {
-      userId: 50,
-      email: "extra@example.com",
-      isAdmin: false,
-      firstName: "Extra",
-      lastName: "Claims",
-      exp: now + 3600,
-      iat: now,
-    },
-    "",
-  );
-  const request = new Request("http://localhost/test", {
-    headers: { Authorization: `Bearer ${token}` },
-  });
+  await withTestSecret(async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const token = await signJWT(
+      {
+        userId: 50,
+        email: "extra@example.com",
+        isAdmin: false,
+        firstName: "Extra",
+        lastName: "Claims",
+        exp: now + 3600,
+        iat: now,
+      },
+      TEST_SECRET,
+    );
+    const request = new Request("http://localhost/test", {
+      headers: { Authorization: `Bearer ${token}` },
+    });
 
-  const view = loginRequired(async (req, _params) => {
-    return new Response("ok");
-  });
-  await view(request, {});
+    const view = loginRequired(async (req, _params) => {
+      return new Response("ok");
+    });
+    await view(request, {});
 
-  assertEquals(request.user?.id, 50);
-  assertEquals(request.user?.["firstName"], "Extra");
-  assertEquals(request.user?.["lastName"], "Claims");
+    assertEquals(request.user?.id, 50);
+    assertEquals(request.user?.["firstName"], "Extra");
+    assertEquals(request.user?.["lastName"], "Claims");
+  });
 });

@@ -14,10 +14,13 @@
 import {
   type AuthenticatedUser,
   getRequestUser,
+  getRequestUserInstance,
   getSecretKey,
   verifyToken,
 } from "../../auth/mod.ts";
-import { setRequestContext } from "../../http/mod.ts";
+import { conf, isSettingsConfigured } from "../../conf.ts";
+import { type DatabaseBackend, getBackend, hasBackend } from "../../db/mod.ts";
+import { getRequestContext, setRequestContext } from "../../http/mod.ts";
 import {
   buildCsrfCookieHeader,
   getCsrfToken,
@@ -111,41 +114,189 @@ function extractAdminToken(request: Request): string | null {
 }
 
 // =============================================================================
+// Live ORM User Helpers
+// =============================================================================
+
+function readModelField(
+  instance: unknown,
+  key: string,
+): { present: boolean; value: unknown } {
+  if (instance == null || typeof instance !== "object") {
+    return { present: false, value: undefined };
+  }
+  const obj = instance as Record<string, unknown>;
+  if (!(key in obj)) {
+    return { present: false, value: undefined };
+  }
+  const field = obj[key];
+  if (
+    field !== null &&
+    typeof field === "object" &&
+    typeof (field as { get?: unknown }).get === "function"
+  ) {
+    return { present: true, value: (field as { get(): unknown }).get() };
+  }
+  return { present: true, value: field };
+}
+
+function refreshAuthUserFromInstance(
+  baseUser: AuthenticatedUser,
+  instance: unknown,
+): { user: AuthenticatedUser; isActive: boolean } {
+  const refreshed: AuthenticatedUser = { ...baseUser };
+
+  const isActiveField = readModelField(instance, "isActive");
+  if (isActiveField.present) {
+    refreshed.isActive = Boolean(isActiveField.value);
+  }
+
+  const isAdminField = readModelField(instance, "isAdmin");
+  if (isAdminField.present) {
+    refreshed.isAdmin = Boolean(isAdminField.value);
+  }
+
+  const isStaffField = readModelField(instance, "isStaff");
+  if (isStaffField.present) {
+    refreshed.isStaff = Boolean(isStaffField.value);
+  }
+
+  const isSuperuserField = readModelField(instance, "isSuperuser");
+  if (isSuperuserField.present) {
+    refreshed.isSuperuser = Boolean(isSuperuserField.value);
+  }
+
+  const emailField = readModelField(instance, "email");
+  if (emailField.present && typeof emailField.value === "string") {
+    refreshed.email = emailField.value;
+  }
+
+  return {
+    user: refreshed,
+    isActive: refreshed.isActive !== false,
+  };
+}
+
+function resolveAuthUserModel(settings?: Record<string, unknown>): unknown {
+  if (settings && settings.AUTH_USER_MODEL !== undefined) {
+    return settings.AUTH_USER_MODEL;
+  }
+  if (isSettingsConfigured()) {
+    return conf.AUTH_USER_MODEL;
+  }
+  return undefined;
+}
+
+async function lookupLiveUser(
+  userId: number | string,
+  settings?: Record<string, unknown>,
+  backend?: DatabaseBackend,
+): Promise<{ checked: boolean; instance: unknown }> {
+  const userModel = resolveAuthUserModel(settings);
+  if (typeof userModel !== "function") {
+    return { checked: false, instance: null };
+  }
+
+  const objects = (userModel as { objects?: Record<string, unknown> }).objects;
+  if (!objects || typeof objects !== "object") {
+    return { checked: false, instance: null };
+  }
+
+  const resolvedBackend = backend ??
+    (hasBackend("default") ? getBackend() : undefined);
+
+  if (resolvedBackend && typeof objects.using === "function") {
+    const qs = (objects.using as (b: DatabaseBackend) => {
+      filter(q: Record<string, unknown>): { first(): Promise<unknown> };
+    })(resolvedBackend);
+    const instance = await qs.filter({ id: userId }).first();
+    return { checked: true, instance };
+  }
+
+  if (
+    typeof objects.filter === "function" &&
+    (typeof objects.using !== "function" || hasBackend("default"))
+  ) {
+    const instance = await (objects.filter as (
+      q: Record<string, unknown>,
+    ) => { first(): Promise<unknown> })({ id: userId }).first();
+    return { checked: true, instance };
+  }
+
+  return { checked: false, instance: null };
+}
+
+// =============================================================================
 // verifyAdminToken
 // =============================================================================
 
 /**
  * Authenticate an admin request via `@alexi/core/auth`.
  *
- * 1. If `AuthenticationMiddleware` (from `@alexi/core/auth`) has already
- *    authenticated the request (populated `getRequestUser(request)`), uses
- *    that user directly.
- * 2. Otherwise extracts the JWT from `Authorization: Bearer <token>` or the
- *    `adminToken` HttpOnly cookie and verifies it via `@alexi/core/auth`'s
- *    `verifyToken(token, secretOverride, "access")`.
- * 3. Attaches the verified `AuthenticatedUser` onto the unified
+ * 1. If `AuthenticationMiddleware` already explicitly rejected credentials
+ *    (e.g. inactive or deleted user), fails closed immediately.
+ * 2. If `AuthenticationMiddleware` has already authenticated the request
+ *    (populated `getRequestUser(request)`), checks live `isActive !== false`
+ *    and refreshes flags from any attached ORM user instance (or live
+ *    `AUTH_USER_MODEL` record when configured).
+ * 3. Otherwise extracts the JWT from `Authorization: Bearer <token>` or the
+ *    `adminToken` HttpOnly cookie, verifies it via `@alexi/core/auth`'s
+ *    `verifyToken(token, secretOverride, "access")`, and enforces live
+ *    `isActive !== false` and `isAdmin` flags against `AUTH_USER_MODEL` when
+ *    configured.
+ * 4. Attaches the verified `AuthenticatedUser` onto the unified
  *    `RequestContext` (`setRequestContext`) so downstream `ModelAdmin` hooks
  *    can call `getRequestUser(request)`.
  *
  * @param request - The incoming HTTP request
- * @param settings - Optional settings object (reads SECRET_KEY if provided)
+ * @param settings - Optional settings object (reads SECRET_KEY and AUTH_USER_MODEL)
+ * @param backend - Optional database backend for live `AUTH_USER_MODEL` lookup
  */
 export async function verifyAdminToken(
   request: Request,
   settings?: Record<string, unknown>,
+  backend?: DatabaseBackend,
 ): Promise<AuthGuardResult> {
+  const existingCtx = getRequestContext(request);
+  if (existingCtx.authRejected) {
+    return { authenticated: false };
+  }
+
   // 1. Reuse user already authenticated by @alexi/core/auth AuthenticationMiddleware
   const existingUser = getRequestUser(request);
   if (existingUser) {
-    const numericId = typeof existingUser.id === "number"
-      ? existingUser.id
-      : Number(existingUser.id);
+    let liveInstance = getRequestUserInstance(request);
+    if (liveInstance == null && existingUser.id != null) {
+      const lookup = await lookupLiveUser(existingUser.id, settings, backend);
+      if (lookup.checked) {
+        if (lookup.instance == null) {
+          return { authenticated: false };
+        }
+        liveInstance = lookup.instance;
+      }
+    }
+
+    const { user: refreshedUser, isActive } = liveInstance != null
+      ? refreshAuthUserFromInstance(existingUser, liveInstance)
+      : { user: existingUser, isActive: existingUser.isActive !== false };
+
+    if (!isActive) {
+      return { authenticated: false };
+    }
+
+    setRequestContext(request, {
+      user: refreshedUser,
+      ...(liveInstance != null ? { userInstance: liveInstance } : {}),
+    });
+
+    const numericId = typeof refreshedUser.id === "number"
+      ? refreshedUser.id
+      : Number(refreshedUser.id);
     return {
       authenticated: true,
       userId: Number.isNaN(numericId) ? undefined : numericId,
-      email: existingUser.email,
-      isAdmin: existingUser.isAdmin === true,
-      user: existingUser,
+      email: refreshedUser.email,
+      isAdmin: refreshedUser.isAdmin === true,
+      user: refreshedUser,
     };
   }
 
@@ -166,18 +317,46 @@ export async function verifyAdminToken(
     string,
     unknown
   >;
-  const user: AuthenticatedUser = {
+  let user: AuthenticatedUser = {
     ...rest,
     id: rawUserId as number | string,
     email,
     isAdmin,
   };
 
+  if (user.isActive === false) {
+    return { authenticated: false };
+  }
+
+  // 4. Refresh flags from live AUTH_USER_MODEL DB record when configured
+  let liveInstance: unknown = undefined;
+  if (rawUserId != null) {
+    const lookup = await lookupLiveUser(
+      rawUserId as number | string,
+      settings,
+      backend,
+    );
+    if (lookup.checked) {
+      if (lookup.instance == null) {
+        return { authenticated: false };
+      }
+      liveInstance = lookup.instance;
+      const refreshed = refreshAuthUserFromInstance(user, liveInstance);
+      if (!refreshed.isActive) {
+        return { authenticated: false };
+      }
+      user = refreshed.user;
+    }
+  }
+
   // Populate unified RequestContext so ModelAdmin hooks can call getRequestUser(request)
-  setRequestContext(request, { user });
+  setRequestContext(request, {
+    user,
+    ...(liveInstance != null ? { userInstance: liveInstance } : {}),
+  });
   const reqObj = request as unknown as Record<string, unknown>;
   if (reqObj["user"] === undefined || reqObj["user"] === null) {
-    reqObj["user"] = user;
+    reqObj["user"] = liveInstance ?? user;
   }
 
   const numericId = rawUserId != null
@@ -189,29 +368,31 @@ export async function verifyAdminToken(
     userId: numericId !== undefined && !Number.isNaN(numericId)
       ? numericId
       : undefined,
-    email,
-    isAdmin,
+    email: user.email,
+    isAdmin: user.isAdmin === true,
     user,
   };
 }
 
 // =============================================================================
-// Admin Access Enforcement (authenticated + isAdmin)
+// Admin Access Enforcement (authenticated + isActive + isAdmin)
 // =============================================================================
 
 /**
- * Enforce both valid authentication AND `isAdmin === true` on an admin view.
+ * Enforce valid authentication, live `isActive !== false`, AND `isAdmin === true`
+ * on an admin view.
  *
- * - Unauthenticated requests receive a `302` redirect to `<urlPrefix>/login/`.
+ * - Unauthenticated or inactive users receive a `302` redirect to `<urlPrefix>/login/`.
  * - Authenticated non-admin requests receive `403 Forbidden`.
  */
 export async function requireAdminAuth(
   request: Request,
   urlPrefix: string,
   settings?: Record<string, unknown>,
+  backend?: DatabaseBackend,
 ): Promise<AdminAuthCheckResult> {
-  const authResult = await verifyAdminToken(request, settings);
-  if (!authResult.authenticated) {
+  const authResult = await verifyAdminToken(request, settings, backend);
+  if (!authResult.authenticated || authResult.user?.isActive === false) {
     const loginUrl = `${urlPrefix}/login/`;
     return {
       allowed: false,
@@ -225,7 +406,7 @@ export async function requireAdminAuth(
     };
   }
 
-  if (!authResult.isAdmin) {
+  if (authResult.isAdmin !== true) {
     return {
       allowed: false,
       response: new Response("Forbidden: admin access required.", {

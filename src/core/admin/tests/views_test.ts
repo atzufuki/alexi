@@ -32,6 +32,7 @@ import { assertEquals, assertStringIncludes } from "jsr:@std/assert@1";
 import { reset } from "../../db/mod.ts";
 import { DenoKVBackend } from "../../db/backends/denokv/mod.ts";
 import { setup } from "../../mod.ts";
+import { signJWT } from "../../auth/jwt.ts";
 import {
   AutoField,
   BooleanField,
@@ -75,31 +76,25 @@ class NoteAdmin extends ModelAdmin {
 }
 
 // =============================================================================
-// JWT helper (unsigned dev token — works when no SECRET_KEY set)
+// JWT helper (signed HS256 token)
 // =============================================================================
 
-function makeDevToken(payload: Record<string, unknown>): string {
-  const encode = (obj: Record<string, unknown>) => {
-    const json = JSON.stringify(obj);
-    return btoa(json).replace(/\+/g, "-").replace(/\//g, "_").replace(
-      /=+$/,
-      "",
-    );
-  };
-  const header = encode({ alg: "none", typ: "JWT" });
-  const body = encode(payload);
-  return `${header}.${body}.`;
-}
+const TEST_SECRET = "admin-views-test-secret-key";
 
-function makeValidToken(): string {
-  const now = Math.floor(Date.now() / 1000);
-  return makeDevToken({
+const SIGNED_ADMIN_TOKEN = await signJWT(
+  {
     userId: 1,
     email: "admin@example.com",
     isAdmin: true,
-    iat: now,
-    exp: now + 900,
-  });
+    tokenType: "access",
+    iat: Math.floor(Date.now() / 1000),
+    exp: Math.floor(Date.now() / 1000) + 3600,
+  },
+  TEST_SECRET,
+);
+
+function makeValidToken(): string {
+  return SIGNED_ADMIN_TOKEN;
 }
 
 const TEST_CSRF_TOKEN = "test-csrf-token-views";
@@ -151,7 +146,10 @@ function makeSiteAndRouter(
 ): { site: AdminSite; router: AdminRouter } {
   const site = new AdminSite({ title: "Test Admin", urlPrefix: "/admin" });
   site.register(NoteModel, NoteAdmin);
-  const router = new AdminRouter(site, backend, settings);
+  const router = new AdminRouter(site, backend, {
+    SECRET_KEY: TEST_SECRET,
+    ...settings,
+  });
   return { site, router };
 }
 

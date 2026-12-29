@@ -10,6 +10,7 @@
  */
 
 import { conf, isSettingsConfigured } from "../conf.ts";
+import { ImproperlyConfigured } from "../exceptions/mod.ts";
 
 // =============================================================================
 // Types
@@ -132,6 +133,11 @@ export async function createTokenPair(
   secretKeyOverride?: string,
 ): Promise<TokenPair> {
   const secretKey = getSecretKey(secretKeyOverride);
+  if (!secretKey || secretKey.trim().length === 0) {
+    throw new ImproperlyConfigured(
+      "createTokenPair requires a non-empty SECRET_KEY. Configure SECRET_KEY in settings or pass secretKey explicitly.",
+    );
+  }
   const accessLifetime = Number(Deno.env.get("ACCESS_TOKEN_LIFETIME") ?? 3600);
   const refreshLifetime = Number(
     Deno.env.get("REFRESH_TOKEN_LIFETIME") ?? 604800,
@@ -170,9 +176,9 @@ export async function createTokenPair(
 /**
  * Verify a JWT token and return its decoded payload.
  *
- * Accepts HS256-signed tokens issued by {@link createTokenPair}.  Also accepts
- * unsigned (`"alg":"none"`) tokens when `SECRET_KEY` is not set, to aid
- * development and testing without a configured secret.
+ * Accepts HS256-signed tokens issued by {@link createTokenPair}. Unsigned
+ * (`"alg":"none"` or missing `alg`) tokens and requests without a configured
+ * `SECRET_KEY` are always rejected (fail closed).
  *
  * By default (`expectedType = "access"`), tokens with `tokenType: "refresh"`
  * (or any non-`"access"` `tokenType`) are rejected so refresh tokens cannot be
@@ -180,7 +186,7 @@ export async function createTokenPair(
  * validating a refresh token on a token-refresh endpoint.
  *
  * Returns `null` if the token is invalid, expired, has a mismatched token type,
- * or uses an unsupported algorithm.
+ * uses an unsupported algorithm, or no non-empty `SECRET_KEY` is configured.
  *
  * @param token - The JWT string to verify.
  * @param secretKey - Optional secret key override. Defaults to `conf.SECRET_KEY`
@@ -257,14 +263,13 @@ export function decodeToken(
   const parts = token.split(".");
   if (parts.length !== 3) return null;
 
-  const [, payloadB64] = parts;
+  const [headerB64, payloadB64] = parts;
 
-  let payload: Record<string, unknown>;
-  try {
-    payload = JSON.parse(base64UrlDecode(payloadB64));
-  } catch {
-    return null;
-  }
+  const header = parseJsonObjectSegment(headerB64);
+  if (!header) return null;
+
+  const payload = parseJsonObjectSegment(payloadB64);
+  if (!payload) return null;
 
   // Check expiry
   if (typeof payload.exp === "number" && payload.exp < Date.now() / 1000) {
@@ -308,10 +313,13 @@ function matchesExpectedTokenType(
 /**
  * Sign a payload as a compact HS256 JWT.
  *
+ * Requires a non-empty `secretKey`; throws {@link ImproperlyConfigured} when
+ * missing or empty so unsigned tokens are never minted.
+ *
  * @param payload - JSON-serialisable claims object.
- * @param secretKey - HMAC-SHA256 secret.  When empty, produces an unsigned
- *   (`"alg":"none"`) token suitable for development/testing.
+ * @param secretKey - Non-empty HMAC-SHA256 secret.
  * @returns The compact serialisation `header.payload.signature`.
+ * @throws {ImproperlyConfigured} When `secretKey` is empty or whitespace-only.
  *
  * @internal
  */
@@ -319,30 +327,32 @@ export async function signJWT(
   payload: Record<string, unknown>,
   secretKey: string,
 ): Promise<string> {
-  const header = secretKey
-    ? { alg: "HS256", typ: "JWT" }
-    : { alg: "none", typ: "JWT" };
+  if (typeof secretKey !== "string" || secretKey.trim().length === 0) {
+    throw new ImproperlyConfigured(
+      "signJWT requires a non-empty SECRET_KEY. Configure SECRET_KEY in settings or pass secretKey explicitly.",
+    );
+  }
+
+  const header = { alg: "HS256", typ: "JWT" };
 
   const headerB64 = base64UrlEncode(JSON.stringify(header));
   const payloadB64 = base64UrlEncode(JSON.stringify(payload));
   const signingInput = `${headerB64}.${payloadB64}`;
-
-  if (!secretKey) {
-    return `${signingInput}.`;
-  }
 
   const signatureB64 = await signHmacSha256(signingInput, secretKey);
   return `${signingInput}.${signatureB64}`;
 }
 
 /**
- * Verify a JWT token and return its raw payload object.
+ * Verify an HS256-signed JWT token and return its raw payload object.
  *
- * Supports HS256-signed tokens and unsigned tokens (development mode).
+ * Fails closed: always rejects tokens when `secretKey` is empty/missing, when
+ * the token is unsigned (`"alg":"none"` or missing `alg`), when the signature
+ * is empty or invalid, or when an unsupported algorithm is specified.
  *
  * @param token - The JWT compact serialisation to verify.
- * @param secretKey - HMAC-SHA256 secret used for signature verification.
- * @returns Decoded payload claims, or `null` if invalid / expired.
+ * @param secretKey - Non-empty HMAC-SHA256 secret used for signature verification.
+ * @returns Decoded payload claims, or `null` if invalid / expired / unsigned.
  *
  * @internal
  */
@@ -350,52 +360,67 @@ export async function verifyJWT(
   token: string,
   secretKey: string,
 ): Promise<Record<string, unknown> | null> {
+  if (typeof secretKey !== "string" || secretKey.trim().length === 0) {
+    return null;
+  }
+
   const parts = token.split(".");
   if (parts.length !== 3) return null;
 
   const [headerB64, payloadB64, signatureB64] = parts;
+  if (!headerB64 || !payloadB64 || !signatureB64) return null;
 
-  // Decode header
-  let header: Record<string, unknown>;
-  try {
-    header = JSON.parse(base64UrlDecode(headerB64));
-  } catch {
+  // Decode header and ensure it is a plain non-null, non-array JSON object
+  const header = parseJsonObjectSegment(headerB64);
+  if (!header) return null;
+
+  // Strictly enforce HS256 — reject alg: "none", missing alg, or any other alg
+  if (header.alg !== "HS256") {
     return null;
   }
 
-  // Decode payload
-  let payload: Record<string, unknown>;
-  try {
-    payload = JSON.parse(base64UrlDecode(payloadB64));
-  } catch {
-    return null;
-  }
+  // Decode payload and ensure it is a plain non-null, non-array JSON object
+  const payload = parseJsonObjectSegment(payloadB64);
+  if (!payload) return null;
 
   // Check expiry
   if (typeof payload.exp === "number" && payload.exp < Date.now() / 1000) {
     return null;
   }
 
-  const alg = header.alg as string | undefined;
-
-  if (alg === "HS256") {
-    if (!secretKey) return null;
-
-    const valid = await verifyHmacSha256(
-      `${headerB64}.${payloadB64}`,
-      signatureB64,
-      secretKey,
-    );
-    if (!valid) return null;
-  } else if (alg === "none" || !alg) {
-    // Unsigned token — only accepted in development (no secret key configured)
-    if (secretKey) return null;
-  } else {
-    // Unsupported algorithm
-    return null;
-  }
+  const valid = await verifyHmacSha256(
+    `${headerB64}.${payloadB64}`,
+    signatureB64,
+    secretKey,
+  );
+  if (!valid) return null;
 
   return payload;
+}
+
+/**
+ * Parse a base64url-encoded JSON JWT segment and ensure the result is a plain,
+ * non-null, non-array JSON object.
+ *
+ * @internal
+ */
+function parseJsonObjectSegment(
+  segmentB64: string,
+): Record<string, unknown> | null {
+  if (!segmentB64) return null;
+  try {
+    const parsed: unknown = JSON.parse(base64UrlDecode(segmentB64));
+    if (
+      parsed === null ||
+      typeof parsed !== "object" ||
+      Array.isArray(parsed)
+    ) {
+      return null;
+    }
+    return parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
 }
 
 // =============================================================================

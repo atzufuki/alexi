@@ -19,7 +19,8 @@
 import { assertEquals, assertStringIncludes } from "jsr:@std/assert@1";
 import { reset } from "../../db/mod.ts";
 import { DenoKVBackend } from "../../db/backends/denokv/mod.ts";
-import { setup } from "../../mod.ts";
+import { configureSettings, resetSettings, setup } from "../../mod.ts";
+import { signJWT } from "../../auth/jwt.ts";
 import {
   AutoField,
   BooleanField,
@@ -87,31 +88,25 @@ class PostModel extends Model {
 }
 
 // =============================================================================
-// Helper: unsigned dev JWT (alg: none)
+// Helper: signed HS256 JWT
 // =============================================================================
 
-function makeDevToken(payload: Record<string, unknown>): string {
-  const encode = (obj: Record<string, unknown>) => {
-    const json = JSON.stringify(obj);
-    return btoa(json).replace(/\+/g, "-").replace(/\//g, "_").replace(
-      /=+$/,
-      "",
-    );
-  };
-  const header = encode({ alg: "none", typ: "JWT" });
-  const body = encode(payload);
-  return `${header}.${body}.`;
-}
+const TEST_SECRET = "changelist-test-secret-key";
 
-function makeValidToken(): string {
-  const now = Math.floor(Date.now() / 1000);
-  return makeDevToken({
+const SIGNED_ADMIN_TOKEN = await signJWT(
+  {
     userId: 1,
     email: "admin@example.com",
     isAdmin: true,
-    iat: now,
-    exp: now + 900,
-  });
+    tokenType: "access",
+    iat: Math.floor(Date.now() / 1000),
+    exp: Math.floor(Date.now() / 1000) + 3600,
+  },
+  TEST_SECRET,
+);
+
+function makeValidToken(): string {
+  return SIGNED_ADMIN_TOKEN;
 }
 
 function makeRequest(path: string, token?: string): Request {
@@ -128,10 +123,12 @@ async function makeBackend() {
   const backend = new DenoKVBackend({ name: "cl_test", path: ":memory:" });
   await backend.connect();
   await setup({ DATABASES: { default: backend } });
+  configureSettings({ SECRET_KEY: TEST_SECRET });
   return backend;
 }
 
 async function teardownBackend(backend: DenoKVBackend) {
+  resetSettings();
   await reset();
   await backend.disconnect();
 }
