@@ -86,6 +86,12 @@ export interface RequestContext {
   authRejected?: boolean;
 
   /**
+   * Authentication mechanism that populated {@link user} (e.g. `"bearer"` or
+   * `"session"`), set by `AuthenticationMiddleware`.
+   */
+  authScheme?: "bearer" | "session";
+
+  /**
    * The active per-request {@link Session} attached by `SessionMiddleware`.
    */
   session?: Session;

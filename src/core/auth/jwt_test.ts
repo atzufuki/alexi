@@ -427,3 +427,45 @@ Deno.test("JWT: base64UrlDecode properly decodes multi-byte UTF-8 payloads", asy
   assertExists(decoded);
   assertEquals(decoded!["name"], "Åke Öberg 日本語 🚀");
 });
+
+Deno.test("verifyJWT, verifyToken, and decodeToken: return null (no TypeError) for non-object JSON header or payload", async () => {
+  const toB64Url = (raw: string) =>
+    btoa(raw)
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+
+  const validHeader = toB64Url(JSON.stringify({ alg: "HS256", typ: "JWT" }));
+  const validPayload = toB64Url(
+    JSON.stringify({
+      userId: 1,
+      tokenType: "access",
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    }),
+  );
+
+  const nonObjectSegments = [
+    toB64Url("null"), // bnVsbA
+    toB64Url("[]"), // W10
+    toB64Url("[1,2,3]"),
+    toB64Url("123"),
+    toB64Url('"string"'),
+    toB64Url("true"),
+    toB64Url("false"),
+  ];
+
+  // Explicit vectors from security review
+  const malformedTokens = [
+    "bnVsbA.bnVsbA.aaaa",
+    "eyJhbGciOiJIUzI1NiJ9.bnVsbA.aaaa",
+    ...nonObjectSegments.map((seg) => `${seg}.${seg}.aaaa`),
+    ...nonObjectSegments.map((seg) => `${validHeader}.${seg}.aaaa`),
+    ...nonObjectSegments.map((seg) => `${seg}.${validPayload}.aaaa`),
+  ];
+
+  for (const token of malformedTokens) {
+    assertEquals(await verifyJWT(token, TEST_SECRET), null);
+    assertEquals(await verifyToken(token, TEST_SECRET), null);
+    assertEquals(decodeToken(token), null);
+  }
+});

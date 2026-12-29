@@ -263,14 +263,13 @@ export function decodeToken(
   const parts = token.split(".");
   if (parts.length !== 3) return null;
 
-  const [, payloadB64] = parts;
+  const [headerB64, payloadB64] = parts;
 
-  let payload: Record<string, unknown>;
-  try {
-    payload = JSON.parse(base64UrlDecode(payloadB64));
-  } catch {
-    return null;
-  }
+  const header = parseJsonObjectSegment(headerB64);
+  if (!header) return null;
+
+  const payload = parseJsonObjectSegment(payloadB64);
+  if (!payload) return null;
 
   // Check expiry
   if (typeof payload.exp === "number" && payload.exp < Date.now() / 1000) {
@@ -371,26 +370,18 @@ export async function verifyJWT(
   const [headerB64, payloadB64, signatureB64] = parts;
   if (!headerB64 || !payloadB64 || !signatureB64) return null;
 
-  // Decode header
-  let header: Record<string, unknown>;
-  try {
-    header = JSON.parse(base64UrlDecode(headerB64));
-  } catch {
-    return null;
-  }
+  // Decode header and ensure it is a plain non-null, non-array JSON object
+  const header = parseJsonObjectSegment(headerB64);
+  if (!header) return null;
 
   // Strictly enforce HS256 — reject alg: "none", missing alg, or any other alg
   if (header.alg !== "HS256") {
     return null;
   }
 
-  // Decode payload
-  let payload: Record<string, unknown>;
-  try {
-    payload = JSON.parse(base64UrlDecode(payloadB64));
-  } catch {
-    return null;
-  }
+  // Decode payload and ensure it is a plain non-null, non-array JSON object
+  const payload = parseJsonObjectSegment(payloadB64);
+  if (!payload) return null;
 
   // Check expiry
   if (typeof payload.exp === "number" && payload.exp < Date.now() / 1000) {
@@ -405,6 +396,31 @@ export async function verifyJWT(
   if (!valid) return null;
 
   return payload;
+}
+
+/**
+ * Parse a base64url-encoded JSON JWT segment and ensure the result is a plain,
+ * non-null, non-array JSON object.
+ *
+ * @internal
+ */
+function parseJsonObjectSegment(
+  segmentB64: string,
+): Record<string, unknown> | null {
+  if (!segmentB64) return null;
+  try {
+    const parsed: unknown = JSON.parse(base64UrlDecode(segmentB64));
+    if (
+      parsed === null ||
+      typeof parsed !== "object" ||
+      Array.isArray(parsed)
+    ) {
+      return null;
+    }
+    return parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
 }
 
 // =============================================================================

@@ -393,6 +393,7 @@ export class AuthenticationMiddleware extends BaseMiddleware {
         userInstance: undefined,
         authChecked: true,
         authRejected: true,
+        authScheme: undefined,
       });
       req["user"] = null;
       return this.getResponse(request);
@@ -440,6 +441,7 @@ export class AuthenticationMiddleware extends BaseMiddleware {
                 userInstance: undefined,
                 authChecked: true,
                 authRejected: true,
+                authScheme: undefined,
               });
               req["user"] = null;
               return this.getResponse(request);
@@ -457,6 +459,7 @@ export class AuthenticationMiddleware extends BaseMiddleware {
             userInstance: undefined,
             authChecked: true,
             authRejected: true,
+            authScheme: undefined,
           });
           req["user"] = null;
           return this.getResponse(request);
@@ -477,6 +480,7 @@ export class AuthenticationMiddleware extends BaseMiddleware {
             userInstance: undefined,
             authChecked: true,
             authRejected: true,
+            authScheme: undefined,
           });
           req["user"] = null;
           return this.getResponse(request);
@@ -485,11 +489,16 @@ export class AuthenticationMiddleware extends BaseMiddleware {
         setRequestContext(request, {
           user: refreshed.user,
           authChecked: true,
+          authScheme: fromSession ? "session" : "bearer",
           ...(instance != null ? { userInstance: instance } : {}),
         });
         req["user"] = instance != null ? instance : refreshed.user;
       } else {
-        setRequestContext(request, { user, authChecked: true });
+        setRequestContext(request, {
+          user,
+          authChecked: true,
+          authScheme: fromSession ? "session" : "bearer",
+        });
         req["user"] = user; // default: plain AuthenticatedUser
       }
     } else {
@@ -499,6 +508,7 @@ export class AuthenticationMiddleware extends BaseMiddleware {
           userInstance: undefined,
           authChecked: true,
           authRejected: true,
+          authScheme: undefined,
         });
       }
       req["user"] = null;
