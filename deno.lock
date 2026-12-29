@@ -440,12 +440,12 @@
           "jsr:@std/path@1"
         ]
       },
-      "src/db-postgres": {
+      "src/postgres": {
         "dependencies": [
           "jsr:@alexi/core@0.53.6"
         ]
       },
-      "src/db-sqlite": {
+      "src/sqlite": {
         "dependencies": [
           "jsr:@alexi/core@0.53.6",
           "jsr:@db/sqlite@0.12"

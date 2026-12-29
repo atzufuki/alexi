@@ -13,8 +13,8 @@ under the `@alexi` scope:
 | ---------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `@alexi/core`          | `src/core`          | Pure-TypeScript Django-aligned core (`conf`, `apps`, `exceptions`, `signals`, `http`, `urls`, `middleware`, `management`, `db`, `views`, `forms`, `mail`, `storage`, `cache`, `auth`, `sessions`, `messages`, `admin`, `staticfiles`, `test`)                                   |
 | `@alexi/restframework` | `src/restframework` | Django REST Framework-aligned API layer (`APIView`, `GenericAPIView`, `ViewSet`, `ModelViewSet`, `ReadOnlyModelViewSet`, `Serializer`, `ModelSerializer`, routers, OpenAPI 3.1 schema/docs, auth, permissions, throttling, pagination, filters, versioning, parsers, renderers) |
-| `@alexi/db-postgres`   | `src/db-postgres`   | PostgreSQL ORM backend and migration schema editor (`npm:pg`)                                                                                                                                                                                                                   |
-| `@alexi/db-sqlite`     | `src/db-sqlite`     | SQLite native ORM backend and migration schema editor (`@db/sqlite`)                                                                                                                                                                                                            |
+| `@alexi/postgres`      | `src/postgres`      | PostgreSQL ORM backend and migration schema editor (`npm:pg`)                                                                                                                                                                                                                   |
+| `@alexi/sqlite`        | `src/sqlite`        | SQLite native ORM backend and migration schema editor (`@db/sqlite`)                                                                                                                                                                                                            |
 | `@alexi/cloudflare`    | `src/cloudflare`    | Pure-TypeScript Cloudflare Workers adapters (starting with D1 ORM backend & schema editor via `@alexi/cloudflare/d1`)                                                                                                                                                           |
 | `@alexi/bundler`       | `src/bundler`       | `esbuild` + `esbuild-deno-loader` client and Service Worker asset bundler                                                                                                                                                                                                       |
 | `@alexi/create`        | `src/create`        | Project scaffolding CLI (`deno run -A jsr:@alexi/create <name>`)                                                                                                                                                                                                                |
@@ -152,13 +152,13 @@ deno task test:admin:e2e
 deno task test:e2e
 
 # 3. Verify dry-run publish for all 7 packages
-for dir in src/core src/restframework src/db-postgres src/db-sqlite src/cloudflare src/bundler src/create; do
+for dir in src/core src/restframework src/postgres src/sqlite src/cloudflare src/bundler src/create; do
   (cd "$dir" && deno publish --dry-run)
 done
 
 # 4. Publish @alexi/core first, then downstream packages
 (cd src/core && deno publish)
-for dir in src/restframework src/db-postgres src/db-sqlite src/cloudflare src/bundler src/create; do
+for dir in src/restframework src/postgres src/sqlite src/cloudflare src/bundler src/create; do
   (cd "$dir" && deno publish)
 done
 ```
@@ -171,8 +171,8 @@ The root `deno.json` defines the 7-member Deno workspace:
 {
   "workspace": [
     "./src/core",
-    "./src/db-postgres",
-    "./src/db-sqlite",
+    "./src/postgres",
+    "./src/sqlite",
     "./src/cloudflare",
     "./src/bundler",
     "./src/restframework",

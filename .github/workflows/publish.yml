@@ -15,6 +15,7 @@ jobs:
   verify:
     name: Verify Release & Dry-Run (All 7 Packages)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
@@ -63,8 +64,8 @@ jobs:
               "deno.json",
               "src/core/deno.jsonc",
               "src/restframework/deno.jsonc",
-              "src/db-postgres/deno.jsonc",
-              "src/db-sqlite/deno.jsonc",
+              "src/postgres/deno.jsonc",
+              "src/sqlite/deno.jsonc",
               "src/cloudflare/deno.jsonc",
               "src/bundler/deno.jsonc",
               "src/create/deno.jsonc",
@@ -123,7 +124,7 @@ jobs:
 
       - name: Guard 6 — All-or-nothing JSR publish dry-run (7 packages)
         run: |
-          for dir in src/core src/restframework src/db-postgres src/db-sqlite src/cloudflare src/bundler src/create; do
+          for dir in src/core src/restframework src/postgres src/sqlite src/cloudflare src/bundler src/create; do
             echo "=== Dry-run: $dir ==="
             (cd "$dir" && deno publish --dry-run)
           done
@@ -132,6 +133,7 @@ jobs:
     name: Publish 7 Packages to JSR
     needs: verify
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     environment:
       name: jsr-production
       url: https://jsr.io/@alexi
@@ -218,8 +220,8 @@ jobs:
 
           # Layer 1 — Addon packages depending downward on @alexi/core
           publish_package "src/restframework" || true
-          publish_package "src/db-postgres" || true
-          publish_package "src/db-sqlite" || true
+          publish_package "src/postgres" || true
+          publish_package "src/sqlite" || true
           publish_package "src/cloudflare" || true
           publish_package "src/bundler" || true
           publish_package "src/create" || true
@@ -241,6 +243,7 @@ jobs:
     needs: [verify, publish]
     if: success()
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
       pull-requests: write

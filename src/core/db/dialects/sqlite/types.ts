@@ -2,7 +2,7 @@
  * SQLite Dialect Type & Lookup Mappings
  *
  * Pure-TypeScript SQLite type affinities and lookup operator maps shared by
- * `@alexi/db-sqlite` and `@alexi/cloudflare/d1`.
+ * `@alexi/sqlite` and `@alexi/cloudflare/d1`.
  *
  * @module
  */

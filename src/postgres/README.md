@@ -1,4 +1,4 @@
-# @alexi/db-postgres
+# @alexi/postgres
 
 PostgreSQL ORM backend and migration schema editor for **Alexi**
 (`@alexi/core/db`), powered by `npm:pg`.
@@ -14,15 +14,15 @@ Provides connection pooling, compiled `Q()` and `F()` SQL queries, context-bound
 ## Installation
 
 ```bash
-deno add jsr:@alexi/core jsr:@alexi/db-postgres
+deno add jsr:@alexi/core jsr:@alexi/postgres
 ```
 
 ## Exported Subpaths
 
-| Subpath                     | Contents                                                                                                                                           |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@alexi/db-postgres`        | `PostgresBackend`, `PostgresConfig`, `PostgresSchemaEditor`, `PostgresMigrationSchemaEditor`, `PostgresQueryBuilder`, value converters & type maps |
-| `@alexi/db-postgres/schema` | `PostgresSchemaEditor`, `PostgresMigrationSchemaEditor`, `PostgresQueryable`                                                                       |
+| Subpath                  | Contents                                                                                                                                           |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@alexi/postgres`        | `PostgresBackend`, `PostgresConfig`, `PostgresSchemaEditor`, `PostgresMigrationSchemaEditor`, `PostgresQueryBuilder`, value converters & type maps |
+| `@alexi/postgres/schema` | `PostgresSchemaEditor`, `PostgresMigrationSchemaEditor`, `PostgresQueryable`                                                                       |
 
 ## Configuration (`DATABASES`)
 
@@ -31,7 +31,7 @@ deno add jsr:@alexi/core jsr:@alexi/db-postgres
 ```ts
 // project/settings.ts
 import { DbConfig } from "@alexi/core/db";
-import { PostgresBackend } from "@alexi/db-postgres";
+import { PostgresBackend } from "@alexi/postgres";
 
 export const INSTALLED_APPS = [
   DbConfig,
@@ -57,7 +57,7 @@ environment variables (`PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`,
 `PGDATABASE`):
 
 ```ts
-import { PostgresBackend } from "@alexi/db-postgres";
+import { PostgresBackend } from "@alexi/postgres";
 
 export const DATABASES = {
   default: new PostgresBackend({
@@ -85,7 +85,7 @@ Outside `getHttpApplication()`, initialize the backend with `setup()` from
 
 ```ts
 import { setup } from "@alexi/core";
-import { PostgresBackend } from "@alexi/db-postgres";
+import { PostgresBackend } from "@alexi/postgres";
 
 await setup({
   DATABASES: {
@@ -118,7 +118,7 @@ deno run -A manage.ts showmigrations --settings ./project/settings.ts
 ```
 
 For low-level DDL control, import `PostgresSchemaEditor` (or
-`PostgresMigrationSchemaEditor`) directly from `@alexi/db-postgres/schema`.
+`PostgresMigrationSchemaEditor`) directly from `@alexi/postgres/schema`.
 
 ## Documentation
 

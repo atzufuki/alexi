@@ -1,5 +1,5 @@
 /**
- * SQLite Backend package for Alexi ORM (`@alexi/db-sqlite`).
+ * SQLite Backend package for Alexi ORM (`@alexi/sqlite`).
  *
  * Lightweight, file-based SQL database backend using native Deno FFI bindings
  * (`jsr:@db/sqlite`). Ideal for local development, CI pipelines, single-file
@@ -9,7 +9,7 @@
  *
  * @example
  * ```ts
- * import { SQLiteBackend } from "@alexi/db-sqlite";
+ * import { SQLiteBackend } from "@alexi/sqlite";
  * import { setup } from "@alexi/core";
  *
  * await setup({
@@ -19,7 +19,7 @@
  * });
  * ```
  *
- * @module @alexi/db-sqlite
+ * @module @alexi/sqlite
  */
 
 export { SQLiteBackend } from "./backend.ts";

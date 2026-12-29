@@ -24,6 +24,7 @@ jobs:
   prepare:
     name: Prepare Release PR
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       VERSION: ${{ inputs.version }}
       BASE_BRANCH: ${{ inputs.base_branch }}
@@ -79,7 +80,7 @@ jobs:
           deno lint
           deno task check
           deno task test:unit
-          for dir in src/core src/restframework src/db-postgres src/db-sqlite src/cloudflare src/bundler src/create; do
+          for dir in src/core src/restframework src/postgres src/sqlite src/cloudflare src/bundler src/create; do
             echo "=== Dry-run: $dir ==="
             (cd "$dir" && deno publish --dry-run --allow-dirty)
           done
@@ -101,7 +102,7 @@ jobs:
           Prepared automatically from \`${BASE_BRANCH}\` by **Prepare Release** workflow.
 
           ### Included Changes
-          - Bumped root \`deno.json\` and all 7 workspace packages (\`@alexi/core\`, \`@alexi/restframework\`, \`@alexi/db-postgres\`, \`@alexi/db-sqlite\`, \`@alexi/cloudflare\`, \`@alexi/bundler\`, \`@alexi/create\`) to \`${VERSION}\`
+          - Bumped root \`deno.json\` and all 7 workspace packages (\`@alexi/core\`, \`@alexi/restframework\`, \`@alexi/postgres\`, \`@alexi/sqlite\`, \`@alexi/cloudflare\`, \`@alexi/bundler\`, \`@alexi/create\`) to \`${VERSION}\`
           - Updated \`src/create/version.ts\` and regenerated \`deno.lock\`
           - Verified \`deno fmt --check\`, \`deno lint\`, \`deno task check\`, \`deno task test:unit\`, and \`deno publish --dry-run\` across all 7 packages
 

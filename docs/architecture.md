@@ -195,8 +195,8 @@ Restructure the monorepo to the target 6-package graph:
          `globalThis.__alexiMailSettings`, delete admin's copy-pasted JWT & URL
          resolver.
 2. **Extract isolated heavy/native packages**
-   - [x] `src/db-postgres/` (`@alexi/db-postgres` — `npm:pg`)
-   - [x] `src/db-sqlite/` (`@alexi/db-sqlite` — `@db/sqlite`)
+   - [x] `src/postgres/` (`@alexi/postgres` — `npm:pg`)
+   - [x] `src/sqlite/` (`@alexi/sqlite` — `@db/sqlite`)
    - [x] `src/bundler/` (`@alexi/bundler` — `esbuild` + `esbuild-deno-loader`,
          `bundle` command + bundler-enabled `runserver`)
    - [x] Keep `src/restframework/` (`@alexi/restframework`) and `src/create/`
@@ -256,8 +256,8 @@ Align core runtime semantics with Django:
 
 Replace stubs and unwired surfaces with real Django/DRF behavior:
 
-1. **ORM & Migrations (`@alexi/core/db`, `@alexi/db-postgres`,
-   `@alexi/db-sqlite`)** _(Complete)_
+1. **ORM & Migrations (`@alexi/core/db`, `@alexi/postgres`, `@alexi/sqlite`)**
+   _(Complete)_
    - [x] Context-bound `atomic()` via `AsyncLocalStorage` (server) with nested
          `SAVEPOINT` support and `onCommit()`.
    - [x] Single unified `SchemaEditor` hierarchy (delete duplicate legacy schema

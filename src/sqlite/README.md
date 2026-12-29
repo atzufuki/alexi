@@ -1,4 +1,4 @@
-# @alexi/db-sqlite
+# @alexi/sqlite
 
 SQLite ORM backend and migration schema editor for **Alexi** (`@alexi/core/db`),
 powered by `jsr:@db/sqlite` native Deno FFI bindings.
@@ -8,21 +8,21 @@ desktop apps (`deno desktop`) where an external database server is not required.
 
 > **Requires `--unstable-ffi`:** Because `@db/sqlite` loads SQLite via Deno FFI,
 > pass `--unstable-ffi` when running commands or tests that use this backend.
-> Keeping `@alexi/db-sqlite` separate from `@alexi/core` ensures `@alexi/core`
+> Keeping `@alexi/sqlite` separate from `@alexi/core` ensures `@alexi/core`
 > remains 100% pure TypeScript with zero FFI dependencies.
 
 ## Installation
 
 ```bash
-deno add jsr:@alexi/core jsr:@alexi/db-sqlite
+deno add jsr:@alexi/core jsr:@alexi/sqlite
 ```
 
 ## Exported Subpaths
 
-| Subpath                   | Contents                                                                                                                                             |
-| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@alexi/db-sqlite`        | `SQLiteBackend`, `SQLiteConfig`, `SQLiteSchemaEditor`, `SQLiteMigrationSchemaEditor`, `SQLiteQueryBuilder`, `SQLiteDB`, value converters & type maps |
-| `@alexi/db-sqlite/schema` | `SQLiteSchemaEditor`, `SQLiteMigrationSchemaEditor`, `SQLiteDB`                                                                                      |
+| Subpath                | Contents                                                                                                                                             |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@alexi/sqlite`        | `SQLiteBackend`, `SQLiteConfig`, `SQLiteSchemaEditor`, `SQLiteMigrationSchemaEditor`, `SQLiteQueryBuilder`, `SQLiteDB`, value converters & type maps |
+| `@alexi/sqlite/schema` | `SQLiteSchemaEditor`, `SQLiteMigrationSchemaEditor`, `SQLiteDB`                                                                                      |
 
 ## Configuration (`DATABASES`)
 
@@ -31,7 +31,7 @@ Configure `SQLiteBackend` in `project/settings.ts`:
 ```ts
 // project/settings.ts
 import { DbConfig } from "@alexi/core/db";
-import { SQLiteBackend } from "@alexi/db-sqlite";
+import { SQLiteBackend } from "@alexi/sqlite";
 
 export const INSTALLED_APPS = [
   DbConfig,
@@ -58,7 +58,7 @@ isolated relational databases for unit tests without touching the filesystem:
 
 ```ts
 import { setup } from "@alexi/core";
-import { SQLiteBackend } from "@alexi/db-sqlite";
+import { SQLiteBackend } from "@alexi/sqlite";
 
 Deno.test("runs queries against in-memory SQLite", async () => {
   const backend = new SQLiteBackend({ path: ":memory:" });
@@ -95,7 +95,7 @@ deno run -A --unstable-ffi manage.ts showmigrations --settings ./project/setting
 ```
 
 For low-level DDL control, import `SQLiteSchemaEditor` (or
-`SQLiteMigrationSchemaEditor`) directly from `@alexi/db-sqlite/schema`.
+`SQLiteMigrationSchemaEditor`) directly from `@alexi/sqlite/schema`.
 
 ## Documentation
 

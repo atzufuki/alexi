@@ -1,8 +1,8 @@
 # Database Migrations
 
 Alexi provides a Django-inspired migration system in `@alexi/core/db/migrations`
-for managing database schema changes across PostgreSQL (`@alexi/db-postgres`),
-SQLite (`@alexi/db-sqlite`), DenoKV (`@alexi/core/db/backends/denokv`), and
+for managing database schema changes across PostgreSQL (`@alexi/postgres`),
+SQLite (`@alexi/sqlite`), DenoKV (`@alexi/core/db/backends/denokv`), and
 IndexedDB (`@alexi/core/db/backends/indexeddb`).
 
 ## Overview
@@ -377,13 +377,13 @@ deno task manage showmigrations --list
 
 ## Backend Support
 
-### PostgreSQL (`@alexi/db-postgres`)
+### PostgreSQL (`@alexi/postgres`)
 
 Uses SQL tables `_alexi_migrations` and `_alexi_deprecations`:
 
 ```typescript
 import { setup } from "@alexi/core";
-import { PostgresBackend } from "@alexi/db-postgres";
+import { PostgresBackend } from "@alexi/postgres";
 
 const backend = new PostgresBackend({
   host: "localhost",
@@ -395,7 +395,7 @@ const backend = new PostgresBackend({
 await setup({ DATABASES: { default: backend } });
 ```
 
-### SQLite (`@alexi/db-sqlite`)
+### SQLite (`@alexi/sqlite`)
 
 Uses SQL tables `_alexi_migrations` and `_alexi_deprecations` via
 `SQLiteSchemaEditor` / `SQLiteMigrationSchemaEditor` (requires
@@ -403,7 +403,7 @@ Uses SQL tables `_alexi_migrations` and `_alexi_deprecations` via
 
 ```typescript
 import { setup } from "@alexi/core";
-import { SQLiteBackend } from "@alexi/db-sqlite";
+import { SQLiteBackend } from "@alexi/sqlite";
 
 const backend = new SQLiteBackend({ path: "./data/myapp.db" });
 await setup({ DATABASES: { default: backend } });

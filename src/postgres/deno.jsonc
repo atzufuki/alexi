@@ -1,5 +1,5 @@
 {
-  "name": "@alexi/db-sqlite",
+  "name": "@alexi/postgres",
   "version": "0.53.6",
   "license": "MIT",
   "exports": {
@@ -7,7 +7,6 @@
     "./schema": "./migration_schema_editor.ts"
   },
   "imports": {
-    "@alexi/core": "jsr:@alexi/core@0.53.6",
-    "@db/sqlite": "jsr:@db/sqlite@0.12"
+    "@alexi/core": "jsr:@alexi/core@0.53.6"
   }
 }

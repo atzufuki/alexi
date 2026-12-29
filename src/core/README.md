@@ -180,8 +180,8 @@ await cli.execute(Deno.args);
 | Package                                                       | Role                                                             |
 | ------------------------------------------------------------- | ---------------------------------------------------------------- |
 | [`@alexi/restframework`](https://jsr.io/@alexi/restframework) | DRF-style API views, ViewSets, serializers, routers, OpenAPI 3.1 |
-| [`@alexi/db-postgres`](https://jsr.io/@alexi/db-postgres)     | PostgreSQL ORM backend & migration schema editor (`npm:pg`)      |
-| [`@alexi/db-sqlite`](https://jsr.io/@alexi/db-sqlite)         | SQLite ORM backend & migration schema editor (`@db/sqlite` FFI)  |
+| [`@alexi/postgres`](https://jsr.io/@alexi/postgres)           | PostgreSQL ORM backend & migration schema editor (`npm:pg`)      |
+| [`@alexi/sqlite`](https://jsr.io/@alexi/sqlite)               | SQLite ORM backend & migration schema editor (`@db/sqlite` FFI)  |
 | [`@alexi/bundler`](https://jsr.io/@alexi/bundler)             | Opt-in `esbuild` frontend & Service Worker bundler with `/hmr`   |
 | [`@alexi/create`](https://jsr.io/@alexi/create)               | Django-style project scaffolding CLI (`minimal`, `api`, `posts`) |
 

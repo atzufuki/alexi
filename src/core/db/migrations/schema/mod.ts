@@ -2,8 +2,8 @@
  * Migration Schema Editors
  *
  * Pure-TypeScript backend schema editors for migrations.
- * Native SQL driver schema editors live in `@alexi/db-postgres` and
- * `@alexi/db-sqlite`.
+ * Native SQL driver schema editors live in `@alexi/postgres` and
+ * `@alexi/sqlite`.
  *
  * @module @alexi/core/db/migrations/schema
  */

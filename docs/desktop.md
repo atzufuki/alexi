@@ -330,15 +330,15 @@ export const STORAGES = {
 };
 ```
 
-### SQLite Backend (`@alexi/db-sqlite`)
+### SQLite Backend (`@alexi/sqlite`)
 
-If you prefer a relational SQLite database, install `@alexi/db-sqlite` and pass
+If you prefer a relational SQLite database, install `@alexi/sqlite` and pass
 `--unstable-ffi` when running or building with `deno desktop`:
 
 ```ts
 // project/settings.ts
 import { join } from "@std/path";
-import { SQLiteBackend } from "@alexi/db-sqlite";
+import { SQLiteBackend } from "@alexi/sqlite";
 import { getUserDataDir } from "./paths.ts";
 
 const DATA_DIR = getUserDataDir("my-app");

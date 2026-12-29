@@ -230,11 +230,11 @@ async function patchProjectForLocalAlexi(projectPath: string): Promise<void> {
     localImports["@alexi/bundler/commands"] =
       `${alexiRoot}src/bundler/commands/mod.ts`;
   }
-  if ("@alexi/db-postgres" in config.imports) {
-    localImports["@alexi/db-postgres"] = `${alexiRoot}src/db-postgres/mod.ts`;
+  if ("@alexi/postgres" in config.imports) {
+    localImports["@alexi/postgres"] = `${alexiRoot}src/postgres/mod.ts`;
   }
-  if ("@alexi/db-sqlite" in config.imports) {
-    localImports["@alexi/db-sqlite"] = `${alexiRoot}src/db-sqlite/mod.ts`;
+  if ("@alexi/sqlite" in config.imports) {
+    localImports["@alexi/sqlite"] = `${alexiRoot}src/sqlite/mod.ts`;
   }
 
   // Transitive dependencies required by local Alexi modules

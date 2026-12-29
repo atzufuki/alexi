@@ -5,7 +5,7 @@
  * SQLite's `?` positional placeholder syntax.
  *
  * Pure TypeScript with zero FFI or runtime-specific dependencies — shared by
- * `@alexi/db-sqlite` (native FFI) and `@alexi/cloudflare/d1` (Cloudflare D1).
+ * `@alexi/sqlite` (native FFI) and `@alexi/cloudflare/d1` (Cloudflare D1).
  *
  * @module
  */

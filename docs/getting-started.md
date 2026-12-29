@@ -271,8 +271,8 @@ export const urlpatterns = router.urls;
 | Backend    | Package                             | Use Case                                    |
 | ---------- | ----------------------------------- | ------------------------------------------- |
 | DenoKV     | `@alexi/core/db/backends/denokv`    | Zero-setup server & Deno Deploy persistence |
-| PostgreSQL | `@alexi/db-postgres`                | Production relational SQL database          |
-| SQLite     | `@alexi/db-sqlite`                  | Embedded local relational SQL database      |
+| PostgreSQL | `@alexi/postgres`                   | Production relational SQL database          |
+| SQLite     | `@alexi/sqlite`                     | Embedded local relational SQL database      |
 | IndexedDB  | `@alexi/core/db/backends/indexeddb` | Browser / Service Worker offline storage    |
 | REST       | `@alexi/core/db/backends/rest`      | Browser ORM mapped to REST API endpoints    |
 
