@@ -28,6 +28,15 @@
  *   back multi-step migration sessions; individual multi-statement DDL calls
  *   such as `D1SchemaEditor.createTable()` still execute atomically via
  *   `db.batch([...])`.
+ * - **Concurrency on Cloudflare Workers:** `atomic()` relies on
+ *   `AsyncLocalStorage` (`node:async_hooks`) to isolate overlapping async
+ *   transactions on a shared `D1Backend` instance. Enable the `nodejs_compat`
+ *   (or `nodejs_als`) compatibility flag in Wrangler when running concurrent
+ *   requests with `atomic()`. Without `AsyncLocalStorage`, overlapping
+ *   `atomic()` calls on the same `D1Backend` fail closed with
+ *   `TransactionContextError` — use `backend.batch([...])`, isolate a
+ *   per-request `D1Backend` with `.using(backend)`, or pass
+ *   `{ transaction: tx }` explicitly for nested savepoints.
  *
  * @module
  */

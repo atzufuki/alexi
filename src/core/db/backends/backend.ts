@@ -362,7 +362,7 @@ export abstract class DatabaseBackend {
    *   rolls back.
    */
   async atomic<R>(
-    fn: () => Promise<R>,
+    fn: (transaction: Transaction) => Promise<R>,
     options?: AtomicOptions,
   ): Promise<R> {
     return await runAtomic(this, fn, options);
