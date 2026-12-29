@@ -169,6 +169,9 @@ class D1Transaction implements Transaction {
     if (!this._active) {
       throw new D1TransactionError("Transaction is no longer active");
     }
+    // Delete first so re-defining an existing name moves it to the end of
+    // Map insertion order.
+    this._savepoints.delete(name);
     this._savepoints.set(name, this._queue.length);
     await Promise.resolve();
   }
@@ -192,9 +195,14 @@ class D1Transaction implements Transaction {
       throw new D1TransactionError(`Unknown D1 savepoint: "${name}"`);
     }
     this._queue.length = index;
-    // Remove this savepoint and any inner savepoints recorded after it.
-    for (const [spName, spIndex] of this._savepoints.entries()) {
-      if (spIndex >= index) {
+    // Remove this savepoint and any inner savepoints created after it in
+    // insertion order, preserving outer savepoints at the same queue index.
+    let removing = false;
+    for (const spName of [...this._savepoints.keys()]) {
+      if (spName === name) {
+        removing = true;
+      }
+      if (removing) {
         this._savepoints.delete(spName);
       }
     }

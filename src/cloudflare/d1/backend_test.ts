@@ -920,6 +920,118 @@ Deno.test("D1Backend", async (t) => {
           (await D1Account.objects.get({ id: acc2.id.get() })).balance.get(),
           300,
         );
+
+        // 5. Nested savepoints created at the same queue index: rolling back
+        // inner savepoint must NOT delete outer savepoint (regression test)
+        const sameIndexEvents: string[] = [];
+        const batchesBeforeSameIdx = d1.batchCalls;
+        let outerCaughtError: unknown = null;
+
+        await backend.atomic(async () => {
+          // Outer savepoint created at queue index 0
+          try {
+            await backend.atomic(async () => {
+              // Inner savepoint also created at queue index 0 (before outer writes)
+              try {
+                await backend.atomic(async () => {
+                  await D1Account.objects
+                    .filter({ id: acc1.id.get() })
+                    .update({ balance: 111 });
+                  backend.onCommit(() => {
+                    sameIndexEvents.push("inner-should-not-run");
+                  });
+                  throw new Error("inner rollback");
+                });
+              } catch (err) {
+                assertEquals((err as Error).message, "inner rollback");
+              }
+
+              // Outer block enqueues a write after inner rolled back, then rolls back
+              await D1Account.objects
+                .filter({ id: acc2.id.get() })
+                .update({ balance: 222 });
+              backend.onCommit(() => {
+                sameIndexEvents.push("outer-should-not-run");
+              });
+              throw new Error("outer rollback");
+            });
+          } catch (err) {
+            outerCaughtError = err;
+          }
+        });
+
+        // Must receive the original outer error, not "Unknown D1 savepoint"
+        assertExists(outerCaughtError);
+        assertEquals((outerCaughtError as Error).message, "outer rollback");
+        // Zero writes were committed (queue was truncated back to 0)
+        assertEquals(d1.batchCalls, batchesBeforeSameIdx);
+        assertEquals(sameIndexEvents, []);
+        assertEquals(
+          (await D1Account.objects.get({ id: acc1.id.get() })).balance.get(),
+          450,
+        );
+        assertEquals(
+          (await D1Account.objects.get({ id: acc2.id.get() })).balance.get(),
+          300,
+        );
+
+        // Also verify same-index nested savepoints when outermost has prior writes
+        // (both sp_outer and sp_inner at queue index 1)
+        const priorWriteEvents: string[] = [];
+        let priorOuterErr: unknown = null;
+
+        await backend.atomic(async () => {
+          await D1Account.objects
+            .filter({ id: acc1.id.get() })
+            .update({ balance: 475 });
+          backend.onCommit(() => {
+            priorWriteEvents.push("outermost-committed");
+          });
+
+          try {
+            await backend.atomic(async () => {
+              try {
+                await backend.atomic(async () => {
+                  await D1Account.objects
+                    .filter({ id: acc2.id.get() })
+                    .update({ balance: 1 });
+                  throw new Error("inner fail");
+                });
+              } catch {
+                // Inner rolled back to index 1
+              }
+
+              await D1Account.objects
+                .filter({ id: acc2.id.get() })
+                .update({ balance: 2 });
+              throw new Error("outer fail");
+            });
+          } catch (err) {
+            priorOuterErr = err;
+          }
+        });
+
+        assertExists(priorOuterErr);
+        assertEquals((priorOuterErr as Error).message, "outer fail");
+        assertEquals(priorWriteEvents, ["outermost-committed"]);
+        assertEquals(
+          (await D1Account.objects.get({ id: acc1.id.get() })).balance.get(),
+          475,
+        );
+        assertEquals(
+          (await D1Account.objects.get({ id: acc2.id.get() })).balance.get(),
+          300,
+        );
+
+        // Re-defining an existing savepoint name moves it after earlier savepoints
+        const tx = await backend.beginTransaction();
+        await tx.savepoint!("sp_redef");
+        await tx.savepoint!("sp_mid");
+        await tx.savepoint!("sp_redef");
+        // Rolling back sp_redef (now created after sp_mid) must keep sp_mid intact
+        await tx.rollbackToSavepoint!("sp_redef");
+        await tx.rollbackToSavepoint!("sp_mid");
+        await tx.rollback();
       } finally {
         await reset();
         d1.close();
