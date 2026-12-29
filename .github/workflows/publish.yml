@@ -53,23 +53,36 @@ jobs:
         with:
           deno-version: v2.x
 
-      - name: Guard 3 & 4 — Verify synchronized versions & pure-TS core
+      - name: Guard 3 & 4 — Verify synchronized versions, lockfile & pure-TS core
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          deno eval '
+          deno eval --no-lock '
             import { parse } from "jsr:@std/jsonc@^1.0.0";
             const expected = Deno.env.get("VERSION")!;
+            const members = [
+              "src/core",
+              "src/restframework",
+              "src/postgres",
+              "src/sqlite",
+              "src/cloudflare",
+              "src/bundler",
+              "src/create",
+            ];
             const manifests = [
               "deno.json",
-              "src/core/deno.jsonc",
-              "src/restframework/deno.jsonc",
-              "src/postgres/deno.jsonc",
-              "src/sqlite/deno.jsonc",
-              "src/cloudflare/deno.jsonc",
-              "src/bundler/deno.jsonc",
-              "src/create/deno.jsonc",
+              ...members.map((m) => `${m}/deno.jsonc`),
             ];
+            const assertAlexiSpecifier = (value: string, location: string) => {
+              if (!value.startsWith("jsr:@alexi/")) return;
+              const match = value.match(/^(jsr:@alexi\/[^@/]+)@([^/]+)(\/.*)?$/);
+              if (!match || match[2] !== expected) {
+                console.error(
+                  `Internal @alexi/* specifier mismatch in ${location}: expected @${expected}, found ${value}`,
+                );
+                Deno.exit(1);
+              }
+            };
             for (const path of manifests) {
               const data = parse(await Deno.readTextFile(path)) as {
                 version?: string;
@@ -79,6 +92,11 @@ jobs:
                 console.error(`Version mismatch in ${path}: expected ${expected}, found ${data.version}`);
                 Deno.exit(1);
               }
+              for (const [key, value] of Object.entries(data.imports ?? {})) {
+                if (typeof value === "string") {
+                  assertAlexiSpecifier(value, `${path} imports.${key}`);
+                }
+              }
               if (path === "src/core/deno.jsonc") {
                 const disallowed = Object.keys(data.imports ?? {}).filter((k) => k !== "@std/path");
                 if (disallowed.length > 0) {
@@ -87,12 +105,39 @@ jobs:
                 }
               }
             }
+            const lock = JSON.parse(await Deno.readTextFile("deno.lock")) as {
+              workspace?: {
+                dependencies?: string[];
+                members?: Record<string, { dependencies?: string[] }>;
+              };
+            };
+            const lockMembers = lock.workspace?.members;
+            if (!lockMembers || typeof lockMembers !== "object" || Array.isArray(lockMembers)) {
+              console.error("deno.lock is missing a valid workspace.members object");
+              Deno.exit(1);
+            }
+            for (const member of members) {
+              if (!Object.prototype.hasOwnProperty.call(lockMembers, member)) {
+                console.error(`deno.lock is missing workspace member "${member}"`);
+                Deno.exit(1);
+              }
+              for (const dep of lockMembers[member]?.dependencies ?? []) {
+                if (typeof dep === "string") {
+                  assertAlexiSpecifier(dep, `deno.lock workspace.members["${member}"].dependencies`);
+                }
+              }
+            }
+            for (const dep of lock.workspace?.dependencies ?? []) {
+              if (typeof dep === "string") {
+                assertAlexiSpecifier(dep, "deno.lock workspace.dependencies");
+              }
+            }
             const versionTs = await Deno.readTextFile("src/create/version.ts");
             if (!versionTs.includes(`export const VERSION = "${expected}";`)) {
               console.error(`src/create/version.ts does not match expected version ${expected}`);
               Deno.exit(1);
             }
-            console.log(`All 7 packages and src/create/version.ts match ${expected}.`);
+            console.log(`All 7 packages, internal @alexi/* specifiers, deno.lock workspace refs, and src/create/version.ts match ${expected}.`);
           '
 
       - name: Guard 5 — Format, lint, typecheck & unit tests
@@ -258,10 +303,22 @@ jobs:
 
       - name: Sync main back into develop
         run: |
-          if ! git ls-remote --exit-code --heads origin develop >/dev/null 2>&1; then
-            echo "No develop branch found; skipping back-merge."
+          set -euo pipefail
+
+          set +e
+          LS_OUTPUT=$(git ls-remote --exit-code --heads origin develop 2>&1)
+          LS_EXIT=$?
+          set -e
+
+          if [ "$LS_EXIT" -eq 2 ]; then
+            echo "No develop branch found on origin; skipping back-merge."
             exit 0
+          elif [ "$LS_EXIT" -ne 0 ]; then
+            echo "::error::Failed to check origin/develop (exit code ${LS_EXIT}): ${LS_OUTPUT}"
+            exit "$LS_EXIT"
           fi
+
+          git fetch origin main develop
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -269,12 +326,54 @@ jobs:
           git checkout -B develop origin/develop
           if git merge --no-edit origin/main && git push origin develop; then
             echo "Synced origin/main into develop cleanly."
-          else
-            git merge --abort 2>/dev/null || true
-            echo "::warning::Automatic back-merge to develop could not complete directly; opening a sync PR."
-            gh pr create \
-              --base develop \
-              --head main \
-              --title "chore: sync develop with release v${VERSION}" \
-              --body "Automated back-merge of \`main\` into \`develop\` after publishing \`v${VERSION}\`." || true
+            {
+              echo "### Back-Merge Complete"
+              echo "- Merged \`origin/main\` directly into \`develop\` after publishing \`v${VERSION}\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
+
+          if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+            git merge --abort
+          fi
+
+          echo "::warning::Automatic back-merge to develop could not complete directly; verifying or opening a sync PR."
+
+          set +e
+          EXISTING_PR=$(gh pr list --base develop --head main --state open --json url --jq '.[0].url // empty' 2>&1)
+          LIST_EXIT=$?
+          set -e
+
+          if [ "$LIST_EXIT" -ne 0 ]; then
+            echo "::error::Direct back-merge failed and checking for existing sync PR failed (exit code ${LIST_EXIT}): ${EXISTING_PR}"
+            exit 1
+          fi
+
+          if [ -n "$EXISTING_PR" ]; then
+            echo "Existing open sync PR confirmed: ${EXISTING_PR}"
+            {
+              echo "### Back-Merge Pending (Existing Sync PR)"
+              echo "- Direct back-merge could not complete; existing PR confirmed: ${EXISTING_PR}"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          set +e
+          PR_URL=$(gh pr create \
+            --base develop \
+            --head main \
+            --title "chore: sync develop with release v${VERSION}" \
+            --body "Automated back-merge of \`main\` into \`develop\` after publishing \`v${VERSION}\`." 2>&1)
+          CREATE_EXIT=$?
+          set -e
+
+          if [ "$CREATE_EXIT" -ne 0 ] || [ -z "$PR_URL" ]; then
+            echo "::error::Direct back-merge failed and fallback PR creation failed (exit code ${CREATE_EXIT}): ${PR_URL}"
+            exit 1
+          fi
+
+          echo "Created fallback sync PR: ${PR_URL}"
+          {
+            echo "### Back-Merge Pending (Sync PR Created)"
+            echo "- Direct back-merge could not complete; opened fallback PR: ${PR_URL}"
+          } >> "$GITHUB_STEP_SUMMARY"
