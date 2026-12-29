@@ -101,6 +101,8 @@ export abstract class BaseSQLiteSchemaEditor
   protected _dryRun: boolean;
   /** Collected SQL statements (recorded in both live and dry-run modes). */
   protected _statements: SQLStatement[] = [];
+  /** Whether `beginMigration()` suspended `PRAGMA foreign_keys` for this migration. */
+  private _foreignKeysDisabledByMigration = false;
 
   /**
    * @param options - Optional configuration (`dryRun`).
@@ -293,13 +295,15 @@ export abstract class BaseSQLiteSchemaEditor
     fieldName: string,
     fieldType: string,
     field: unknown,
+    explicitColumnName?: string,
   ): string | null {
     if (fieldType === "ManyToManyField") {
       return null;
     }
 
     const options = getFieldOptions(field);
-    let columnName = (options.dbColumn as string | undefined) ?? fieldName;
+    let columnName = explicitColumnName ??
+      (options.dbColumn as string | undefined) ?? fieldName;
     let sqlType = FIELD_TYPE_MAP[fieldType];
 
     if (!sqlType) {
@@ -312,7 +316,8 @@ export abstract class BaseSQLiteSchemaEditor
     // ForeignKey / OneToOneField: match referenced PK column type & emit REFERENCES
     let referencesClause = "";
     if (fieldType === "ForeignKey" || fieldType === "OneToOneField") {
-      columnName = (options.dbColumn as string | undefined) ??
+      columnName = explicitColumnName ??
+        (options.dbColumn as string | undefined) ??
         `${fieldName}_id`;
       const pkInfo = this.getRelatedPkInfo(
         options.relatedModel,
@@ -783,6 +788,753 @@ export abstract class BaseSQLiteSchemaEditor
     _constraintName: string,
   ): Promise<void> {
     await Promise.resolve();
+  }
+
+  // ==========================================================================
+  // Migration Lifecycle & Table-Rebuild Operations
+  // ==========================================================================
+
+  /**
+   * Suspend `PRAGMA foreign_keys` before a migration transaction starts so
+   * SQLite table rebuilds (`DROP TABLE` + `ALTER TABLE RENAME`) do not trigger
+   * `ON DELETE CASCADE` on child tables.
+   */
+  async beginMigration(): Promise<void> {
+    if (this._dryRun) return;
+    try {
+      const rows = await this.queryRows<{ foreign_keys?: number }>(
+        "PRAGMA foreign_keys",
+      );
+      if (Number(rows[0]?.foreign_keys ?? 0) === 1) {
+        await this.runDDL("PRAGMA foreign_keys = OFF");
+        const after = await this.queryRows<{ foreign_keys?: number }>(
+          "PRAGMA foreign_keys",
+        );
+        if (Number(after[0]?.foreign_keys ?? 1) === 0) {
+          this._foreignKeysDisabledByMigration = true;
+        }
+      }
+    } catch {
+      // Some SQLite environments (e.g. restricted D1 modes) may disallow toggling
+      // PRAGMA foreign_keys; table rebuild falls back to defer_foreign_keys.
+    }
+  }
+
+  /**
+   * Verify foreign key integrity before committing a migration transaction
+   * when {@link beginMigration} suspended `PRAGMA foreign_keys`.
+   */
+  async checkConstraints(): Promise<void> {
+    if (this._dryRun) return;
+    if (this._foreignKeysDisabledByMigration) {
+      await this._assertForeignKeysValid();
+    }
+  }
+
+  /**
+   * Restore `PRAGMA foreign_keys = ON` after a migration transaction finishes.
+   */
+  async endMigration(_succeeded: boolean): Promise<void> {
+    if (this._dryRun) return;
+    if (this._foreignKeysDisabledByMigration) {
+      this._foreignKeysDisabledByMigration = false;
+      try {
+        await this.runDDL("PRAGMA foreign_keys = ON");
+      } catch {
+        // Ignore if database handle was already closed
+      }
+    }
+  }
+
+  /**
+   * Alter a column via SQLite table reconstruction while preserving the
+   * deprecation model:
+   * - The altered column gets the full requested DDL (`NOT NULL`, `UNIQUE`,
+   *   `DEFAULT`, `CHECK`, `REFERENCES`, etc.).
+   * - The original values are preserved in `deprecatedName` with `NOT NULL`
+   *   and `UNIQUE` stripped so subsequent inserts are never blocked.
+   * - All other columns, table constraints, indexes, and triggers are kept.
+   */
+  async alterFieldWithDeprecation(
+    tableName: string,
+    columnName: string,
+    deprecatedName: string,
+    newField: AnyField,
+    transform?: string,
+  ): Promise<void> {
+    const fieldType = getFieldType(newField);
+    if (!fieldType) {
+      throw new Error(`Cannot determine type for field "${columnName}"`);
+    }
+
+    const newColDef = this.buildColumnDefinition(
+      columnName,
+      fieldType,
+      newField,
+      columnName,
+    );
+    if (!newColDef) {
+      throw new Error(
+        `Cannot build column definition for field "${columnName}" (type: ${fieldType})`,
+      );
+    }
+
+    if (this._dryRun) {
+      const rebuildTable = `_alexi_rebuild_${tableName}`;
+      await this.execute(
+        `-- Rebuild table ${this.quote(tableName)} to alter column ${
+          this.quote(columnName)
+        } (${newColDef}) and preserve ${this.quote(deprecatedName)}`,
+      );
+      await this.execute(
+        `ALTER TABLE ${this.quote(rebuildTable)} RENAME TO ${
+          this.quote(tableName)
+        }`,
+      );
+      return;
+    }
+
+    const { parsed, existingCols, indexes, triggers } = await this
+      ._inspectTableForRebuild(tableName);
+
+    const oldColInfo = existingCols.find((c) => c.name === columnName);
+    if (!oldColInfo) {
+      throw new Error(
+        `Column "${columnName}" does not exist on table "${tableName}"`,
+      );
+    }
+
+    // Build relaxed deprecated column definition (nullable, non-unique)
+    const deprecatedType = oldColInfo.type.trim();
+    const deprecatedColDef = deprecatedType.length > 0
+      ? `${this.quote(deprecatedName)} ${deprecatedType}`
+      : this.quote(deprecatedName);
+
+    const rebuiltColDefs: string[] = [];
+    const targetCols: string[] = [];
+    const selectExprs: string[] = [];
+
+    const options = getFieldOptions(newField);
+    const defaultSql = options.null === false &&
+        options.default !== undefined &&
+        options.default !== null
+      ? this.formatDefault(options.default, fieldType)
+      : null;
+
+    let replaced = false;
+    for (const col of parsed.columns) {
+      if (col.name === deprecatedName) {
+        // Drop stale deprecated column from a prior rollback cycle
+        continue;
+      }
+      if (col.name === columnName) {
+        rebuiltColDefs.push(newColDef);
+        targetCols.push(this.quote(columnName));
+        if (transform) {
+          selectExprs.push(transform);
+        } else if (defaultSql !== null) {
+          selectExprs.push(
+            `COALESCE(${this.quote(columnName)}, ${defaultSql})`,
+          );
+        } else {
+          selectExprs.push(this.quote(columnName));
+        }
+        replaced = true;
+      } else {
+        rebuiltColDefs.push(col.sql);
+        targetCols.push(this.quote(col.name));
+        selectExprs.push(this.quote(col.name));
+      }
+    }
+
+    if (!replaced) {
+      throw new Error(
+        `Could not locate column "${columnName}" in DDL for table "${tableName}"`,
+      );
+    }
+
+    // Append relaxed deprecated column storing the pre-alter values
+    rebuiltColDefs.push(deprecatedColDef);
+    targetCols.push(this.quote(deprecatedName));
+    selectExprs.push(this.quote(columnName));
+
+    await this._rebuildTable({
+      tableName,
+      columnDefs: rebuiltColDefs,
+      constraints: parsed.constraints,
+      tableOptions: parsed.tableOptions,
+      targetCols,
+      selectExprs,
+      indexes,
+      triggers,
+    });
+  }
+
+  /**
+   * Reverse an `alterFieldWithDeprecation()` via SQLite table reconstruction
+   * so data is swapped back from `deprecatedName` → `columnName` while keeping
+   * `deprecatedName` nullable and non-unique (never blocking inserts or cleanup).
+   */
+  async reverseAlterFieldWithDeprecation(
+    tableName: string,
+    columnName: string,
+    deprecatedName: string,
+  ): Promise<void> {
+    if (this._dryRun) {
+      await this.execute(
+        `-- Rebuild table ${this.quote(tableName)} to restore ${
+          this.quote(columnName)
+        } from ${this.quote(deprecatedName)}`,
+      );
+      return;
+    }
+
+    const { parsed, existingCols, indexes, triggers } = await this
+      ._inspectTableForRebuild(tableName);
+
+    const currentColInfo = existingCols.find((c) => c.name === columnName);
+    const depColInfo = existingCols.find((c) => c.name === deprecatedName);
+    if (!currentColInfo || !depColInfo) {
+      throw new Error(
+        `Cannot reverse alterField on "${tableName}": missing "${columnName}" or "${deprecatedName}"`,
+      );
+    }
+
+    const restoredType = depColInfo.type.trim();
+    const restoredColDef = restoredType.length > 0
+      ? `${this.quote(columnName)} ${restoredType}`
+      : this.quote(columnName);
+
+    const parkedType = currentColInfo.type.trim();
+    const parkedColDef = parkedType.length > 0
+      ? `${this.quote(deprecatedName)} ${parkedType}`
+      : this.quote(deprecatedName);
+
+    const rebuiltColDefs: string[] = [];
+    const targetCols: string[] = [];
+    const selectExprs: string[] = [];
+
+    for (const col of parsed.columns) {
+      if (col.name === columnName) {
+        rebuiltColDefs.push(restoredColDef);
+        targetCols.push(this.quote(columnName));
+        selectExprs.push(
+          `COALESCE(${this.quote(deprecatedName)}, ${this.quote(columnName)})`,
+        );
+      } else if (col.name === deprecatedName) {
+        rebuiltColDefs.push(parkedColDef);
+        targetCols.push(this.quote(deprecatedName));
+        selectExprs.push(this.quote(columnName));
+      } else {
+        rebuiltColDefs.push(col.sql);
+        targetCols.push(this.quote(col.name));
+        selectExprs.push(this.quote(col.name));
+      }
+    }
+
+    await this._rebuildTable({
+      tableName,
+      columnDefs: rebuiltColDefs,
+      constraints: parsed.constraints,
+      tableOptions: parsed.tableOptions,
+      targetCols,
+      selectExprs,
+      indexes,
+      triggers,
+    });
+  }
+
+  /**
+   * Update table-level `UNIQUE (...)` (`uniqueTogether`) constraints via
+   * SQLite table reconstruction, preserving all columns, data, inline
+   * constraints, foreign keys, indexes, and triggers.
+   */
+  async alterUniqueTogether(
+    tableName: string,
+    _oldUniqueTogether: string[][],
+    newUniqueTogether: string[][],
+  ): Promise<void> {
+    if (this._dryRun) {
+      const clauses = newUniqueTogether
+        .filter((t) => t.length > 0)
+        .map((t) => `UNIQUE (${t.map((c) => this.quote(c)).join(", ")})`);
+      await this.execute(
+        `-- Rebuild table ${this.quote(tableName)} with uniqueTogether: ${
+          clauses.join(", ") || "(none)"
+        }`,
+      );
+      return;
+    }
+
+    const { parsed, indexes, triggers } = await this._inspectTableForRebuild(
+      tableName,
+    );
+
+    // Keep all non-UNIQUE table constraints (PRIMARY KEY, FOREIGN KEY, CHECK)
+    const preservedConstraints = parsed.constraints.filter(
+      (c) => !this._isTableUniqueConstraint(c),
+    );
+
+    // Add deduplicated new uniqueTogether constraints
+    const seen = new Set<string>();
+    const newUniqueConstraints: string[] = [];
+    for (const tuple of newUniqueTogether) {
+      if (tuple.length === 0) continue;
+      const key = [...tuple].sort().join("\0");
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const cols = tuple.map((c) => this.quote(c)).join(", ");
+      newUniqueConstraints.push(`UNIQUE (${cols})`);
+    }
+
+    const colDefs = parsed.columns.map((c) => c.sql);
+    const colNames = parsed.columns.map((c) => this.quote(c.name));
+
+    await this._rebuildTable({
+      tableName,
+      columnDefs: colDefs,
+      constraints: [...preservedConstraints, ...newUniqueConstraints],
+      tableOptions: parsed.tableOptions,
+      targetCols: colNames,
+      selectExprs: colNames,
+      indexes,
+      triggers,
+    });
+  }
+
+  private async _inspectTableForRebuild(tableName: string): Promise<{
+    parsed: {
+      columns: Array<{ name: string; sql: string }>;
+      constraints: string[];
+      tableOptions: string;
+    };
+    existingCols: Array<{
+      name: string;
+      type: string;
+      notnull: number;
+      dflt_value: string | null;
+      pk: number;
+    }>;
+    indexes: Array<{ name: string; sql: string }>;
+    triggers: Array<{ name: string; sql: string }>;
+  }> {
+    const tableRows = await this.queryRows<{ sql: string | null }>(
+      `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`,
+      [tableName],
+    );
+    const tableSql = tableRows[0]?.sql;
+    if (!tableSql) {
+      throw new Error(`Table "${tableName}" does not exist`);
+    }
+
+    const existingCols = await this.queryRows<{
+      name: string;
+      type: string;
+      notnull: number;
+      dflt_value: string | null;
+      pk: number;
+    }>(`PRAGMA table_info(${this.quote(tableName)})`);
+
+    const indexes = await this.queryRows<{ name: string; sql: string }>(
+      `SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL`,
+      [tableName],
+    );
+
+    const triggers = await this.queryRows<{ name: string; sql: string }>(
+      `SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ? AND sql IS NOT NULL`,
+      [tableName],
+    );
+
+    const parsed = this._parseCreateTableDDL(tableSql);
+    return { parsed, existingCols, indexes, triggers };
+  }
+
+  private async _rebuildTable(params: {
+    tableName: string;
+    columnDefs: string[];
+    constraints: string[];
+    tableOptions: string;
+    targetCols: string[];
+    selectExprs: string[];
+    indexes: Array<{ name: string; sql: string }>;
+    triggers: Array<{ name: string; sql: string }>;
+  }): Promise<void> {
+    const {
+      tableName,
+      columnDefs,
+      constraints,
+      tableOptions,
+      targetCols,
+      selectExprs,
+      indexes,
+      triggers,
+    } = params;
+
+    const rebuildTable = `_alexi_rebuild_${tableName}`;
+    const allParts = [...columnDefs, ...constraints];
+    const suffix = tableOptions.length > 0 ? ` ${tableOptions}` : "";
+
+    const createSql = `CREATE TABLE ${this.quote(rebuildTable)} (\n  ${
+      allParts.join(",\n  ")
+    }\n)${suffix}`;
+    const insertSql = `INSERT INTO ${this.quote(rebuildTable)} (${
+      targetCols.join(", ")
+    }) SELECT ${selectExprs.join(", ")} FROM ${this.quote(tableName)}`;
+    const dropSql = `DROP TABLE ${this.quote(tableName)}`;
+    const renameSql = `ALTER TABLE ${this.quote(rebuildTable)} RENAME TO ${
+      this.quote(tableName)
+    }`;
+
+    const statements: SQLStatement[] = [
+      { sql: createSql, description: createSql.substring(0, 80) },
+      { sql: insertSql, description: insertSql.substring(0, 80) },
+      { sql: dropSql, description: dropSql.substring(0, 80) },
+      { sql: renameSql, description: renameSql.substring(0, 80) },
+      ...indexes.map((idx) => ({
+        sql: idx.sql,
+        description: idx.sql.substring(0, 80),
+      })),
+      ...triggers.map((trig) => ({
+        sql: trig.sql,
+        description: trig.sql.substring(0, 80),
+      })),
+    ];
+
+    await this._withForeignKeysSuspended(async () => {
+      try {
+        await this.executeStatements(statements);
+      } catch (err) {
+        // Best-effort cleanup if a non-transactional direct call failed before
+        // DROP TABLE ran, leaving the temporary rebuild table behind.
+        try {
+          const origExists = await this.tableExists(tableName);
+          const tempExists = await this.tableExists(rebuildTable);
+          if (origExists && tempExists) {
+            await this.runDDL(
+              `DROP TABLE IF EXISTS ${this.quote(rebuildTable)}`,
+            );
+          }
+        } catch {
+          // Ignore cleanup errors
+        }
+        throw err;
+      }
+    });
+  }
+
+  private async _withForeignKeysSuspended(
+    fn: () => Promise<void>,
+  ): Promise<void> {
+    if (this._dryRun) {
+      await fn();
+      return;
+    }
+
+    if (this._foreignKeysDisabledByMigration) {
+      await fn();
+      await this._assertForeignKeysValid("after table rebuild");
+      return;
+    }
+
+    // Direct call outside MigrationExecutor (or backend where beginMigration
+    // was not invoked): try suspending foreign_keys for the rebuild.
+    let disabledHere = false;
+    let foreignKeysWereOn = false;
+    try {
+      const rows = await this.queryRows<{ foreign_keys?: number }>(
+        "PRAGMA foreign_keys",
+      );
+      foreignKeysWereOn = Number(rows[0]?.foreign_keys ?? 0) === 1;
+      if (foreignKeysWereOn) {
+        await this.runDDL("PRAGMA foreign_keys = OFF");
+        const after = await this.queryRows<{ foreign_keys?: number }>(
+          "PRAGMA foreign_keys",
+        );
+        if (Number(after[0]?.foreign_keys ?? 1) === 0) {
+          disabledHere = true;
+        } else {
+          // Already inside an explicit user transaction — defer FK checks
+          await this.runDDL("PRAGMA defer_foreign_keys = ON");
+        }
+      }
+    } catch {
+      // Ignore PRAGMA errors on restricted SQLite engines
+    }
+
+    try {
+      await fn();
+      if (disabledHere) {
+        await this._assertForeignKeysValid("after table rebuild");
+      }
+    } finally {
+      if (disabledHere) {
+        try {
+          await this.runDDL("PRAGMA foreign_keys = ON");
+        } catch {
+          // Ignore restore errors
+        }
+      }
+    }
+  }
+
+  private async _assertForeignKeysValid(context?: string): Promise<void> {
+    const violations = await this.queryRows<{
+      table: string;
+      rowid: number;
+      parent: string;
+    }>("PRAGMA foreign_key_check");
+    if (violations.length > 0) {
+      const first = violations[0];
+      const suffix = context ? ` ${context}` : "";
+      throw new Error(
+        `FOREIGN KEY constraint failed${suffix} (table "${first.table}", rowid ${first.rowid}, parent "${first.parent}")`,
+      );
+    }
+  }
+
+  /**
+   * Parse a SQLite `CREATE TABLE` DDL string into top-level column definitions,
+   * table-level constraints, and trailing table options (`STRICT`, `WITHOUT ROWID`).
+   */
+  private _parseCreateTableDDL(tableSql: string): {
+    columns: Array<{ name: string; sql: string }>;
+    constraints: string[];
+    tableOptions: string;
+  } {
+    const openIdx = this._findTopLevelChar(tableSql, "(", 0);
+    if (openIdx === -1) {
+      throw new Error(`Invalid SQLite CREATE TABLE DDL: ${tableSql}`);
+    }
+
+    const closeIdx = this._findMatchingParen(tableSql, openIdx);
+    if (closeIdx === -1) {
+      throw new Error(`Unmatched parenthesis in SQLite DDL: ${tableSql}`);
+    }
+
+    const body = tableSql.slice(openIdx + 1, closeIdx);
+    const tableOptions = tableSql.slice(closeIdx + 1).trim();
+    const items = this._splitTopLevelComma(body);
+
+    const columns: Array<{ name: string; sql: string }> = [];
+    const constraints: string[] = [];
+
+    const tableConstraintKeywords = new Set([
+      "CONSTRAINT",
+      "PRIMARY",
+      "UNIQUE",
+      "CHECK",
+      "FOREIGN",
+    ]);
+
+    for (const rawItem of items) {
+      const item = rawItem.trim();
+      if (item.length === 0) continue;
+
+      const token = this._readLeadingToken(item);
+      if (!token) {
+        constraints.push(item);
+        continue;
+      }
+
+      if (
+        !token.quoted && tableConstraintKeywords.has(token.value.toUpperCase())
+      ) {
+        constraints.push(item);
+      } else {
+        columns.push({ name: token.value, sql: item });
+      }
+    }
+
+    return { columns, constraints, tableOptions };
+  }
+
+  private _isTableUniqueConstraint(constraintSql: string): boolean {
+    let rest = this._skipWhitespaceAndComments(constraintSql, 0);
+    const first = this._readLeadingToken(constraintSql.slice(rest));
+    if (!first) return false;
+
+    if (!first.quoted && first.value.toUpperCase() === "CONSTRAINT") {
+      rest += first.endIndex;
+      rest = this._skipWhitespaceAndComments(constraintSql, rest);
+      const nameTok = this._readLeadingToken(constraintSql.slice(rest));
+      if (!nameTok) return false;
+      rest += nameTok.endIndex;
+      rest = this._skipWhitespaceAndComments(constraintSql, rest);
+      const kwTok = this._readLeadingToken(constraintSql.slice(rest));
+      if (!kwTok || kwTok.quoted) return false;
+      return kwTok.value.toUpperCase() === "UNIQUE";
+    }
+
+    return !first.quoted && first.value.toUpperCase() === "UNIQUE";
+  }
+
+  private _skipWhitespaceAndComments(sql: string, start: number): number {
+    let i = start;
+    const len = sql.length;
+    while (i < len) {
+      if (/\s/.test(sql[i])) {
+        i++;
+      } else if (sql[i] === "-" && sql[i + 1] === "-") {
+        i += 2;
+        while (i < len && sql[i] !== "\n") i++;
+      } else if (sql[i] === "/" && sql[i + 1] === "*") {
+        i += 2;
+        while (i < len - 1 && !(sql[i] === "*" && sql[i + 1] === "/")) i++;
+        i = Math.min(i + 2, len);
+      } else {
+        break;
+      }
+    }
+    return i;
+  }
+
+  private _skipQuotedOrComment(sql: string, i: number): number {
+    const ch = sql[i];
+    const len = sql.length;
+    if (ch === "'" || ch === '"' || ch === "`") {
+      let j = i + 1;
+      while (j < len) {
+        if (sql[j] === ch) {
+          if (sql[j + 1] === ch) {
+            j += 2;
+            continue;
+          }
+          return j + 1;
+        }
+        j++;
+      }
+      return len;
+    }
+    if (ch === "[") {
+      const close = sql.indexOf("]", i + 1);
+      return close === -1 ? len : close + 1;
+    }
+    if (ch === "-" && sql[i + 1] === "-") {
+      const nl = sql.indexOf("\n", i + 2);
+      return nl === -1 ? len : nl + 1;
+    }
+    if (ch === "/" && sql[i + 1] === "*") {
+      const end = sql.indexOf("*/", i + 2);
+      return end === -1 ? len : end + 2;
+    }
+    return i;
+  }
+
+  private _findTopLevelChar(
+    sql: string,
+    target: string,
+    start: number,
+  ): number {
+    let i = start;
+    const len = sql.length;
+    while (i < len) {
+      const next = this._skipQuotedOrComment(sql, i);
+      if (next !== i) {
+        i = next;
+        continue;
+      }
+      if (sql[i] === target) return i;
+      i++;
+    }
+    return -1;
+  }
+
+  private _findMatchingParen(sql: string, openIdx: number): number {
+    let depth = 0;
+    let i = openIdx;
+    const len = sql.length;
+    while (i < len) {
+      const next = this._skipQuotedOrComment(sql, i);
+      if (next !== i) {
+        i = next;
+        continue;
+      }
+      if (sql[i] === "(") depth++;
+      else if (sql[i] === ")") {
+        depth--;
+        if (depth === 0) return i;
+      }
+      i++;
+    }
+    return -1;
+  }
+
+  private _splitTopLevelComma(body: string): string[] {
+    const parts: string[] = [];
+    let depth = 0;
+    let start = 0;
+    let i = 0;
+    const len = body.length;
+
+    while (i < len) {
+      const next = this._skipQuotedOrComment(body, i);
+      if (next !== i) {
+        i = next;
+        continue;
+      }
+      const ch = body[i];
+      if (ch === "(") {
+        depth++;
+      } else if (ch === ")") {
+        depth--;
+      } else if (ch === "," && depth === 0) {
+        parts.push(body.slice(start, i));
+        start = i + 1;
+      }
+      i++;
+    }
+    parts.push(body.slice(start));
+    return parts;
+  }
+
+  private _readLeadingToken(
+    sql: string,
+  ): { value: string; quoted: boolean; endIndex: number } | null {
+    const start = this._skipWhitespaceAndComments(sql, 0);
+    if (start >= sql.length) return null;
+
+    const ch = sql[start];
+    if (ch === '"' || ch === "`") {
+      let j = start + 1;
+      let val = "";
+      while (j < sql.length) {
+        if (sql[j] === ch) {
+          if (sql[j + 1] === ch) {
+            val += ch;
+            j += 2;
+            continue;
+          }
+          return { value: val, quoted: true, endIndex: j + 1 };
+        }
+        val += sql[j];
+        j++;
+      }
+      return { value: val, quoted: true, endIndex: sql.length };
+    }
+
+    if (ch === "[") {
+      const close = sql.indexOf("]", start + 1);
+      if (close === -1) {
+        return {
+          value: sql.slice(start + 1),
+          quoted: true,
+          endIndex: sql.length,
+        };
+      }
+      return {
+        value: sql.slice(start + 1, close),
+        quoted: true,
+        endIndex: close + 1,
+      };
+    }
+
+    const match = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(sql.slice(start));
+    if (!match) return null;
+    return {
+      value: match[0],
+      quoted: false,
+      endIndex: start + match[0].length,
+    };
   }
 
   // ==========================================================================

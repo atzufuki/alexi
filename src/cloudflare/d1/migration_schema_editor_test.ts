@@ -456,4 +456,126 @@ Deno.test("D1SchemaEditor & MigrationExecutor", async (t) => {
       }
     },
   );
+
+  await t.step(
+    "fix #542: alterField preserves NOT NULL & UNIQUE and alterUniqueTogether enforces composite uniqueness on D1",
+    async () => {
+      const d1 = new MockD1DB();
+      try {
+        const backend = new D1Backend({ database: d1, name: "d1-542" });
+
+        class AccountD1 extends Model {
+          id = new AutoField({ primaryKey: true });
+          email = new CharField({ maxLength: 100, unique: true });
+          tenant = new CharField({ maxLength: 50 });
+          handle = new CharField({ maxLength: 50 });
+
+          static objects = new Manager(AccountD1);
+          static override meta = { dbTable: "d1_accounts_542" };
+        }
+
+        class Mig1 extends Migration {
+          name = "d1app.0001_create_accounts";
+          override dependencies = [];
+          async forwards(schema: MigrationSchemaEditor): Promise<void> {
+            await schema.createModel(AccountD1);
+          }
+        }
+
+        class Mig2 extends Migration {
+          name = "d1app.0002_alter_email_and_unique_together";
+          override dependencies = ["d1app.0001_create_accounts"];
+          async forwards(schema: MigrationSchemaEditor): Promise<void> {
+            await schema.alterField(
+              AccountD1,
+              "email",
+              new CharField({ maxLength: 320, unique: true }),
+            );
+            await schema.alterUniqueTogether(
+              AccountD1,
+              [["tenant", "handle"]],
+              [],
+            );
+          }
+        }
+
+        const loader = new MigrationLoader();
+        loader.register(new Mig1(), "d1app");
+        loader.register(new Mig2(), "d1app");
+        const executor = new MigrationExecutor(backend, loader);
+
+        // Apply 0001 and insert seed row
+        const r1 = await executor.migrate({
+          to: "d1app.0001_create_accounts",
+          verbosity: 0,
+        });
+        assertEquals(r1[0].success, true, r1[0].error);
+
+        await backend.executeRaw(
+          `INSERT INTO "d1_accounts_542" ("email", "tenant", "handle") VALUES (?, ?, ?)`,
+          ["alice@example.com", "acme", "alice"],
+        );
+
+        // Apply 0002 (alterField with NOT NULL + UNIQUE + alterUniqueTogether)
+        const r2 = await executor.migrate({ verbosity: 0 });
+        assertEquals(r2.length, 1);
+        assertEquals(r2[0].success, true, r2[0].error);
+
+        // New valid inserts must succeed (deprecated column must NOT block inserts)
+        await backend.executeRaw(
+          `INSERT INTO "d1_accounts_542" ("email", "tenant", "handle") VALUES (?, ?, ?)`,
+          ["bob@example.com", "acme", "bob"],
+        );
+        await backend.executeRaw(
+          `INSERT INTO "d1_accounts_542" ("email", "tenant", "handle") VALUES (?, ?, ?)`,
+          ["carol@example.com", "beta", "alice"],
+        );
+
+        // Duplicate email must be rejected (UNIQUE preserved)
+        await assertRejects(
+          () =>
+            backend.executeRaw(
+              `INSERT INTO "d1_accounts_542" ("email", "tenant", "handle") VALUES (?, ?, ?)`,
+              ["alice@example.com", "gamma", "alice2"],
+            ),
+          Error,
+        );
+
+        // NULL email must be rejected (NOT NULL preserved)
+        await assertRejects(
+          () =>
+            backend.executeRaw(
+              `INSERT INTO "d1_accounts_542" ("email", "tenant", "handle") VALUES (?, ?, ?)`,
+              [null, "gamma", "nulluser"],
+            ),
+          Error,
+        );
+
+        // Duplicate (tenant, handle) must be rejected (uniqueTogether enforced)
+        await assertRejects(
+          () =>
+            backend.executeRaw(
+              `INSERT INTO "d1_accounts_542" ("email", "tenant", "handle") VALUES (?, ?, ?)`,
+              ["dup@example.com", "acme", "alice"],
+            ),
+          Error,
+        );
+
+        // Rollback 0002 removes uniqueTogether cleanly
+        const bwd = await executor.migrate({
+          to: "d1app.0001_create_accounts",
+          verbosity: 0,
+        });
+        assertEquals(bwd[0].success, true, bwd[0].error);
+
+        // Duplicate (tenant, handle) is now allowed after rollback
+        await backend.executeRaw(
+          `INSERT INTO "d1_accounts_542" ("email", "tenant", "handle") VALUES (?, ?, ?)`,
+          ["dup2@example.com", "acme", "alice"],
+        );
+      } finally {
+        d1.close();
+      }
+    },
+  );
 });

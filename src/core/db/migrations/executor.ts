@@ -7,7 +7,11 @@
  * @module
  */
 
-import type { Migration, MigrationOptions } from "./migration.ts";
+import {
+  DataMigration,
+  type Migration,
+  type MigrationOptions,
+} from "./migration.ts";
 import type { LoadedMigration, MigrationLoader } from "./loader.ts";
 import {
   type IBackendSchemaEditor,
@@ -407,6 +411,10 @@ export class MigrationExecutor {
         const runWork = async (): Promise<void> => {
           await migration.forwards(schemaEditor);
 
+          // Verify any deferred/suspended constraints (e.g. SQLite FK check)
+          // before committing or recording the migration as applied.
+          await schemaEditor.checkConstraints();
+
           // Record deprecations
           const deprecations = schemaEditor.getDeprecations();
           if (deprecations.length > 0) {
@@ -417,14 +425,26 @@ export class MigrationExecutor {
           await this._recorder.recordApplied(fullName, loaded.appLabel);
         };
 
-        if (useTx) {
-          // Ensure tracking tables exist outside the migration transaction so
-          // a rollback does not drop the tracking table itself.
-          await this._recorder.ensureTable();
-          await this._deprecationRecorder.ensureTable();
-          await this._backend.atomic(runWork);
-        } else {
-          await runWork();
+        const suspendConstraints = !(migration instanceof DataMigration);
+        if (suspendConstraints) {
+          await schemaEditor.beginMigration();
+        }
+        let succeeded = false;
+        try {
+          if (useTx) {
+            // Ensure tracking tables exist outside the migration transaction so
+            // a rollback does not drop the tracking table itself.
+            await this._recorder.ensureTable();
+            await this._deprecationRecorder.ensureTable();
+            await this._backend.atomic(runWork);
+          } else {
+            await runWork();
+          }
+          succeeded = true;
+        } finally {
+          if (suspendConstraints) {
+            await schemaEditor.endMigration(succeeded);
+          }
         }
       }
 
@@ -524,6 +544,10 @@ export class MigrationExecutor {
             await schemaEditor.autoReverse(log);
           }
 
+          // Verify any deferred/suspended constraints (e.g. SQLite FK check)
+          // before committing or recording the migration as unapplied.
+          await schemaEditor.checkConstraints();
+
           // Record deprecations produced by backwards() / autoReverse()
           const deprecations = schemaEditor.getDeprecations();
           if (deprecations.length > 0) {
@@ -534,12 +558,24 @@ export class MigrationExecutor {
           await this._recorder.recordUnapplied(fullName);
         };
 
-        if (useTx) {
-          await this._recorder.ensureTable();
-          await this._deprecationRecorder.ensureTable();
-          await this._backend.atomic(runWork);
-        } else {
-          await runWork();
+        const suspendConstraints = !(migration instanceof DataMigration);
+        if (suspendConstraints) {
+          await schemaEditor.beginMigration();
+        }
+        let succeeded = false;
+        try {
+          if (useTx) {
+            await this._recorder.ensureTable();
+            await this._deprecationRecorder.ensureTable();
+            await this._backend.atomic(runWork);
+          } else {
+            await runWork();
+          }
+          succeeded = true;
+        } finally {
+          if (suspendConstraints) {
+            await schemaEditor.endMigration(succeeded);
+          }
         }
       }
 

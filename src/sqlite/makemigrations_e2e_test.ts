@@ -27,6 +27,8 @@
 import {
   assertEquals,
   assertExists,
+  assertFalse,
+  assertRejects,
   assertStringIncludes,
 } from "jsr:@std/assert@1";
 import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
@@ -44,7 +46,12 @@ import {
   type ModelMeta,
   OnDelete,
 } from "@alexi/core/db";
-import { MigrationExecutor, MigrationLoader } from "@alexi/core/db/migrations";
+import {
+  generateMigrationFile,
+  MigrationExecutor,
+  MigrationLoader,
+  ProjectState,
+} from "@alexi/core/db/migrations";
 import { MakemigrationsCommand } from "@alexi/core/management";
 
 // ============================================================================
@@ -374,4 +381,200 @@ Deno.test("makemigrations E2E (DenoKV :memory:): generate -> deno check -> migra
     path: ":memory:",
   });
   await runFullMakemigrationsLifecycle(backend, "denokv");
+});
+
+Deno.test("makemigrations E2E (SQLite :memory:, fix #542): uniqueTogether changes generate runnable alterUniqueTogether, enforce constraints, pass --check, and reverse cleanly", async () => {
+  class TenantV1 extends Model {
+    static override meta: ModelMeta = { dbTable: "e2e_ut_tenants" };
+    id = new AutoField({ primaryKey: true });
+    name = new CharField({ maxLength: 100 });
+    static objects = new Manager(TenantV1);
+  }
+  Object.defineProperty(TenantV1, "name", { value: "Tenant" });
+
+  class DocV1 extends Model {
+    static override meta: ModelMeta = { dbTable: "e2e_ut_docs" };
+    id = new AutoField({ primaryKey: true });
+    tenant = new ForeignKey<TenantV1>(TenantV1, { onDelete: OnDelete.CASCADE });
+    slug = new CharField({ maxLength: 100 });
+    static objects = new Manager(DocV1);
+  }
+  Object.defineProperty(DocV1, "name", { value: "Doc" });
+
+  class DocV2 extends Model {
+    static override meta: ModelMeta = {
+      dbTable: "e2e_ut_docs",
+      uniqueTogether: [["tenant", "slug"]],
+    };
+    id = new AutoField({ primaryKey: true });
+    tenant = new ForeignKey<TenantV1>(TenantV1, { onDelete: OnDelete.CASCADE });
+    slug = new CharField({ maxLength: 100 });
+    static objects = new Manager(DocV2);
+  }
+  Object.defineProperty(DocV2, "name", { value: "Doc" });
+
+  const backend = new SQLiteBackend({ path: ":memory:" });
+  const tmpDir = await Deno.makeTempDir({ prefix: "alexi_ut_e2e_" });
+
+  try {
+    await backend.connect();
+
+    // 1. Initial migration without uniqueTogether
+    const g1 = await runMakemigrations({
+      app: "docs",
+      models: [TenantV1, DocV1],
+      migrationsDir: tmpDir,
+    });
+    assertEquals(g1.exitCode, 0, g1.output);
+
+    // 2. Evolve DocV1 -> DocV2 adding uniqueTogether
+    const g2 = await runMakemigrations({
+      app: "docs",
+      models: [TenantV1, DocV2],
+      migrationsDir: tmpDir,
+      name: "add_unique_together",
+    });
+    assertEquals(g2.exitCode, 0, g2.output);
+
+    const mig2Path = `${tmpDir}/docs/migrations/0002_add_unique_together.ts`;
+    const mig2Src = await Deno.readTextFile(mig2Path);
+    assertFalse(mig2Src.includes("// TODO: Update uniqueTogether"));
+    assertStringIncludes(
+      mig2Src,
+      'await schema.alterUniqueTogether(Doc, [["tenant","slug"]], []);',
+    );
+    await assertDenoCheckPasses(mig2Path);
+
+    // 3. Apply migrations & verify SQLite enforces composite uniqueness
+    const loader = new MigrationLoader();
+    await loader.loadFromDirectory(tmpDir);
+    const executor = new MigrationExecutor(backend, loader);
+    const applied = await executor.migrate({ verbosity: 0 });
+    assertEquals(applied.length, 2);
+    assertEquals(applied.every((r) => r.success), true);
+
+    const tenant = await TenantV1.objects.using(backend).create({
+      name: "Acme",
+    });
+    await DocV2.objects.using(backend).create({
+      tenant: tenant.id.get(),
+      slug: "readme",
+    });
+
+    // Duplicate (tenant, slug) MUST be rejected
+    await assertRejects(
+      () =>
+        DocV2.objects.using(backend).create({
+          tenant: tenant.id.get(),
+          slug: "readme",
+        }),
+      Error,
+    );
+
+    // 4. makemigrations --check must report 0 changes (state replay updated uniqueTogether)
+    const chk = await runMakemigrations({
+      app: "docs",
+      models: [TenantV1, DocV2],
+      migrationsDir: tmpDir,
+      check: true,
+    });
+    assertEquals(chk.exitCode, 0, chk.output);
+    assertStringIncludes(chk.output, "No changes detected.");
+
+    // 5. Evolve back to DocV1 (removing uniqueTogether) & verify duplicates are now permitted
+    const g3 = await runMakemigrations({
+      app: "docs",
+      models: [TenantV1, DocV1],
+      migrationsDir: tmpDir,
+      name: "remove_unique_together",
+    });
+    assertEquals(g3.exitCode, 0, g3.output);
+
+    const loader3 = new MigrationLoader();
+    await loader3.loadFromDirectory(tmpDir);
+    const executor3 = new MigrationExecutor(backend, loader3);
+    const applied3 = await executor3.migrate({ verbosity: 0 });
+    assertEquals(applied3.length, 1);
+    assertEquals(applied3[0].success, true, applied3[0].error);
+
+    // Duplicate (tenant, slug) is now allowed after removing uniqueTogether
+    await DocV1.objects.using(backend).create({
+      tenant: tenant.id.get(),
+      slug: "readme",
+    });
+
+    const chk3 = await runMakemigrations({
+      app: "docs",
+      models: [TenantV1, DocV1],
+      migrationsDir: tmpDir,
+      check: true,
+    });
+    assertEquals(chk3.exitCode, 0, chk3.output);
+    assertStringIncludes(chk3.output, "No changes detected.");
+  } finally {
+    await backend.disconnect();
+    await Deno.remove(tmpDir, { recursive: true });
+  }
+});
+
+Deno.test("makemigrations E2E (SQLite :memory:, fix #542): generated migration with unimplemented rename_field fails loudly and is NOT recorded as applied", async () => {
+  class Widget extends Model {
+    static override meta: ModelMeta = { dbTable: "e2e_widgets" };
+    id = new AutoField({ primaryKey: true });
+    label = new CharField({ maxLength: 100 });
+    static objects = new Manager(Widget);
+  }
+
+  const backend = new SQLiteBackend({ path: ":memory:" });
+  const tmpDir = await Deno.makeTempDir({ prefix: "alexi_rename_fail_" });
+
+  try {
+    await backend.connect();
+
+    const toState = ProjectState.fromModels(new Map([["shop", [Widget]]]));
+    const code = generateMigrationFile({
+      appLabel: "shop",
+      migrationName: "0001_rename_widget_field",
+      changes: [
+        {
+          type: "rename_field",
+          appLabel: "shop",
+          modelName: "Widget",
+          oldFieldName: "name",
+          newFieldName: "label",
+        },
+      ],
+      toState,
+    });
+
+    const migDir = `${tmpDir}/shop/migrations`;
+    await Deno.mkdir(migDir, { recursive: true });
+    const migPath = `${migDir}/0001_rename_widget_field.ts`;
+    await Deno.writeTextFile(migPath, code);
+    await assertDenoCheckPasses(migPath);
+
+    const loader = new MigrationLoader();
+    await loader.loadFromDirectory(tmpDir);
+    const executor = new MigrationExecutor(backend, loader);
+
+    const results = await executor.migrate({ verbosity: 0 });
+    assertEquals(results.length, 1);
+    assertEquals(
+      results[0].success,
+      false,
+      "Unimplemented rename_field migration must fail instead of silently succeeding",
+    );
+    assertStringIncludes(
+      results[0].error ?? "",
+      "Unimplemented migration operation",
+    );
+
+    // Must NOT be recorded as applied
+    const appliedMigrations = await executor.getRecorder()
+      .getAppliedMigrations();
+    assertEquals(appliedMigrations.length, 0);
+  } finally {
+    await backend.disconnect();
+    await Deno.remove(tmpDir, { recursive: true });
+  }
 });

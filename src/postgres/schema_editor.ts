@@ -288,13 +288,16 @@ export class PostgresSchemaEditor
     fieldName: string,
     fieldType: string,
     field: unknown,
+    explicitColumnName?: string,
+    stagingRelaxed = false,
   ): string | null {
     if (fieldType === "ManyToManyField") {
       return null;
     }
 
     const options = getFieldOptions(field);
-    let columnName = (options.dbColumn as string | undefined) ?? fieldName;
+    let columnName = explicitColumnName ??
+      (options.dbColumn as string | undefined) ?? fieldName;
     let sqlType = FIELD_TYPE_MAP[fieldType];
 
     if (!sqlType) {
@@ -303,13 +306,14 @@ export class PostgresSchemaEditor
 
     // Handle ForeignKey / OneToOneField column naming & PK type matching
     if (fieldType === "ForeignKey" || fieldType === "OneToOneField") {
-      columnName = (options.dbColumn as string | undefined) ??
+      columnName = explicitColumnName ??
+        (options.dbColumn as string | undefined) ??
         `${fieldName}_id`;
       const pkInfo = this.getRelatedPkInfo(
         options.relatedModel,
         options.toField as string | undefined,
       );
-      sqlType = fieldType === "OneToOneField"
+      sqlType = fieldType === "OneToOneField" && !stagingRelaxed
         ? `${pkInfo.sqlType} UNIQUE`
         : pkInfo.sqlType;
     }
@@ -334,17 +338,20 @@ export class PostgresSchemaEditor
     const parts: string[] = [this.quote(columnName), sqlType];
 
     // PRIMARY KEY (for non-AutoField primary keys like UUIDField, CharField)
-    if (options.primaryKey && !sqlType.includes("PRIMARY KEY")) {
+    if (
+      !stagingRelaxed && options.primaryKey && !sqlType.includes("PRIMARY KEY")
+    ) {
       parts.push("PRIMARY KEY");
     }
 
     // NOT NULL
-    if (options.null === false && !options.primaryKey) {
+    if (!stagingRelaxed && options.null === false && !options.primaryKey) {
       parts.push("NOT NULL");
     }
 
     // UNIQUE
     if (
+      !stagingRelaxed &&
       options.unique &&
       !options.primaryKey &&
       !fieldType.includes("AutoField") &&
@@ -873,6 +880,312 @@ export class PostgresSchemaEditor
         this.qualifiedTable(tableName)
       } DROP CONSTRAINT IF EXISTS ${this.quote(constraintName)}`,
     );
+  }
+
+  /**
+   * Alter a column using the safe deprecation staging pattern while:
+   * 1. Relaxing `NOT NULL` and single-column `UNIQUE` constraints on the
+   *    deprecated column so subsequent inserts are never blocked.
+   * 2. Restoring `NOT NULL` and `UNIQUE` constraints on the replacement column
+   *    after copying data.
+   */
+  async alterFieldWithDeprecation(
+    tableName: string,
+    columnName: string,
+    deprecatedName: string,
+    newField: AnyField,
+    transform?: string,
+  ): Promise<void> {
+    const fieldType = getFieldType(newField);
+    if (!fieldType) {
+      throw new Error(`Cannot determine type for field "${columnName}"`);
+    }
+
+    const options = getFieldOptions(newField);
+    const wantsNotNull = options.null === false && !options.primaryKey;
+    const wantsUnique = (Boolean(options.unique) ||
+      fieldType === "OneToOneField") &&
+      !options.primaryKey &&
+      !fieldType.includes("AutoField");
+    const tempName = `_temp_${columnName}`;
+
+    // Step 1: Add nullable, non-unique staging column
+    const tempColDef = this.buildColumnDefinition(
+      columnName,
+      fieldType,
+      newField,
+      tempName,
+      true,
+    );
+    if (!tempColDef) {
+      throw new Error(`Cannot build column definition for field ${columnName}`);
+    }
+    await this.execute(
+      `ALTER TABLE ${this.qualifiedTable(tableName)} ADD COLUMN ${tempColDef}`,
+    );
+
+    // Step 2: Copy data into staging column
+    const defaultSql = wantsNotNull &&
+        options.default !== undefined &&
+        options.default !== null
+      ? this.formatDefault(options.default, fieldType)
+      : null;
+    const copyExpr = transform ??
+      (defaultSql !== null
+        ? `COALESCE(${this.quote(columnName)}, ${defaultSql})`
+        : undefined);
+    await this.copyColumnData(tableName, columnName, tempName, copyExpr);
+
+    // Step 3: Deprecate old column and drop its blocking NOT NULL / UNIQUE constraints
+    if (await this.columnExists(tableName, deprecatedName)) {
+      await this.dropColumn(tableName, deprecatedName);
+    }
+    await this.renameColumn(tableName, columnName, deprecatedName);
+    await this.execute(
+      `ALTER TABLE ${this.qualifiedTable(tableName)} ALTER COLUMN ${
+        this.quote(deprecatedName)
+      } DROP NOT NULL`,
+    );
+    await this._dropSingleColumnUniqueConstraints(
+      tableName,
+      deprecatedName,
+      columnName,
+    );
+
+    // Step 4: Rename staging column to original name
+    await this.renameColumn(tableName, tempName, columnName);
+
+    // Step 5: Restore requested NOT NULL and UNIQUE constraints
+    if (wantsNotNull) {
+      await this.execute(
+        `ALTER TABLE ${this.qualifiedTable(tableName)} ALTER COLUMN ${
+          this.quote(columnName)
+        } SET NOT NULL`,
+      );
+    }
+
+    if (wantsUnique) {
+      const constraintName = `uniq_${tableName}_${columnName}`;
+      await this.dropConstraint(tableName, constraintName);
+      await this.execute(
+        `ALTER TABLE ${this.qualifiedTable(tableName)} ADD CONSTRAINT ${
+          this.quote(constraintName)
+        } UNIQUE (${this.quote(columnName)})`,
+      );
+    }
+  }
+
+  /**
+   * Reverse {@link alterFieldWithDeprecation} by swapping the altered column
+   * back with its deprecated slot and relaxing constraints on the parked
+   * deprecated column so inserts and cleanup remain unblocked.
+   */
+  async reverseAlterFieldWithDeprecation(
+    tableName: string,
+    columnName: string,
+    deprecatedName: string,
+  ): Promise<void> {
+    const bwdTempName = `_bwd_${columnName}`;
+
+    // Preserve values for rows inserted after the forward migration ran
+    // (their deprecated slot is NULL while columnName holds a non-NULL value).
+    // Guard against parse/bind-time type mismatch errors (e.g. INTEGER -> VARCHAR)
+    // by checking whether any rows actually need backfilling first, and casting
+    // explicitly when the two column types differ.
+    if (!this._dryRun) {
+      const checkResult = await this._pool.query(
+        `SELECT EXISTS (
+          SELECT 1 FROM ${this.qualifiedTable(tableName)}
+          WHERE ${this.quote(deprecatedName)} IS NULL
+            AND ${this.quote(columnName)} IS NOT NULL
+        ) AS needs_backfill`,
+      );
+      const needsBackfill = Boolean(checkResult.rows[0]?.needs_backfill);
+
+      if (needsBackfill) {
+        const typeResult = await this._pool.query(
+          `SELECT a.attname AS name, format_type(a.atttypid, a.atttypmod) AS formatted_type
+           FROM pg_attribute a
+           JOIN pg_class t ON t.oid = a.attrelid
+           JOIN pg_namespace n ON n.oid = t.relnamespace
+           WHERE n.nspname = $1
+             AND t.relname = $2
+             AND a.attname IN ($3, $4)
+             AND a.attnum > 0
+             AND NOT a.attisdropped`,
+          [this._schema, tableName, deprecatedName, columnName],
+        );
+
+        const typesByName = new Map<string, string>();
+        for (
+          const row of typeResult.rows as Array<{
+            name?: string;
+            formatted_type?: string;
+          }>
+        ) {
+          if (row.name && row.formatted_type) {
+            typesByName.set(row.name, row.formatted_type);
+          }
+        }
+
+        const depType = typesByName.get(deprecatedName);
+        const colType = typesByName.get(columnName);
+        const valueExpr = depType && colType && depType !== colType
+          ? `CAST(${this.quote(columnName)} AS ${depType})`
+          : this.quote(columnName);
+
+        try {
+          await this.execute(
+            `UPDATE ${this.qualifiedTable(tableName)} SET ${
+              this.quote(deprecatedName)
+            } = ${valueExpr} WHERE ${this.quote(deprecatedName)} IS NULL AND ${
+              this.quote(columnName)
+            } IS NOT NULL`,
+          );
+        } catch (err) {
+          const detail = err instanceof Error ? err.message : String(err);
+          throw new Error(
+            `Cannot rollback alterField on "${tableName}"."${columnName}": ` +
+              `failed to backfill post-migration rows from ${
+                colType ?? "current column"
+              } into ${
+                depType ?? "deprecated column"
+              } ("${deprecatedName}"): ${detail}`,
+          );
+        }
+      }
+    }
+
+    await this.renameColumn(tableName, columnName, bwdTempName);
+    await this.execute(
+      `ALTER TABLE ${this.qualifiedTable(tableName)} ALTER COLUMN ${
+        this.quote(bwdTempName)
+      } DROP NOT NULL`,
+    );
+    await this._dropSingleColumnUniqueConstraints(
+      tableName,
+      bwdTempName,
+      columnName,
+    );
+    await this.renameColumn(tableName, deprecatedName, columnName);
+    await this.renameColumn(tableName, bwdTempName, deprecatedName);
+  }
+
+  /**
+   * Update multi-column `UNIQUE` (`uniqueTogether`) constraints on a table.
+   */
+  async alterUniqueTogether(
+    tableName: string,
+    oldUniqueTogether: string[][],
+    newUniqueTogether: string[][],
+  ): Promise<void> {
+    const keyOf = (cols: string[]): string => [...cols].sort().join("\0");
+    const oldMap = new Map(
+      oldUniqueTogether
+        .filter((t) => t.length > 0)
+        .map((cols) => [keyOf(cols), cols]),
+    );
+    const newMap = new Map(
+      newUniqueTogether
+        .filter((t) => t.length > 0)
+        .map((cols) => [keyOf(cols), cols]),
+    );
+
+    // Drop removed uniqueTogether constraints
+    for (const [key, cols] of oldMap) {
+      if (!newMap.has(key)) {
+        await this._dropUniqueConstraintForColumns(tableName, cols);
+      }
+    }
+
+    // Add newly introduced uniqueTogether constraints
+    for (const [key, cols] of newMap) {
+      if (!oldMap.has(key)) {
+        const constraintName = `uniq_${tableName}_${cols.join("_")}`;
+        const quotedCols = cols.map((c) => this.quote(c)).join(", ");
+        await this.execute(
+          `ALTER TABLE ${this.qualifiedTable(tableName)} ADD CONSTRAINT ${
+            this.quote(constraintName)
+          } UNIQUE (${quotedCols})`,
+        );
+      }
+    }
+  }
+
+  private async _dropSingleColumnUniqueConstraints(
+    tableName: string,
+    currentColumnName: string,
+    originalColumnName: string,
+  ): Promise<void> {
+    if (this._dryRun) {
+      await this.dropConstraint(
+        tableName,
+        `${tableName}_${originalColumnName}_key`,
+      );
+      await this.dropConstraint(
+        tableName,
+        `uniq_${tableName}_${originalColumnName}`,
+      );
+      return;
+    }
+
+    const result = await this._pool.query(
+      `SELECT c.conname
+       FROM pg_constraint c
+       JOIN pg_class t ON t.oid = c.conrelid
+       JOIN pg_namespace n ON n.oid = t.relnamespace
+       JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(c.conkey)
+       WHERE n.nspname = $1
+         AND t.relname = $2
+         AND c.contype = 'u'
+         AND array_length(c.conkey, 1) = 1
+         AND a.attname = $3`,
+      [this._schema, tableName, currentColumnName],
+    );
+
+    for (const row of result.rows as Array<{ conname: string }>) {
+      await this.dropConstraint(tableName, row.conname);
+    }
+  }
+
+  private async _dropUniqueConstraintForColumns(
+    tableName: string,
+    columns: string[],
+  ): Promise<void> {
+    if (this._dryRun) {
+      await this.dropConstraint(
+        tableName,
+        `uniq_${tableName}_${columns.join("_")}`,
+      );
+      await this.dropConstraint(
+        tableName,
+        `${tableName}_${columns.join("_")}_key`,
+      );
+      return;
+    }
+
+    const targetKey = [...columns].sort().join("\0");
+    const result = await this._pool.query(
+      `SELECT c.conname, array_agg(a.attname::text ORDER BY a.attnum) AS cols
+       FROM pg_constraint c
+       JOIN pg_class t ON t.oid = c.conrelid
+       JOIN pg_namespace n ON n.oid = t.relnamespace
+       JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(c.conkey)
+       WHERE n.nspname = $1
+         AND t.relname = $2
+         AND c.contype = 'u'
+       GROUP BY c.conname`,
+      [this._schema, tableName],
+    );
+
+    for (
+      const row of result.rows as Array<{ conname: string; cols: string[] }>
+    ) {
+      const rowCols = Array.isArray(row.cols) ? row.cols : [];
+      if ([...rowCols].sort().join("\0") === targetKey) {
+        await this.dropConstraint(tableName, row.conname);
+      }
+    }
   }
 
   // ==========================================================================

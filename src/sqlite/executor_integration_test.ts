@@ -20,7 +20,7 @@
  * @module
  */
 
-import { assertEquals, assertExists } from "jsr:@std/assert@1";
+import { assertEquals, assertExists, assertRejects } from "jsr:@std/assert@1";
 import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
 import { SQLiteBackend } from "./mod.ts";
 import {
@@ -1201,6 +1201,749 @@ Deno.test({
       );
     } finally {
       await backend.disconnect();
+    }
+  },
+});
+
+// ============================================================================
+// Fix #542 — alterField preserves NOT NULL & UNIQUE, deprecated col doesn't
+// block inserts, parent table rebuild preserves CASCADE children, and
+// alterUniqueTogether enforces/updates/reverses composite UNIQUE constraints
+// ============================================================================
+
+Deno.test({
+  name:
+    "SQLite (fix #542): alterField preserves NOT NULL and UNIQUE, allows new inserts, rejects duplicates/nulls, and cleans up",
+  async fn() {
+    class AccountModel extends Model {
+      id = new AutoField({ primaryKey: true });
+      email = new CharField({ maxLength: 100, unique: true });
+      name = new CharField({ maxLength: 100 });
+
+      static objects = new Manager(AccountModel);
+      static override meta = { dbTable: "accounts_542" };
+    }
+
+    class Mig0001CreateAccounts extends Migration {
+      name = "myapp.0001_create_accounts";
+      override dependencies = [];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.createModel(AccountModel);
+      }
+    }
+
+    class Mig0002AlterEmail extends Migration {
+      name = "myapp.0002_alter_email";
+      override dependencies = ["myapp.0001_create_accounts"];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.alterField(
+          AccountModel,
+          "email",
+          new CharField({ maxLength: 320, unique: true }),
+        );
+      }
+    }
+
+    const backend = new SQLiteBackend({ path: ":memory:" });
+    await backend.connect();
+
+    const loader = buildLoader(
+      new Mig0001CreateAccounts(),
+      new Mig0002AlterEmail(),
+    );
+    const executor = silentExecutor(new MigrationExecutor(backend, loader));
+
+    try {
+      // Apply 0001 and populate with an existing row
+      const r1 = await executor.migrate({
+        to: "myapp.0001_create_accounts",
+        verbosity: 0,
+      });
+      assertEquals(r1[0].success, true, r1[0].error);
+
+      await AccountModel.objects.using(backend).create({
+        email: "alice@example.com",
+        name: "Alice",
+      });
+
+      // Apply 0002 (alterField with NOT NULL + UNIQUE)
+      const r2 = await executor.migrate({ verbosity: 0 });
+      assertEquals(r2.length, 1);
+      assertEquals(r2[0].success, true, r2[0].error);
+
+      // Existing data must survive in both email and _deprecated_0002_email
+      const db = (backend as unknown as {
+        db: {
+          prepare: (sql: string) => {
+            all: () => Array<Record<string, unknown>>;
+            run: (...args: unknown[]) => void;
+          };
+        };
+      }).db;
+
+      const cols = db.prepare(`PRAGMA table_info("accounts_542")`).all();
+      const emailCol = cols.find((c) => c.name === "email");
+      const depCol = cols.find((c) =>
+        typeof c.name === "string" &&
+        c.name.startsWith("_deprecated_") &&
+        c.name.endsWith("_email")
+      );
+      assertExists(emailCol);
+      assertExists(depCol);
+      assertEquals(
+        emailCol.notnull,
+        1,
+        "Altered email column must remain NOT NULL",
+      );
+      assertEquals(
+        depCol.notnull,
+        0,
+        "Deprecated column must be nullable so it never blocks new inserts",
+      );
+
+      // New valid inserts via ORM must succeed (even multiple inserts!)
+      const bob = await AccountModel.objects.using(backend).create({
+        email: "bob@example.com",
+        name: "Bob",
+      });
+      const carol = await AccountModel.objects.using(backend).create({
+        email: "carol@example.com",
+        name: "Carol",
+      });
+      assertExists(bob.id.get());
+      assertExists(carol.id.get());
+
+      // Duplicate email must be rejected (UNIQUE preserved)
+      await assertRejects(
+        () =>
+          AccountModel.objects.using(backend).create({
+            email: "alice@example.com",
+            name: "Duplicate Alice",
+          }),
+        Error,
+      );
+
+      // NULL email must be rejected (NOT NULL preserved)
+      let nullRejected = false;
+      try {
+        db.prepare(
+          `INSERT INTO "accounts_542" ("email", "name") VALUES (NULL, 'NullUser')`,
+        )
+          .run();
+      } catch {
+        nullRejected = true;
+      }
+      assertEquals(nullRejected, true, "NULL email must be rejected");
+
+      // Rollback + re-apply via testMode round-trip must succeed cleanly
+      const bwd = await executor.migrate({
+        to: "myapp.0001_create_accounts",
+        verbosity: 0,
+      });
+      assertEquals(bwd[0].success, true, bwd[0].error);
+
+      const reapply = await executor.migrate({
+        verbosity: 0,
+        testMode: true,
+      });
+      assertEquals(
+        reapply.every((r) => r.success),
+        true,
+        `Re-apply testMode failed: ${JSON.stringify(reapply)}`,
+      );
+
+      // Cleanup must be able to drop the deprecated column without UNIQUE errors
+      await executor.cleanup({ minAgeDays: 0, verbosity: 0 });
+      const colsAfterCleanup = db.prepare(`PRAGMA table_info("accounts_542")`)
+        .all();
+      assertEquals(
+        colsAfterCleanup.some((c) =>
+          typeof c.name === "string" &&
+          c.name.startsWith("_deprecated_") &&
+          c.name.endsWith("_email")
+        ),
+        false,
+        "Deprecated column must be dropped cleanly by cleanup()",
+      );
+    } finally {
+      await backend.disconnect();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "SQLite (fix #542): alterField on parent table with ON DELETE CASCADE children preserves child rows and restores PRAGMA foreign_keys",
+  async fn() {
+    class Org542 extends Model {
+      id = new AutoField({ primaryKey: true });
+      slug = new CharField({ maxLength: 60, unique: true });
+
+      static objects = new Manager(Org542);
+      static override meta = { dbTable: "orgs_542" };
+    }
+
+    class Member542 extends Model {
+      id = new AutoField({ primaryKey: true });
+      name = new CharField({ maxLength: 100 });
+      org = new ForeignKey<Org542>(Org542, { onDelete: OnDelete.CASCADE });
+
+      static objects = new Manager(Member542);
+      static override meta = { dbTable: "members_542" };
+    }
+
+    class Mig0001 extends Migration {
+      name = "myapp.0001_init";
+      override dependencies = [];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.createModel(Org542);
+        await schema.createModel(Member542);
+      }
+    }
+
+    class Mig0002 extends Migration {
+      name = "myapp.0002_alter_org_slug";
+      override dependencies = ["myapp.0001_init"];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.alterField(
+          Org542,
+          "slug",
+          new CharField({ maxLength: 120, unique: true }),
+        );
+      }
+    }
+
+    const backend = new SQLiteBackend({ path: ":memory:" });
+    await backend.connect();
+
+    const loader = buildLoader(new Mig0001(), new Mig0002());
+    const executor = silentExecutor(new MigrationExecutor(backend, loader));
+
+    try {
+      await executor.migrate({ to: "myapp.0001_init", verbosity: 0 });
+
+      const org = await Org542.objects.using(backend).create({ slug: "acme" });
+      await Member542.objects.using(backend).create({
+        name: "Alice",
+        org: org.id.get(),
+      });
+
+      const r2 = await executor.migrate({ verbosity: 0 });
+      assertEquals(r2[0].success, true, r2[0].error);
+
+      // Child row must NOT have been cascade-deleted during parent table rebuild
+      const members = await Member542.objects.using(backend).all().fetch();
+      assertEquals(
+        members.length(),
+        1,
+        "Child rows must be preserved when rebuilding parent table",
+      );
+
+      // PRAGMA foreign_keys must still be ON after migration
+      const db = (backend as unknown as {
+        db: {
+          prepare: (
+            sql: string,
+          ) => { all: () => Array<{ foreign_keys: number }> };
+        };
+      }).db;
+      const fkRows = db.prepare("PRAGMA foreign_keys").all();
+      assertEquals(fkRows[0]?.foreign_keys, 1);
+    } finally {
+      await backend.disconnect();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "SQLite (fix #542): alterField relaxing NOT NULL + UNIQUE allows nulls and duplicates, and failed constraint tightens roll back atomically",
+  async fn() {
+    class Profile542 extends Model {
+      id = new AutoField({ primaryKey: true });
+      handle = new CharField({ maxLength: 50, unique: true });
+
+      static objects = new Manager(Profile542);
+      static override meta = { dbTable: "profiles_542" };
+    }
+
+    class Mig0001 extends Migration {
+      name = "myapp.0001_init";
+      override dependencies = [];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.createModel(Profile542);
+      }
+    }
+
+    class Mig0002Relax extends Migration {
+      name = "myapp.0002_relax_handle";
+      override dependencies = ["myapp.0001_init"];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.alterField(
+          Profile542,
+          "handle",
+          new CharField({ maxLength: 50, null: true, unique: false }),
+        );
+      }
+    }
+
+    class Mig0003Tighten extends Migration {
+      name = "myapp.0003_tighten_handle";
+      override dependencies = ["myapp.0002_relax_handle"];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.alterField(
+          Profile542,
+          "handle",
+          new CharField({ maxLength: 50, null: false, unique: true }),
+        );
+      }
+    }
+
+    const backend = new SQLiteBackend({ path: ":memory:" });
+    await backend.connect();
+
+    const loader = buildLoader(
+      new Mig0001(),
+      new Mig0002Relax(),
+      new Mig0003Tighten(),
+    );
+    const executor = silentExecutor(new MigrationExecutor(backend, loader));
+
+    try {
+      await executor.migrate({ to: "myapp.0002_relax_handle", verbosity: 0 });
+
+      // Now duplicates and NULLs must be allowed
+      const db = (backend as unknown as {
+        db: {
+          prepare: (sql: string) => {
+            all: () => Array<Record<string, unknown>>;
+            run: () => void;
+          };
+        };
+      }).db;
+      db.prepare(`INSERT INTO "profiles_542" ("handle") VALUES ('same')`).run();
+      db.prepare(`INSERT INTO "profiles_542" ("handle") VALUES ('same')`).run();
+      db.prepare(`INSERT INTO "profiles_542" ("handle") VALUES (NULL)`).run();
+
+      // Applying 0003 must fail (NULL/duplicate data violates NOT NULL UNIQUE) and roll back cleanly
+      const r3 = await executor.migrate({ verbosity: 0 });
+      assertEquals(r3.length, 1);
+      assertEquals(r3[0].success, false);
+
+      // All 3 rows must still be intact and no rebuild table left behind
+      const rows = db.prepare(`SELECT * FROM "profiles_542"`).all();
+      assertEquals(rows.length, 3);
+      assertEquals(
+        await backend.tableExists("_alexi_rebuild_profiles_542"),
+        false,
+      );
+    } finally {
+      await backend.disconnect();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "SQLite (fix #542): alterUniqueTogether enforces, updates, removes, and auto-reverses composite UNIQUE constraints",
+  async fn() {
+    class Membership542 extends Model {
+      id = new AutoField({ primaryKey: true });
+      tenant = new CharField({ maxLength: 50 });
+      username = new CharField({ maxLength: 50 });
+      email = new CharField({ maxLength: 100 });
+
+      static objects = new Manager(Membership542);
+      static override meta = { dbTable: "memberships_542" };
+    }
+
+    class Mig0001 extends Migration {
+      name = "myapp.0001_init";
+      override dependencies = [];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.createModel(Membership542);
+      }
+    }
+
+    class Mig0002AddUT extends Migration {
+      name = "myapp.0002_add_ut";
+      override dependencies = ["myapp.0001_init"];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.alterUniqueTogether(
+          Membership542,
+          [["tenant", "username"]],
+          [],
+        );
+      }
+    }
+
+    class Mig0003ChangeUT extends Migration {
+      name = "myapp.0003_change_ut";
+      override dependencies = ["myapp.0002_add_ut"];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.alterUniqueTogether(
+          Membership542,
+          [["tenant", "email"]],
+          [["tenant", "username"]],
+        );
+      }
+    }
+
+    class Mig0004RemoveUT extends Migration {
+      name = "myapp.0004_remove_ut";
+      override dependencies = ["myapp.0003_change_ut"];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.alterUniqueTogether(
+          Membership542,
+          [],
+          [["tenant", "email"]],
+        );
+      }
+    }
+
+    const backend = new SQLiteBackend({ path: ":memory:" });
+    await backend.connect();
+
+    const loader = buildLoader(
+      new Mig0001(),
+      new Mig0002AddUT(),
+      new Mig0003ChangeUT(),
+      new Mig0004RemoveUT(),
+    );
+    const executor = silentExecutor(new MigrationExecutor(backend, loader));
+
+    try {
+      await executor.migrate({ to: "myapp.0002_add_ut", verbosity: 0 });
+
+      await Membership542.objects.using(backend).create({
+        tenant: "acme",
+        username: "alice",
+        email: "alice@acme.com",
+      });
+
+      // Duplicate (tenant, username) must be rejected
+      await assertRejects(
+        () =>
+          Membership542.objects.using(backend).create({
+            tenant: "acme",
+            username: "alice",
+            email: "alice2@acme.com",
+          }),
+        Error,
+      );
+
+      // Same username in different tenant is allowed
+      await Membership542.objects.using(backend).create({
+        tenant: "beta",
+        username: "alice",
+        email: "alice@beta.com",
+      });
+
+      // Apply 0003: switch uniqueTogether from (tenant, username) -> (tenant, email)
+      const r3 = await executor.migrate({
+        to: "myapp.0003_change_ut",
+        verbosity: 0,
+      });
+      assertEquals(r3.length, 1);
+      assertEquals(r3[0].success, true, r3[0].error);
+
+      // Now duplicate (tenant, username) with different email is allowed!
+      const dupUsername = await Membership542.objects.using(backend).create({
+        tenant: "acme",
+        username: "alice",
+        email: "alice2@acme.com",
+      });
+
+      // But duplicate (tenant, email) is rejected!
+      await assertRejects(
+        () =>
+          Membership542.objects.using(backend).create({
+            tenant: "acme",
+            username: "bob",
+            email: "alice@acme.com",
+          }),
+        Error,
+      );
+
+      // Apply 0004: remove uniqueTogether completely
+      const r4 = await executor.migrate({ verbosity: 0 });
+      assertEquals(r4.length, 1);
+      assertEquals(r4[0].success, true, r4[0].error);
+
+      // Duplicate (tenant, email) is now allowed after constraint removal!
+      const dupEmail = await Membership542.objects.using(backend).create({
+        tenant: "acme",
+        username: "bob",
+        email: "alice@acme.com",
+      });
+      assertExists(dupEmail.id.get());
+
+      // Clean up the duplicate (tenant, email) row before rolling back 0004 -> 0003
+      await dupEmail.delete();
+
+      // Auto-reverse 0004 -> 0003: restores UNIQUE(tenant, email)
+      const bwd4 = await executor.migrate({
+        to: "myapp.0003_change_ut",
+        verbosity: 0,
+      });
+      assertEquals(bwd4.length, 1);
+      assertEquals(bwd4[0].direction, "backward");
+      assertEquals(bwd4[0].success, true, bwd4[0].error);
+
+      // UNIQUE(tenant, email) must be enforced again after auto-reversing 0004
+      await assertRejects(
+        () =>
+          Membership542.objects.using(backend).create({
+            tenant: "acme",
+            username: "charlie",
+            email: "alice@acme.com",
+          }),
+        Error,
+      );
+
+      // Clean up the duplicate (tenant, username) row before rolling back 0003 -> 0002
+      await dupUsername.delete();
+
+      // Auto-reverse 0003 -> 0002: restores UNIQUE(tenant, username) and removes UNIQUE(tenant, email)
+      const bwd3 = await executor.migrate({
+        to: "myapp.0002_add_ut",
+        verbosity: 0,
+      });
+      assertEquals(bwd3.length, 1);
+      assertEquals(bwd3[0].direction, "backward");
+      assertEquals(bwd3[0].success, true, bwd3[0].error);
+
+      // Duplicate (tenant, username) must be rejected again
+      await assertRejects(
+        () =>
+          Membership542.objects.using(backend).create({
+            tenant: "acme",
+            username: "alice",
+            email: "alice3@acme.com",
+          }),
+        Error,
+      );
+      // Duplicate (tenant, email) with different username is allowed again
+      await Membership542.objects.using(backend).create({
+        tenant: "acme",
+        username: "dave",
+        email: "alice@acme.com",
+      });
+
+      // Auto-reverse 0002 -> 0001: removes UNIQUE(tenant, username)
+      const bwd2 = await executor.migrate({
+        to: "myapp.0001_init",
+        verbosity: 0,
+      });
+      assertEquals(bwd2.length, 1);
+      assertEquals(bwd2[0].direction, "backward");
+      assertEquals(bwd2[0].success, true, bwd2[0].error);
+
+      // Duplicate (tenant, username) is now allowed again after full rollback
+      const dupAfterRollback = await Membership542.objects.using(backend)
+        .create({
+          tenant: "acme",
+          username: "alice",
+          email: "alice4@acme.com",
+        });
+      assertExists(dupAfterRollback.id.get());
+    } finally {
+      await backend.disconnect();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "SQLite (PR #547 review): non-rebuild, DataMigration, and post-rebuild FK violations fail, roll back, and keep PRAGMA foreign_keys ON",
+  async fn() {
+    class ParentFK extends Model {
+      id = new AutoField({ primaryKey: true });
+      name = new CharField({ maxLength: 100 });
+
+      static objects = new Manager(ParentFK);
+      static override meta = { dbTable: "parents_fk_guard" };
+    }
+
+    class ChildFK extends Model {
+      id = new AutoField({ primaryKey: true });
+      label = new CharField({ maxLength: 100 });
+      parent = new ForeignKey<ParentFK>(ParentFK, {
+        onDelete: OnDelete.CASCADE,
+      });
+
+      static objects = new Manager(ChildFK);
+      static override meta = { dbTable: "children_fk_guard" };
+    }
+
+    class Mig0001Init extends Migration {
+      name = "fkapp.0001_init";
+      override dependencies = [];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.createModel(ParentFK);
+        await schema.createModel(ChildFK);
+      }
+    }
+
+    class Mig0002RawSqlBadFk extends Migration {
+      name = "fkapp.0002_raw_sql_bad_fk";
+      override dependencies = ["fkapp.0001_init"];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.executeSQL(
+          `INSERT INTO "children_fk_guard" ("label", "parent_id") VALUES ('orphan', 9999)`,
+        );
+      }
+    }
+
+    class Mig0002DataBadFk extends DataMigration {
+      readonly name = "fkapp.0002_data_bad_fk";
+      override dependencies = ["fkapp.0001_init"];
+      override async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.executeSQL(
+          `INSERT INTO "children_fk_guard" ("label", "parent_id") VALUES ('orphan_data', 9999)`,
+        );
+      }
+    }
+
+    class Mig0002RebuildThenBadFk extends Migration {
+      name = "fkapp.0002_rebuild_then_bad_fk";
+      override dependencies = ["fkapp.0001_init"];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.alterField(
+          ParentFK,
+          "name",
+          new CharField({ maxLength: 200 }),
+        );
+        await schema.executeSQL(
+          `INSERT INTO "children_fk_guard" ("label", "parent_id") VALUES ('post_rebuild_orphan', 9999)`,
+        );
+      }
+    }
+
+    // Case 1: Non-rebuild Migration with executeSQL violating FK must fail & roll back
+    {
+      const backend = new SQLiteBackend({ path: ":memory:" });
+      await backend.connect();
+      try {
+        const loader = new MigrationLoader();
+        loader.register(new Mig0001Init(), "fkapp");
+        loader.register(new Mig0002RawSqlBadFk(), "fkapp");
+        const executor = new MigrationExecutor(backend, loader);
+
+        const r1 = await executor.migrate({
+          to: "fkapp.0001_init",
+          verbosity: 0,
+        });
+        assertEquals(r1[0].success, true, r1[0].error);
+
+        const r2 = await executor.migrate({ verbosity: 0 });
+        assertEquals(r2.length, 1);
+        assertEquals(
+          r2[0].success,
+          false,
+          "Non-rebuild migration violating FK must fail",
+        );
+
+        const db = (backend as unknown as {
+          db: {
+            prepare: (sql: string) => {
+              all: () => Array<Record<string, unknown>>;
+            };
+          };
+        }).db;
+        const rows = db.prepare(`SELECT * FROM "children_fk_guard"`).all();
+        assertEquals(rows.length, 0, "Failed migration must roll back insert");
+        const fkRows = db.prepare("PRAGMA foreign_keys").all();
+        assertEquals(
+          fkRows[0]?.foreign_keys,
+          1,
+          "PRAGMA foreign_keys must remain ON after failed migration",
+        );
+      } finally {
+        await backend.disconnect();
+      }
+    }
+
+    // Case 2: DataMigration violating FK must fail & roll back with FK enforcement active
+    {
+      const backend = new SQLiteBackend({ path: ":memory:" });
+      await backend.connect();
+      try {
+        const loader = new MigrationLoader();
+        loader.register(new Mig0001Init(), "fkapp");
+        loader.register(new Mig0002DataBadFk(), "fkapp");
+        const executor = new MigrationExecutor(backend, loader);
+
+        await executor.migrate({ to: "fkapp.0001_init", verbosity: 0 });
+
+        const r2 = await executor.migrate({ verbosity: 0 });
+        assertEquals(r2.length, 1);
+        assertEquals(
+          r2[0].success,
+          false,
+          "DataMigration violating FK must fail",
+        );
+
+        const db = (backend as unknown as {
+          db: {
+            prepare: (sql: string) => {
+              all: () => Array<Record<string, unknown>>;
+            };
+          };
+        }).db;
+        const rows = db.prepare(`SELECT * FROM "children_fk_guard"`).all();
+        assertEquals(rows.length, 0);
+        const fkRows = db.prepare("PRAGMA foreign_keys").all();
+        assertEquals(fkRows[0]?.foreign_keys, 1);
+      } finally {
+        await backend.disconnect();
+      }
+    }
+
+    // Case 3: Post-rebuild statement violating FK must fail & roll back both rebuild and insert
+    {
+      const backend = new SQLiteBackend({ path: ":memory:" });
+      await backend.connect();
+      try {
+        const loader = new MigrationLoader();
+        loader.register(new Mig0001Init(), "fkapp");
+        loader.register(new Mig0002RebuildThenBadFk(), "fkapp");
+        const executor = new MigrationExecutor(backend, loader);
+
+        await executor.migrate({ to: "fkapp.0001_init", verbosity: 0 });
+        await ParentFK.objects.using(backend).create({ name: "Parent 1" });
+
+        const r2 = await executor.migrate({ verbosity: 0 });
+        assertEquals(r2.length, 1);
+        assertEquals(
+          r2[0].success,
+          false,
+          "Post-rebuild statement violating FK must fail",
+        );
+
+        const db = (backend as unknown as {
+          db: {
+            prepare: (sql: string) => {
+              all: () => Array<Record<string, unknown>>;
+            };
+          };
+        }).db;
+        const childRows = db.prepare(`SELECT * FROM "children_fk_guard"`).all();
+        assertEquals(childRows.length, 0);
+        const parentCols = db.prepare(`PRAGMA table_info("parents_fk_guard")`)
+          .all();
+        assertEquals(
+          parentCols.some((c) =>
+            typeof c.name === "string" && c.name.startsWith("_deprecated_")
+          ),
+          false,
+          "Table rebuild must also be rolled back when post-rebuild FK check fails",
+        );
+        const fkRows = db.prepare("PRAGMA foreign_keys").all();
+        assertEquals(fkRows[0]?.foreign_keys, 1);
+      } finally {
+        await backend.disconnect();
+      }
     }
   },
 });

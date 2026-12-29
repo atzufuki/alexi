@@ -48,6 +48,7 @@ export type { MigrationDependency, MigrationOptions } from "./migration.ts";
 export { MigrationSchemaEditor } from "./schema_editor.ts";
 export type {
   AlterFieldOptions,
+  AlterUniqueTogetherOptions,
   CreateIndexOptions,
   DeprecationInfo,
   IBackendSchemaEditor,
