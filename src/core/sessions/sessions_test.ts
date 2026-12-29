@@ -159,11 +159,17 @@ Deno.test("SignedCookieSessionBackend: HMAC-SHA256 sign, verify, UTF-8, tamper &
   }.${sigPart}`;
   assertEquals(await backend.load(tamperedPayload), null);
 
-  // Tamper signature
+  // Tamper signature (including the final character, which must be rejected canonically)
   const tamperedSig = `${payloadPart}.${sigPart.slice(0, -1)}${
     sigPart.endsWith("A") ? "B" : "A"
   }`;
   assertEquals(await backend.load(tamperedSig), null);
+
+  // Tamper leading signature character
+  const tamperedSigStart = `${payloadPart}.${
+    sigPart.startsWith("A") ? "B" : "A"
+  }${sigPart.slice(1)}`;
+  assertEquals(await backend.load(tamperedSigStart), null);
 
   // Wrong secret key
   const wrongKeyBackend = new SignedCookieSessionBackend({
