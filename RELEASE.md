@@ -50,9 +50,15 @@ To enforce all safety locks on GitHub:
 
 1. **Protect `main`** (_Settings → Branches / Rulesets_): require Pull Requests,
    require `Tests` workflow checks to pass, and block force-pushes.
-2. **Create the `jsr-production` Environment** (_Settings → Environments_): add
-   yourself under **Required reviewers** so every JSR publish pauses for a
-   1-click manual approval before uploading.
+2. **Create the
+   [`jsr-production` Environment](https://github.com/atzufuki/alexi/settings/environments/new)**
+   (_Settings → Environments_):
+   - Under **Required reviewers**, add `atzufuki` with **Prevent self-review**
+     unchecked so every JSR publish pauses for a 1-click manual approval before
+     uploading.
+   - Under **Deployment branches and tags**, select **Selected branches and
+     tags** and add a **`v*`** deployment tag policy so only version tags can
+     deploy to `jsr-production`.
 3. **Allow Actions PR creation** (_Settings → Actions → General → Workflow
    permissions_): enable _Allow GitHub Actions to create and approve pull
    requests_ so `release-prepare.yml` can open the Release PR automatically.
@@ -70,7 +76,8 @@ To enforce all safety locks on GitHub:
 
 ### 1. Run the `Prepare Release` Workflow
 
-In GitHub **Actions → Prepare Release → Run workflow**:
+In GitHub
+[**Actions → Prepare Release → Run workflow**](https://github.com/atzufuki/alexi/actions/workflows/release-prepare.yml):
 
 - **version:** target SemVer without leading `v` (e.g. `0.60.0`)
 - **base_branch:** `develop` (or `main` for hotfixes)
@@ -91,23 +98,41 @@ The workflow automatically:
    branch).
 2. Wait for all `Tests` CI checks (including Admin & Scaffold E2E and dry-run
    publish) to turn green.
-3. Merge the Release PR into **`main`**.
+3. Merge the Release PR into **`main`** using a **merge commit**.
 
-### 3. Publish a GitHub Release & Approve JSR Deployment
+### 3. Publish a GitHub Release (Human `@alexi` Scope Member) & Approve JSR Deployment
 
-1. In GitHub **Releases → Draft a new release**:
+> **Why a human must publish the GitHub Release (`actorNotScopeMember`):** JSR
+> validates that the GitHub Actions workflow `actor` triggering an OIDC publish
+> is a member of the `@alexi` JSR scope. Releases created by a bot integration
+> (e.g. `gh release create` via a GitHub App token) fail with
+> `actorNotScopeMember`. Always have a human `@alexi` scope member publish the
+> release via the GitHub UI.
+
+1. Open GitHub **Releases → Draft a new release** (or use a URL-encoded
+   pre-filled link):
+
+   ```text
+   https://github.com/atzufuki/alexi/releases/new?tag=v<version>&target=main&title=v<version>&body=<url-encoded>
+   ```
+
+   Include `&prerelease=1` for pre-releases (e.g. `v0.60.0-rc.1`).
    - **Tag:** `v0.60.0` (creating the tag on **`main`**)
    - **Title & Notes:** summarize highlights and link to migration guides
    - Click **Publish release**
-2. `.github/workflows/publish.yml` runs the `verify` job (all 6 guards: tag
-   format, `main` ancestry, version sync, pure-TS core, full tests + E2E, and
-   all-or-nothing publish dry-run).
-3. Approve the **`jsr-production`** deployment gate in GitHub Actions.
+2. [`.github/workflows/publish.yml`](https://github.com/atzufuki/alexi/actions/workflows/publish.yml)
+   runs the `verify` job (all 6 guards: tag format, `main` ancestry, version
+   sync, pure-TS core, full tests + E2E, and all-or-nothing publish dry-run).
+3. Approve the **`jsr-production`** deployment gate in the
+   [Publish to JSR workflow](https://github.com/atzufuki/alexi/actions/workflows/publish.yml).
 4. The `publish` job publishes all 7 packages in topological order
    (`@alexi/core` first, then downstream packages) with zero
    `--allow-slow-types` overrides.
 5. Once publishing succeeds, `sync-develop` automatically back-merges `main`
    into `develop` so versions stay synchronized.
+6. Verify that all 7 `@alexi/*` packages are live on
+   [JSR (`@alexi`)](https://jsr.io/@alexi) at `<version>` and that `main`
+   back-merged cleanly into `develop`.
 
 ## Manual Fallback (Local CLI)
 
@@ -165,6 +190,19 @@ development while JSR resolves published version specifiers for external users.
 
 JSR versions are immutable. Increment the patch version (e.g. `0.60.0` →
 `0.60.1`) and re-run **Prepare Release**.
+
+### `actorNotScopeMember` during JSR OIDC publish
+
+JSR validates that the GitHub Actions workflow `actor` triggering an OIDC
+publish is a member of the `@alexi` JSR scope. If a bot or GitHub App token
+created the GitHub Release (e.g. via `gh release create`), JSR rejects the
+publish with `actorNotScopeMember`.
+
+To resolve: delete the bot-created GitHub Release (if needed) and have a human
+`@alexi` scope member publish the GitHub Release from the GitHub UI (using the
+pre-filled `https://github.com/atzufuki/alexi/releases/new?...` link), then
+approve the `jsr-production` deployment gate in the
+[Publish workflow](https://github.com/atzufuki/alexi/actions/workflows/publish.yml).
 
 ### Permission denied during CI publish
 

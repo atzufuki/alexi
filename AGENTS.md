@@ -9,10 +9,13 @@
 > 2. **NEVER touch `main`:** Do NOT commit to, push to, merge into, or open PRs
 >    targeting `main`. `main` holds the current production release.
 > 3. **NEVER publish to JSR:** Do NOT run `deno publish`, do NOT create release
->    tags (`v*`) or GitHub Releases, and do NOT bump/sync release versions.
->    Releases are cut strictly from `main` via
->    `.github/workflows/release-prepare.yml` and
->    `.github/workflows/publish.yml`.
+>    tags (`v*`) or GitHub Releases (never run `gh release create` as a bot),
+>    and do NOT bump/sync release versions. Releases are cut strictly from
+>    `main` via `.github/workflows/release-prepare.yml` and
+>    `.github/workflows/publish.yml`, and GitHub Releases must be published by a
+>    human `@alexi` JSR scope member (see
+>    [Release Handoff Workflow](#release-handoff-workflow-jsr-oidc) and
+>    [RELEASE.md](./RELEASE.md)).
 
 ---
 
@@ -142,6 +145,61 @@ gh pr create --base develop --title "..." --body "..."
 - Every PR should be focused, tied to an issue/phase in `docs/architecture.md`,
   and strictly target `develop`.
 - Never merge into `main`. Never force-push `develop` or `main`.
+
+### Release Handoff Workflow (JSR OIDC)
+
+JSR OIDC validates that the GitHub Actions workflow `actor` triggering a publish
+is a member of the `@alexi` JSR scope. Releases created by a bot integration
+(for example, running `gh release create` via a GitHub App token) fail JSR
+publishing with **`actorNotScopeMember`**.
+
+When coordinating a release, agents and orchestrators MUST follow this human
+handoff workflow:
+
+1. **Never publish a GitHub Release as a bot:** Do NOT run `gh release create`
+   (or publish via the GitHub Releases API) using a bot or GitHub App token.
+2. **Prepare and merge the Release PR (`release/<version>` → `main`):** After
+   the
+   [Prepare Release workflow](https://github.com/atzufuki/alexi/actions/workflows/release-prepare.yml)
+   opens the Release PR and all required checks pass, have a maintainer approve
+   and merge it into `main` using a **merge commit**.
+3. **Send a pre-filled New Release link to a human `@alexi` scope member:**
+   Generate and send a properly URL-encoded GitHub **New Release** link
+   containing `tag`, `target=main`, `title`, `body` (concise release
+   highlights), and `prerelease=1` for pre-releases:
+
+   ```text
+   https://github.com/atzufuki/alexi/releases/new?tag=v<version>&target=main&title=v<version>&body=<url-encoded>
+   ```
+
+   For pre-releases (e.g. `0.60.0-rc.1`), include `&prerelease=1`:
+
+   ```text
+   https://github.com/atzufuki/alexi/releases/new?tag=v<version>&target=main&title=v<version>&prerelease=1&body=<url-encoded>
+   ```
+
+4. **Always include direct clickable links for every manual step:** Every
+   user-facing release handoff message MUST provide direct clickable links for
+   all manual steps:
+   - The pre-filled **New Release** link
+     (`https://github.com/atzufuki/alexi/releases/new?...`)
+   - The
+     [Publish workflow](https://github.com/atzufuki/alexi/actions/workflows/publish.yml)
+     to approve the `jsr-production` deployment gate
+   - The release documentation
+     ([RELEASE.md](https://github.com/atzufuki/alexi/blob/develop/RELEASE.md))
+     and, if the environment is not yet configured, the
+     [`jsr-production` GitHub Environment setup](https://github.com/atzufuki/alexi/settings/environments/new)
+     (required reviewer `atzufuki` with `Prevent self-review` unchecked, and
+     `v*` deployment tag policy)
+5. **Post-publish verification:** After the human publishes the GitHub Release
+   and approves `jsr-production`, verify that:
+   - All 7 published `@alexi/*` packages (`@alexi/core`, `@alexi/restframework`,
+     `@alexi/db-postgres`, `@alexi/db-sqlite`, `@alexi/cloudflare`,
+     `@alexi/bundler`, `@alexi/create`) are live on
+     [JSR (`@alexi`)](https://jsr.io/@alexi) at `<version>`.
+   - `main` back-merged cleanly into `develop` (automatically via `sync-develop`
+     in `.github/workflows/publish.yml`, or via the fallback sync PR).
 
 ### Mandatory Verification Before Commit / PR
 
