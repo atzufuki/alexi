@@ -1947,3 +1947,259 @@ Deno.test({
     }
   },
 });
+
+Deno.test({
+  name:
+    "SQLite (fix #551): alterField rollback restores original NOT NULL and UNIQUE constraints across widen, relax, tighten, and repeated cycles",
+  async fn() {
+    class Account551 extends Model {
+      id = new AutoField({ primaryKey: true });
+      email = new CharField({ maxLength: 100, unique: true });
+      bio = new CharField({ maxLength: 100, null: true });
+
+      static objects = new Manager(Account551);
+      static override meta = { dbTable: "accounts_551" };
+    }
+
+    class Mig0001Init extends Migration {
+      name = "myapp551.0001_init";
+      override dependencies = [];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.createModel(Account551);
+      }
+    }
+
+    class Mig0002AlterFields extends Migration {
+      name = "myapp551.0002_alter_fields";
+      override dependencies = ["myapp551.0001_init"];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        // Relax NOT NULL + UNIQUE on email
+        await schema.alterField(
+          Account551,
+          "email",
+          new CharField({ maxLength: 320, null: true, unique: false }),
+        );
+        // Tighten nullable non-unique bio -> NOT NULL UNIQUE
+        await schema.alterField(
+          Account551,
+          "bio",
+          new CharField({ maxLength: 200, null: false, unique: true }),
+        );
+      }
+    }
+
+    const backend = new SQLiteBackend({ path: ":memory:" });
+    await backend.connect();
+
+    const loader = new MigrationLoader();
+    loader.register(new Mig0001Init(), "myapp551");
+    loader.register(new Mig0002AlterFields(), "myapp551");
+    const executor = new MigrationExecutor(backend, loader);
+
+    const db = (backend as unknown as {
+      db: {
+        prepare: (sql: string) => {
+          all: () => Array<Record<string, unknown>>;
+          run: (...args: unknown[]) => void;
+        };
+      };
+    }).db;
+
+    try {
+      // Apply 0001 and insert seed row
+      const r1 = await executor.migrate({
+        to: "myapp551.0001_init",
+        verbosity: 0,
+      });
+      assertEquals(r1[0].success, true, r1[0].error);
+
+      db.prepare(
+        `INSERT INTO "accounts_551" ("email", "bio") VALUES ('alice@example.com', 'Alice bio')`,
+      ).run();
+
+      // Apply 0002
+      const r2 = await executor.migrate({ verbosity: 0 });
+      assertEquals(r2[0].success, true, r2[0].error);
+
+      // During 0002: email is relaxed (allows NULL and duplicates), bio is tightened
+      db.prepare(
+        `INSERT INTO "accounts_551" ("email", "bio") VALUES (NULL, 'Null email bio')`,
+      ).run();
+      db.prepare(
+        `INSERT INTO "accounts_551" ("email", "bio") VALUES ('alice@example.com', 'Dup email bio')`,
+      ).run();
+
+      // Rollback must FAIL while NULL/duplicate email rows violate restored constraints
+      const badBwd = await executor.migrate({
+        to: "myapp551.0001_init",
+        verbosity: 0,
+      });
+      assertEquals(badBwd[0].success, false);
+
+      // Remove violating rows and add a valid post-migration row
+      db.prepare(`DELETE FROM "accounts_551" WHERE "id" > 1`).run();
+      db.prepare(
+        `INSERT INTO "accounts_551" ("email", "bio") VALUES ('bob@example.com', 'Bob bio')`,
+      ).run();
+
+      // Rollback 0002 -> 0001 must succeed and restore original constraints
+      const bwd = await executor.migrate({
+        to: "myapp551.0001_init",
+        verbosity: 0,
+      });
+      assertEquals(bwd[0].success, true, bwd[0].error);
+
+      // Check table_info: email must be NOT NULL again, bio must be nullable again
+      const cols = db.prepare(`PRAGMA table_info("accounts_551")`).all();
+      const emailCol = cols.find((c) => c.name === "email");
+      const bioCol = cols.find((c) => c.name === "bio");
+      assertEquals(
+        emailCol?.notnull,
+        1,
+        "email must be NOT NULL after rollback",
+      );
+      assertEquals(bioCol?.notnull, 0, "bio must be nullable after rollback");
+
+      // Duplicate email must be REJECTED after rollback
+      let dupRejected = false;
+      try {
+        db.prepare(
+          `INSERT INTO "accounts_551" ("email", "bio") VALUES ('alice@example.com', 'Unique bio')`,
+        ).run();
+      } catch {
+        dupRejected = true;
+      }
+      assertEquals(
+        dupRejected,
+        true,
+        "Duplicate email insert must be rejected after alterField rollback",
+      );
+
+      // NULL email must be REJECTED after rollback
+      let nullRejected = false;
+      try {
+        db.prepare(
+          `INSERT INTO "accounts_551" ("email", "bio") VALUES (NULL, 'Another bio')`,
+        ).run();
+      } catch {
+        nullRejected = true;
+      }
+      assertEquals(
+        nullRejected,
+        true,
+        "NULL email insert must be rejected after alterField rollback",
+      );
+
+      // Original nullable/non-unique bio allows NULL and duplicates again
+      db.prepare(
+        `INSERT INTO "accounts_551" ("email", "bio") VALUES ('carol@example.com', NULL)`,
+      ).run();
+      db.prepare(
+        `INSERT INTO "accounts_551" ("email", "bio") VALUES ('dave@example.com', 'Alice bio')`,
+      ).run();
+
+      // Re-apply 0002 (clean bio first) and roll back a SECOND time to verify idempotence
+      db.prepare(
+        `DELETE FROM "accounts_551" WHERE "email" IN ('carol@example.com', 'dave@example.com')`,
+      ).run();
+      const reapply = await executor.migrate({ verbosity: 0 });
+      assertEquals(reapply[0].success, true, reapply[0].error);
+      const bwd2 = await executor.migrate({
+        to: "myapp551.0001_init",
+        verbosity: 0,
+      });
+      assertEquals(bwd2[0].success, true, bwd2[0].error);
+
+      let dupRejected2 = false;
+      try {
+        db.prepare(
+          `INSERT INTO "accounts_551" ("email", "bio") VALUES ('alice@example.com', 'Still rejected')`,
+        ).run();
+      } catch {
+        dupRejected2 = true;
+      }
+      assertEquals(
+        dupRejected2,
+        true,
+        "Duplicate email insert must still be rejected after second rollback cycle",
+      );
+    } finally {
+      await backend.disconnect();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "SQLite (fix #551): parent-table rebuild inside an open transaction fails closed instead of triggering ON DELETE CASCADE",
+  async fn() {
+    class ParentTx551 extends Model {
+      id = new AutoField({ primaryKey: true });
+      slug = new CharField({ maxLength: 60, unique: true });
+
+      static objects = new Manager(ParentTx551);
+      static override meta = { dbTable: "parents_tx_551" };
+    }
+
+    class ChildTx551 extends Model {
+      id = new AutoField({ primaryKey: true });
+      name = new CharField({ maxLength: 100 });
+      parent = new ForeignKey<ParentTx551>(ParentTx551, {
+        onDelete: OnDelete.CASCADE,
+      });
+
+      static objects = new Manager(ChildTx551);
+      static override meta = { dbTable: "children_tx_551" };
+    }
+
+    const backend = new SQLiteBackend({ path: ":memory:" });
+    await backend.connect();
+
+    const db = (backend as unknown as {
+      db: {
+        exec: (sql: string) => void;
+        prepare: (sql: string) => {
+          all: () => Array<Record<string, unknown>>;
+        };
+      };
+    }).db;
+
+    try {
+      const editor = backend.getMigrationSchemaEditor();
+      await editor.createTable(ParentTx551);
+      await editor.createTable(ChildTx551);
+
+      const parent = await ParentTx551.objects.using(backend).create({
+        slug: "acme",
+      });
+      await ChildTx551.objects.using(backend).create({
+        name: "Alice",
+        parent: parent.id.get(),
+      });
+
+      // Open an explicit SQLite transaction so PRAGMA foreign_keys = OFF is a no-op
+      db.exec("BEGIN");
+      try {
+        await assertRejects(
+          () =>
+            editor.alterFieldWithDeprecation!(
+              "parents_tx_551",
+              "slug",
+              "_deprecated_0002_slug",
+              new CharField({ maxLength: 120, unique: true }),
+            ),
+          Error,
+          "ON DELETE CASCADE",
+        );
+      } finally {
+        db.exec("ROLLBACK");
+      }
+
+      // Child row must still exist!
+      const children = db.prepare(`SELECT * FROM "children_tx_551"`).all();
+      assertEquals(children.length, 1);
+    } finally {
+      await backend.disconnect();
+    }
+  },
+});

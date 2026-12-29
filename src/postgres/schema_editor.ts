@@ -882,11 +882,17 @@ export class PostgresSchemaEditor
     );
   }
 
+  private static readonly _ALTER_ROLLBACK_COMMENT_PREFIX =
+    "alexi:alter_rollback=";
+
   /**
    * Alter a column using the safe deprecation staging pattern while:
-   * 1. Relaxing `NOT NULL` and single-column `UNIQUE` constraints on the
+   * 1. Recording the original column's `NOT NULL` and single-column `UNIQUE`
+   *    constraints in `COMMENT ON COLUMN` on the deprecated slot so
+   *    {@link reverseAlterFieldWithDeprecation} can accurately restore them.
+   * 2. Relaxing `NOT NULL` and single-column `UNIQUE` constraints on the
    *    deprecated column so subsequent inserts are never blocked.
-   * 2. Restoring `NOT NULL` and `UNIQUE` constraints on the replacement column
+   * 3. Restoring `NOT NULL` and `UNIQUE` constraints on the replacement column
    *    after copying data.
    */
   async alterFieldWithDeprecation(
@@ -936,21 +942,61 @@ export class PostgresSchemaEditor
         : undefined);
     await this.copyColumnData(tableName, columnName, tempName, copyExpr);
 
-    // Step 3: Deprecate old column and drop its blocking NOT NULL / UNIQUE constraints
+    // Step 3: Deprecate old column, capture its original NOT NULL / UNIQUE
+    // constraints for rollback, and drop blocking constraints on the
+    // deprecated slot.
     if (await this.columnExists(tableName, deprecatedName)) {
       await this.dropColumn(tableName, deprecatedName);
     }
     await this.renameColumn(tableName, columnName, deprecatedName);
+
+    let origNotNull = false;
+    let origComment: string | null = null;
+    if (!this._dryRun) {
+      const state = await this._inspectColumnRollbackState(
+        tableName,
+        deprecatedName,
+      );
+      origNotNull = state.notNull;
+      const existingMeta = this._parseAlterRollbackComment(state.comment);
+      origComment = existingMeta
+        ? (existingMeta.origComment ?? null)
+        : state.comment;
+    }
+
     await this.execute(
       `ALTER TABLE ${this.qualifiedTable(tableName)} ALTER COLUMN ${
         this.quote(deprecatedName)
       } DROP NOT NULL`,
     );
-    await this._dropSingleColumnUniqueConstraints(
-      tableName,
-      deprecatedName,
-      columnName,
-    );
+    const droppedUniqueConstraints = await this
+      ._dropSingleColumnUniqueConstraints(
+        tableName,
+        deprecatedName,
+        columnName,
+      );
+
+    if (
+      !this._dryRun &&
+      (origNotNull || droppedUniqueConstraints.length > 0)
+    ) {
+      const rollbackMeta: {
+        notNull: boolean;
+        unique: string[];
+        origComment?: string;
+      } = {
+        notNull: origNotNull,
+        unique: droppedUniqueConstraints,
+        ...(origComment !== null ? { origComment } : {}),
+      };
+      await this._setColumnComment(
+        tableName,
+        deprecatedName,
+        `${PostgresSchemaEditor._ALTER_ROLLBACK_COMMENT_PREFIX}${
+          JSON.stringify(rollbackMeta)
+        }`,
+      );
+    }
 
     // Step 4: Rename staging column to original name
     await this.renameColumn(tableName, tempName, columnName);
@@ -977,8 +1023,9 @@ export class PostgresSchemaEditor
 
   /**
    * Reverse {@link alterFieldWithDeprecation} by swapping the altered column
-   * back with its deprecated slot and relaxing constraints on the parked
-   * deprecated column so inserts and cleanup remain unblocked.
+   * back with its deprecated slot, relaxing constraints on the parked
+   * deprecated column so inserts and cleanup remain unblocked, and restoring
+   * the original `NOT NULL` and `UNIQUE` constraints on the restored column.
    */
   async reverseAlterFieldWithDeprecation(
     tableName: string,
@@ -986,6 +1033,11 @@ export class PostgresSchemaEditor
     deprecatedName: string,
   ): Promise<void> {
     const bwdTempName = `_bwd_${columnName}`;
+    let rollbackMeta: {
+      notNull: boolean;
+      unique: string[];
+      origComment?: string | null;
+    } | null = null;
 
     // Preserve values for rows inserted after the forward migration ran
     // (their deprecated slot is NULL while columnName holds a non-NULL value).
@@ -993,6 +1045,12 @@ export class PostgresSchemaEditor
     // by checking whether any rows actually need backfilling first, and casting
     // explicitly when the two column types differ.
     if (!this._dryRun) {
+      const depState = await this._inspectColumnRollbackState(
+        tableName,
+        deprecatedName,
+      );
+      rollbackMeta = this._parseAlterRollbackComment(depState.comment);
+
       const checkResult = await this._pool.query(
         `SELECT EXISTS (
           SELECT 1 FROM ${this.qualifiedTable(tableName)}
@@ -1069,6 +1127,34 @@ export class PostgresSchemaEditor
     );
     await this.renameColumn(tableName, deprecatedName, columnName);
     await this.renameColumn(tableName, bwdTempName, deprecatedName);
+
+    // Reinstate original NOT NULL and single-column UNIQUE constraints that
+    // were relaxed on the deprecated column during alterFieldWithDeprecation().
+    if (rollbackMeta) {
+      if (rollbackMeta.notNull) {
+        await this.execute(
+          `ALTER TABLE ${this.qualifiedTable(tableName)} ALTER COLUMN ${
+            this.quote(columnName)
+          } SET NOT NULL`,
+        );
+      }
+      const seenConstraints = new Set<string>();
+      for (const constraintName of rollbackMeta.unique) {
+        if (seenConstraints.has(constraintName)) continue;
+        seenConstraints.add(constraintName);
+        await this.dropConstraint(tableName, constraintName);
+        await this.execute(
+          `ALTER TABLE ${this.qualifiedTable(tableName)} ADD CONSTRAINT ${
+            this.quote(constraintName)
+          } UNIQUE (${this.quote(columnName)})`,
+        );
+      }
+      await this._setColumnComment(
+        tableName,
+        columnName,
+        rollbackMeta.origComment ?? null,
+      );
+    }
   }
 
   /**
@@ -1112,11 +1198,86 @@ export class PostgresSchemaEditor
     }
   }
 
+  private async _inspectColumnRollbackState(
+    tableName: string,
+    columnName: string,
+  ): Promise<{ notNull: boolean; comment: string | null }> {
+    const result = await this._pool.query(
+      `SELECT a.attnotnull AS not_null, col_description(t.oid, a.attnum) AS col_comment
+       FROM pg_attribute a
+       JOIN pg_class t ON t.oid = a.attrelid
+       JOIN pg_namespace n ON n.oid = t.relnamespace
+       WHERE n.nspname = $1
+         AND t.relname = $2
+         AND a.attname = $3
+         AND a.attnum > 0
+         AND NOT a.attisdropped`,
+      [this._schema, tableName, columnName],
+    );
+    const row = result.rows[0] as
+      | { not_null?: boolean; col_comment?: string | null }
+      | undefined;
+    return {
+      notNull: Boolean(row?.not_null),
+      comment: typeof row?.col_comment === "string" ? row.col_comment : null,
+    };
+  }
+
+  private _parseAlterRollbackComment(
+    comment: string | null,
+  ): {
+    notNull: boolean;
+    unique: string[];
+    origComment?: string | null;
+  } | null {
+    const prefix = PostgresSchemaEditor._ALTER_ROLLBACK_COMMENT_PREFIX;
+    if (!comment || !comment.startsWith(prefix)) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(comment.slice(prefix.length)) as {
+        notNull?: unknown;
+        unique?: unknown;
+        origComment?: unknown;
+      };
+      const unique = Array.isArray(parsed.unique)
+        ? parsed.unique.filter(
+          (name): name is string => typeof name === "string" && name.length > 0,
+        )
+        : [];
+      return {
+        notNull: Boolean(parsed.notNull),
+        unique,
+        ...(typeof parsed.origComment === "string" ||
+            parsed.origComment === null
+          ? { origComment: parsed.origComment }
+          : {}),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private async _setColumnComment(
+    tableName: string,
+    columnName: string,
+    comment: string | null,
+  ): Promise<void> {
+    const literal = comment === null
+      ? "NULL"
+      : `'${comment.replaceAll("'", "''")}'`;
+    await this.execute(
+      `COMMENT ON COLUMN ${this.qualifiedTable(tableName)}.${
+        this.quote(columnName)
+      } IS ${literal}`,
+    );
+  }
+
   private async _dropSingleColumnUniqueConstraints(
     tableName: string,
     currentColumnName: string,
     originalColumnName: string,
-  ): Promise<void> {
+  ): Promise<string[]> {
     if (this._dryRun) {
       await this.dropConstraint(
         tableName,
@@ -1126,7 +1287,7 @@ export class PostgresSchemaEditor
         tableName,
         `uniq_${tableName}_${originalColumnName}`,
       );
-      return;
+      return [];
     }
 
     const result = await this._pool.query(
@@ -1143,9 +1304,14 @@ export class PostgresSchemaEditor
       [this._schema, tableName, currentColumnName],
     );
 
+    const dropped: string[] = [];
     for (const row of result.rows as Array<{ conname: string }>) {
-      await this.dropConstraint(tableName, row.conname);
+      if (typeof row.conname === "string" && row.conname.length > 0) {
+        await this.dropConstraint(tableName, row.conname);
+        dropped.push(row.conname);
+      }
     }
+    return dropped;
   }
 
   private async _dropUniqueConstraintForColumns(

@@ -85,6 +85,14 @@ class MockD1Stmt implements D1PreparedStatement {
 
   async run(): Promise<D1Response> {
     await Promise.resolve();
+    // Simulate real Cloudflare D1: PRAGMA foreign_keys = OFF is ignored and
+    // foreign key enforcement remains active on every statement/batch.
+    if (/^\s*PRAGMA\s+foreign_keys\s*=\s*(OFF|0|FALSE)\b/i.test(this.sql)) {
+      return {
+        success: true,
+        meta: { changes: 0, last_row_id: 0 },
+      };
+    }
     this._sqlite.exec(this.sql, this.params);
     return {
       success: true,
@@ -98,6 +106,13 @@ class MockD1Stmt implements D1PreparedStatement {
   async all<T = Record<string, unknown>>(): Promise<D1Result<T>> {
     await Promise.resolve();
     const trimmed = this.sql.trim();
+    if (/^PRAGMA\s+foreign_keys\s*=\s*(OFF|0|FALSE)\b/i.test(trimmed)) {
+      return {
+        results: [],
+        success: true,
+        meta: { changes: 0, last_row_id: 0 },
+      };
+    }
     const returnsRows = /^(SELECT|PRAGMA|WITH|EXPLAIN)\b/i.test(trimmed) ||
       /\bRETURNING\b/i.test(trimmed);
 
@@ -148,6 +163,8 @@ class MockD1DB implements D1Database {
     this.batchCalls++;
     await Promise.resolve();
     const results: D1Result<T>[] = [];
+    // Real Cloudflare D1 enforces foreign keys inside every db.batch()
+    this._sqlite.exec("PRAGMA foreign_keys = ON");
     this._sqlite.exec("BEGIN");
     try {
       for (const stmt of statements) {
@@ -572,6 +589,290 @@ Deno.test("D1SchemaEditor & MigrationExecutor", async (t) => {
         await backend.executeRaw(
           `INSERT INTO "d1_accounts_542" ("email", "tenant", "handle") VALUES (?, ?, ?)`,
           ["dup2@example.com", "acme", "alice"],
+        );
+      } finally {
+        d1.close();
+      }
+    },
+  );
+
+  await t.step(
+    "fix #551: D1 parent-table rebuild fails closed before DROP TABLE to prevent ON DELETE CASCADE / SET NULL / SET DEFAULT data loss",
+    async () => {
+      const d1 = new MockD1DB();
+      try {
+        const backend = new D1Backend({ database: d1, name: "d1-551-fk" });
+
+        class Org551 extends Model {
+          id = new AutoField({ primaryKey: true });
+          slug = new CharField({ maxLength: 60, unique: true });
+
+          static objects = new Manager(Org551);
+          static override meta = { dbTable: "d1_orgs_551" };
+        }
+
+        class Member551 extends Model {
+          id = new AutoField({ primaryKey: true });
+          name = new CharField({ maxLength: 100 });
+          org = new ForeignKey<Org551>(Org551, { onDelete: OnDelete.CASCADE });
+
+          static objects = new Manager(Member551);
+          static override meta = { dbTable: "d1_members_551" };
+        }
+
+        class Note551 extends Model {
+          id = new AutoField({ primaryKey: true });
+          body = new CharField({ maxLength: 200 });
+          org = new ForeignKey<Org551>(Org551, {
+            onDelete: OnDelete.SET_NULL,
+            null: true,
+          });
+
+          static objects = new Manager(Note551);
+          static override meta = { dbTable: "d1_notes_551" };
+        }
+
+        class Mig1 extends Migration {
+          name = "d1fk.0001_init";
+          override dependencies = [];
+          async forwards(schema: MigrationSchemaEditor): Promise<void> {
+            await schema.createModel(Org551);
+            await schema.createModel(Member551);
+            await schema.createModel(Note551);
+          }
+        }
+
+        class Mig2AlterParent extends Migration {
+          name = "d1fk.0002_alter_org_slug";
+          override dependencies = ["d1fk.0001_init"];
+          async forwards(schema: MigrationSchemaEditor): Promise<void> {
+            await schema.alterField(
+              Org551,
+              "slug",
+              new CharField({ maxLength: 120, unique: true }),
+            );
+          }
+        }
+
+        const loader = new MigrationLoader();
+        loader.register(new Mig1(), "d1fk");
+        loader.register(new Mig2AlterParent(), "d1fk");
+        const executor = new MigrationExecutor(backend, loader);
+
+        const r1 = await executor.migrate({
+          to: "d1fk.0001_init",
+          verbosity: 0,
+        });
+        assertEquals(r1[0].success, true, r1[0].error);
+
+        // Also add a SET DEFAULT referencing table
+        await backend.executeRaw(
+          `CREATE TABLE "d1_tags_551" (
+            "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+            "org_id" INTEGER DEFAULT 1 REFERENCES "d1_orgs_551"("id") ON DELETE SET DEFAULT
+          )`,
+        );
+
+        await backend.executeRaw(
+          `INSERT INTO "d1_orgs_551" ("id", "slug") VALUES (1, 'acme')`,
+        );
+        await backend.executeRaw(
+          `INSERT INTO "d1_members_551" ("name", "org_id") VALUES ('Alice', 1)`,
+        );
+        await backend.executeRaw(
+          `INSERT INTO "d1_notes_551" ("body", "org_id") VALUES ('Keep me', 1)`,
+        );
+        await backend.executeRaw(
+          `INSERT INTO "d1_tags_551" ("org_id") VALUES (1)`,
+        );
+
+        // Attempting to rebuild parent table on D1 must FAIL CLOSED before DROP TABLE
+        const r2 = await executor.migrate({ verbosity: 0 });
+        assertEquals(r2.length, 1);
+        assertEquals(
+          r2[0].success,
+          false,
+          "Parent-table rebuild on D1 must fail closed when destructive child FKs exist",
+        );
+        assertEquals(
+          r2[0].error?.includes("ON DELETE CASCADE"),
+          true,
+          `Expected error to report ON DELETE CASCADE, got: ${r2[0].error}`,
+        );
+        assertEquals(
+          r2[0].error?.includes("ON DELETE SET NULL"),
+          true,
+          `Expected error to report ON DELETE SET NULL, got: ${r2[0].error}`,
+        );
+        assertEquals(
+          r2[0].error?.includes("ON DELETE SET DEFAULT"),
+          true,
+          `Expected error to report ON DELETE SET DEFAULT, got: ${r2[0].error}`,
+        );
+
+        // Zero child rows deleted or mutated!
+        const members = await backend.executeRaw<
+          { name: string; org_id: number }
+        >(
+          `SELECT "name", "org_id" FROM "d1_members_551"`,
+        );
+        assertEquals(members.length, 1);
+        assertEquals(members[0].name, "Alice");
+        assertEquals(members[0].org_id, 1);
+
+        const notes = await backend.executeRaw<
+          { body: string; org_id: number | null }
+        >(
+          `SELECT "body", "org_id" FROM "d1_notes_551"`,
+        );
+        assertEquals(notes.length, 1);
+        assertEquals(notes[0].org_id, 1);
+
+        const tags = await backend.executeRaw<{ org_id: number }>(
+          `SELECT "org_id" FROM "d1_tags_551"`,
+        );
+        assertEquals(tags.length, 1);
+        assertEquals(tags[0].org_id, 1);
+
+        // Parent table must remain completely untouched
+        assertEquals(
+          await backend.tableExists("_alexi_rebuild_d1_orgs_551"),
+          false,
+        );
+
+        // alterUniqueTogether on the parent table must also fail closed
+        const editor = backend.getMigrationSchemaEditor();
+        await assertRejects(
+          () => editor.alterUniqueTogether("d1_orgs_551", [], [["slug"]]),
+          Error,
+          "ON DELETE CASCADE",
+        );
+        const membersAfterUT = await backend.executeRaw(
+          `SELECT * FROM "d1_members_551"`,
+        );
+        assertEquals(membersAfterUT.length, 1);
+      } finally {
+        d1.close();
+      }
+    },
+  );
+
+  await t.step(
+    "fix #551: D1 alterField rollback restores original NOT NULL and UNIQUE constraints",
+    async () => {
+      const d1 = new MockD1DB();
+      try {
+        const backend = new D1Backend({ database: d1, name: "d1-551-rb" });
+
+        class UserD1 extends Model {
+          id = new AutoField({ primaryKey: true });
+          email = new CharField({ maxLength: 100, unique: true });
+
+          static objects = new Manager(UserD1);
+          static override meta = { dbTable: "d1_users_551" };
+        }
+
+        class Mig1 extends Migration {
+          name = "d1rb.0001_init";
+          override dependencies = [];
+          async forwards(schema: MigrationSchemaEditor): Promise<void> {
+            await schema.createModel(UserD1);
+          }
+        }
+
+        class Mig2Relax extends Migration {
+          name = "d1rb.0002_relax_email";
+          override dependencies = ["d1rb.0001_init"];
+          async forwards(schema: MigrationSchemaEditor): Promise<void> {
+            await schema.alterField(
+              UserD1,
+              "email",
+              new CharField({ maxLength: 320, null: true, unique: false }),
+            );
+          }
+        }
+
+        const loader = new MigrationLoader();
+        loader.register(new Mig1(), "d1rb");
+        loader.register(new Mig2Relax(), "d1rb");
+        const executor = new MigrationExecutor(backend, loader);
+
+        await executor.migrate({ to: "d1rb.0001_init", verbosity: 0 });
+        await backend.executeRaw(
+          `INSERT INTO "d1_users_551" ("email") VALUES (?)`,
+          ["alice@example.com"],
+        );
+
+        // Apply 0002 (relaxes NOT NULL and UNIQUE)
+        const fwd = await executor.migrate({ verbosity: 0 });
+        assertEquals(fwd[0].success, true, fwd[0].error);
+
+        // During 0002, duplicate and NULL inserts are allowed
+        await backend.executeRaw(
+          `INSERT INTO "d1_users_551" ("email") VALUES (?)`,
+          ["alice@example.com"],
+        );
+        await backend.executeRaw(
+          `INSERT INTO "d1_users_551" ("email") VALUES (?)`,
+          [null],
+        );
+
+        // Rollback must fail while violating rows exist (constraints are restored!)
+        const failedRollback = await executor.migrate({
+          to: "d1rb.0001_init",
+          verbosity: 0,
+        });
+        assertEquals(failedRollback[0].success, false);
+
+        // Remove violating rows, leaving only clean data + a valid post-migration row
+        await backend.executeRaw(
+          `DELETE FROM "d1_users_551" WHERE "id" > 1`,
+        );
+        await backend.executeRaw(
+          `INSERT INTO "d1_users_551" ("email") VALUES (?)`,
+          ["bob@example.com"],
+        );
+
+        // Rollback 0002 -> 0001 now succeeds
+        const bwd = await executor.migrate({
+          to: "d1rb.0001_init",
+          verbosity: 0,
+        });
+        assertEquals(bwd[0].success, true, bwd[0].error);
+
+        // Both pre- and post-migration rows are preserved
+        const rows = await backend.executeRaw<{ email: string }>(
+          `SELECT "email" FROM "d1_users_551" ORDER BY "id" ASC`,
+        );
+        assertEquals(rows.map((r) => r.email), [
+          "alice@example.com",
+          "bob@example.com",
+        ]);
+
+        // Original UNIQUE constraint must reject duplicates again
+        await assertRejects(
+          () =>
+            backend.executeRaw(
+              `INSERT INTO "d1_users_551" ("email") VALUES (?)`,
+              ["alice@example.com"],
+            ),
+          Error,
+        );
+
+        // Original NOT NULL constraint must reject NULL again
+        await assertRejects(
+          () =>
+            backend.executeRaw(
+              `INSERT INTO "d1_users_551" ("email") VALUES (?)`,
+              [null],
+            ),
+          Error,
+        );
+
+        // Valid distinct non-null insert still succeeds
+        await backend.executeRaw(
+          `INSERT INTO "d1_users_551" ("email") VALUES (?)`,
+          ["carol@example.com"],
         );
       } finally {
         d1.close();

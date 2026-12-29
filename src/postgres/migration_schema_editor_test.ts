@@ -561,3 +561,455 @@ Deno.test(
     );
   },
 );
+
+// ---------------------------------------------------------------------------
+// fix #551 — PostgreSQL alterField rollback restores original NOT NULL & UNIQUE
+// ---------------------------------------------------------------------------
+
+/**
+ * Stateful in-memory PostgreSQL table & catalog simulator for verifying
+ * forward + rollback `alterFieldWithDeprecation` constraint enforcement.
+ */
+function createStatefulPgMock(initial: {
+  tableName: string;
+  columns: Record<
+    string,
+    {
+      type: string;
+      notNull: boolean;
+      comment: string | null;
+    }
+  >;
+  uniqueConstraints: Record<string, string[]>;
+  rows?: Array<Record<string, unknown>>;
+}) {
+  const cols = new Map(
+    Object.entries(initial.columns).map(([k, v]) => [k, { ...v }]),
+  );
+  const uniqueConstraints = new Map<string, string[]>(
+    Object.entries(initial.uniqueConstraints).map(([k, v]) => [k, [...v]]),
+  );
+  const rows: Array<Record<string, unknown>> = (initial.rows ?? []).map(
+    (r) => ({ ...r }),
+  );
+  const executed: string[] = [];
+
+  const insertRow = (record: Record<string, unknown>): void => {
+    // Enforce live NOT NULL constraints
+    for (const [colName, colMeta] of cols.entries()) {
+      const val = record[colName] ?? null;
+      if (colMeta.notNull && val === null) {
+        throw new Error(
+          `null value in column "${colName}" of relation "${initial.tableName}" violates not-null constraint`,
+        );
+      }
+    }
+    // Enforce live UNIQUE constraints (NULLs are distinct in PostgreSQL)
+    for (const [conName, conCols] of uniqueConstraints.entries()) {
+      const newTuple = conCols.map((c) => record[c] ?? null);
+      if (newTuple.some((v) => v === null)) continue;
+      for (const existing of rows) {
+        const existingTuple = conCols.map((c) => existing[c] ?? null);
+        if (
+          existingTuple.length === newTuple.length &&
+          existingTuple.every((v, i) => v === newTuple[i])
+        ) {
+          throw new Error(
+            `duplicate key value violates unique constraint "${conName}"`,
+          );
+        }
+      }
+    }
+    const row: Record<string, unknown> = {};
+    for (const colName of cols.keys()) {
+      row[colName] = record[colName] ?? null;
+    }
+    rows.push(row);
+  };
+
+  const pool = {
+    async query(sql: string, params?: unknown[]) {
+      await Promise.resolve();
+      const trimmed = sql.trim();
+      executed.push(trimmed);
+
+      // Catalog: information_schema.columns
+      if (trimmed.includes("FROM information_schema.columns")) {
+        const colName = String(params?.[2] ?? "");
+        return { rows: [{ exists: cols.has(colName) }] };
+      }
+
+      // Catalog: pg_attribute + col_description (rollback state inspection)
+      if (trimmed.includes("col_description(")) {
+        const colName = String(params?.[2] ?? "");
+        const meta = cols.get(colName);
+        if (!meta) return { rows: [] };
+        return {
+          rows: [{ not_null: meta.notNull, col_comment: meta.comment }],
+        };
+      }
+
+      // Catalog: pg_attribute format_type
+      if (trimmed.includes("format_type(")) {
+        const names = [String(params?.[2] ?? ""), String(params?.[3] ?? "")];
+        return {
+          rows: names
+            .filter((n) => cols.has(n))
+            .map((n) => ({ name: n, formatted_type: cols.get(n)!.type })),
+        };
+      }
+
+      // Catalog: single-column pg_constraint lookup
+      if (
+        trimmed.includes("FROM pg_constraint") &&
+        trimmed.includes("array_length(c.conkey, 1) = 1")
+      ) {
+        const colName = String(params?.[2] ?? "");
+        const matches: Array<{ conname: string }> = [];
+        for (const [conname, conCols] of uniqueConstraints.entries()) {
+          if (conCols.length === 1 && conCols[0] === colName) {
+            matches.push({ conname });
+          }
+        }
+        return { rows: matches };
+      }
+
+      // Backfill check: SELECT EXISTS (... WHERE "dep" IS NULL AND "col" IS NOT NULL)
+      if (trimmed.includes("AS needs_backfill")) {
+        const match =
+          /WHERE\s+"([^"]+)"\s+IS NULL\s+AND\s+"([^"]+)"\s+IS NOT NULL/.exec(
+            trimmed,
+          );
+        if (!match) return { rows: [{ needs_backfill: false }] };
+        const [, depCol, curCol] = match;
+        const needs = rows.some((r) =>
+          (r[depCol] ?? null) === null && (r[curCol] ?? null) !== null
+        );
+        return { rows: [{ needs_backfill: needs }] };
+      }
+
+      // DDL: ADD COLUMN
+      const addColMatch =
+        /^ALTER TABLE "[^"]+"\."[^"]+" ADD COLUMN "([^"]+)" (.+)$/.exec(
+          trimmed,
+        );
+      if (addColMatch) {
+        const [, colName, colType] = addColMatch;
+        cols.set(colName, { type: colType, notNull: false, comment: null });
+        for (const r of rows) r[colName] = null;
+        return { rows: [] };
+      }
+
+      // DDL: DROP COLUMN
+      const dropColMatch =
+        /^ALTER TABLE "[^"]+"\."[^"]+" DROP COLUMN(?: IF EXISTS)? "([^"]+)"$/
+          .exec(trimmed);
+      if (dropColMatch) {
+        const [, colName] = dropColMatch;
+        cols.delete(colName);
+        for (const [conname, conCols] of [...uniqueConstraints.entries()]) {
+          if (conCols.includes(colName)) uniqueConstraints.delete(conname);
+        }
+        for (const r of rows) delete r[colName];
+        return { rows: [] };
+      }
+
+      // DDL: RENAME COLUMN
+      const renameColMatch =
+        /^ALTER TABLE "[^"]+"\."[^"]+" RENAME COLUMN "([^"]+)" TO "([^"]+)"$/
+          .exec(trimmed);
+      if (renameColMatch) {
+        const [, oldName, newName] = renameColMatch;
+        const meta = cols.get(oldName);
+        if (!meta) {
+          throw new Error(`column "${oldName}" does not exist`);
+        }
+        cols.delete(oldName);
+        cols.set(newName, meta);
+        for (const [conname, conCols] of uniqueConstraints.entries()) {
+          uniqueConstraints.set(
+            conname,
+            conCols.map((c) => (c === oldName ? newName : c)),
+          );
+        }
+        for (const r of rows) {
+          r[newName] = r[oldName];
+          delete r[oldName];
+        }
+        return { rows: [] };
+      }
+
+      // DDL: ALTER COLUMN DROP/SET NOT NULL
+      const notNullMatch =
+        /^ALTER TABLE "[^"]+"\."[^"]+" ALTER COLUMN "([^"]+)" (DROP|SET) NOT NULL$/
+          .exec(trimmed);
+      if (notNullMatch) {
+        const [, colName, action] = notNullMatch;
+        const meta = cols.get(colName);
+        if (!meta) throw new Error(`column "${colName}" does not exist`);
+        if (action === "SET") {
+          if (rows.some((r) => (r[colName] ?? null) === null)) {
+            throw new Error(
+              `column "${colName}" of relation "${initial.tableName}" contains null values`,
+            );
+          }
+          meta.notNull = true;
+        } else {
+          meta.notNull = false;
+        }
+        return { rows: [] };
+      }
+
+      // DDL: DROP CONSTRAINT IF EXISTS
+      const dropConMatch =
+        /^ALTER TABLE "[^"]+"\."[^"]+" DROP CONSTRAINT IF EXISTS "([^"]+)"$/
+          .exec(trimmed);
+      if (dropConMatch) {
+        uniqueConstraints.delete(dropConMatch[1]);
+        return { rows: [] };
+      }
+
+      // DDL: ADD CONSTRAINT UNIQUE
+      const addConMatch =
+        /^ALTER TABLE "[^"]+"\."[^"]+" ADD CONSTRAINT "([^"]+)" UNIQUE \((.+)\)$/
+          .exec(trimmed);
+      if (addConMatch) {
+        const [, conname, colList] = addConMatch;
+        const conCols = [...colList.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+        // Validate existing rows against new UNIQUE constraint
+        const seen = new Set<string>();
+        for (const r of rows) {
+          const vals = conCols.map((c) => r[c] ?? null);
+          if (vals.some((v) => v === null)) continue;
+          const key = JSON.stringify(vals);
+          if (seen.has(key)) {
+            throw new Error(
+              `could not create unique index "${conname}": duplicate values`,
+            );
+          }
+          seen.add(key);
+        }
+        uniqueConstraints.set(conname, conCols);
+        return { rows: [] };
+      }
+
+      // DDL: COMMENT ON COLUMN ... IS NULL | '...'
+      const commentMatch =
+        /^COMMENT ON COLUMN "[^"]+"\."[^"]+"\."([^"]+)" IS (NULL|'(?:''|[^'])*')$/
+          .exec(trimmed);
+      if (commentMatch) {
+        const [, colName, rawVal] = commentMatch;
+        const meta = cols.get(colName);
+        if (!meta) throw new Error(`column "${colName}" does not exist`);
+        meta.comment = rawVal === "NULL"
+          ? null
+          : rawVal.slice(1, -1).replaceAll("''", "'");
+        return { rows: [] };
+      }
+
+      // DML: UPDATE copy / backfill
+      const updateBackfillMatch =
+        /^UPDATE "[^"]+"\."[^"]+" SET "([^"]+)" = (?:CAST\()?"([^"]+)"(?:\s+AS .+\))? WHERE "([^"]+)" IS NULL AND "([^"]+)" IS NOT NULL$/
+          .exec(trimmed);
+      if (updateBackfillMatch) {
+        const [, targetCol, srcCol, depCol, curCol] = updateBackfillMatch;
+        for (const r of rows) {
+          if ((r[depCol] ?? null) === null && (r[curCol] ?? null) !== null) {
+            r[targetCol] = r[srcCol];
+          }
+        }
+        return { rows: [] };
+      }
+
+      const updateCopyMatch =
+        /^UPDATE "[^"]+"\."[^"]+" SET "([^"]+)" = "([^"]+)"$/.exec(trimmed);
+      if (updateCopyMatch) {
+        const [, targetCol, srcCol] = updateCopyMatch;
+        for (const r of rows) {
+          r[targetCol] = r[srcCol];
+        }
+        return { rows: [] };
+      }
+
+      return { rows: [] };
+    },
+  };
+
+  return { pool, cols, uniqueConstraints, rows, executed, insertRow };
+}
+
+Deno.test(
+  "PostgresMigrationSchemaEditor (fix #551): alterField rollback restores original NOT NULL & UNIQUE constraints and rejects duplicates/NULLs",
+  async () => {
+    const pg = createStatefulPgMock({
+      tableName: "users",
+      columns: {
+        email: {
+          type: "character varying(100)",
+          notNull: true,
+          comment: "Primary user email",
+        },
+      },
+      uniqueConstraints: {
+        users_email_key: ["email"],
+      },
+      rows: [{ email: "alice@example.com" }],
+    });
+
+    const editor = new PostgresMigrationSchemaEditor(pg.pool);
+
+    // 1. Forward alterField relaxing NOT NULL + UNIQUE
+    await editor.alterFieldWithDeprecation(
+      "users",
+      "email",
+      "_deprecated_0002_email",
+      new CharField({ maxLength: 320, null: true, unique: false }),
+    );
+
+    // Rollback metadata comment must be recorded on the deprecated column
+    assertEquals(
+      pg.cols.get("_deprecated_0002_email")?.comment?.startsWith(
+        "alexi:alter_rollback=",
+      ),
+      true,
+    );
+
+    // During migration 0002, valid post-migration inserts (and relaxed inserts) succeed
+    pg.insertRow({ email: "bob@example.com" });
+
+    // 2. Rollback alterField
+    pg.executed.length = 0;
+    await editor.reverseAlterFieldWithDeprecation(
+      "users",
+      "email",
+      "_deprecated_0002_email",
+    );
+
+    // Must reinstate NOT NULL, original UNIQUE constraint name, and original comment
+    assertEquals(
+      pg.executed.some((s) =>
+        s === `ALTER TABLE "public"."users" ALTER COLUMN "email" SET NOT NULL`
+      ),
+      true,
+      `Expected SET NOT NULL on rollback, got:\n${pg.executed.join("\n")}`,
+    );
+    assertEquals(
+      pg.executed.some((s) =>
+        s ===
+          `ALTER TABLE "public"."users" ADD CONSTRAINT "users_email_key" UNIQUE ("email")`
+      ),
+      true,
+      `Expected original UNIQUE constraint restored on rollback, got:\n${
+        pg.executed.join("\n")
+      }`,
+    );
+    assertEquals(
+      pg.cols.get("email")?.comment,
+      "Primary user email",
+      "Original user column comment must be restored on rollback",
+    );
+    assertEquals(pg.cols.get("email")?.notNull, true);
+    assertEquals(pg.uniqueConstraints.get("users_email_key"), ["email"]);
+
+    // Parked deprecated column must remain relaxed (nullable, non-unique)
+    assertEquals(pg.cols.get("_deprecated_0002_email")?.notNull, false);
+
+    // Duplicate insert must be REJECTED after rollback
+    let dupRejected = false;
+    try {
+      pg.insertRow({ email: "alice@example.com" });
+    } catch {
+      dupRejected = true;
+    }
+    assertEquals(
+      dupRejected,
+      true,
+      "Duplicate insert must be rejected after PostgreSQL alterField rollback",
+    );
+
+    // NULL insert must be REJECTED after rollback
+    let nullRejected = false;
+    try {
+      pg.insertRow({ email: null });
+    } catch {
+      nullRejected = true;
+    }
+    assertEquals(
+      nullRejected,
+      true,
+      "NULL insert must be rejected after PostgreSQL alterField rollback",
+    );
+
+    // New distinct non-null insert must SUCCEED
+    pg.insertRow({ email: "carol@example.com" });
+    assertEquals(pg.rows.length, 3);
+
+    // Second forward + rollback cycle (widen keeping NOT NULL + UNIQUE) must also restore constraints
+    await editor.alterFieldWithDeprecation(
+      "users",
+      "email",
+      "_deprecated_0002_email",
+      new CharField({ maxLength: 320, unique: true }),
+    );
+    await editor.reverseAlterFieldWithDeprecation(
+      "users",
+      "email",
+      "_deprecated_0002_email",
+    );
+
+    assertEquals(pg.cols.get("email")?.notNull, true);
+    assertEquals(pg.uniqueConstraints.get("users_email_key"), ["email"]);
+
+    let dupRejectedSecond = false;
+    try {
+      pg.insertRow({ email: "bob@example.com" });
+    } catch {
+      dupRejectedSecond = true;
+    }
+    assertEquals(dupRejectedSecond, true);
+  },
+);
+
+Deno.test(
+  "PostgresMigrationSchemaEditor (fix #551): rollback of nullable non-unique column does not spuriously add NOT NULL or UNIQUE",
+  async () => {
+    const pg = createStatefulPgMock({
+      tableName: "profiles",
+      columns: {
+        bio: {
+          type: "character varying(100)",
+          notNull: false,
+          comment: null,
+        },
+      },
+      uniqueConstraints: {},
+      rows: [{ bio: "hello" }],
+    });
+
+    const editor = new PostgresMigrationSchemaEditor(pg.pool);
+
+    // Forward: tighten nullable/non-unique bio -> NOT NULL UNIQUE
+    await editor.alterFieldWithDeprecation(
+      "profiles",
+      "bio",
+      "_deprecated_0002_bio",
+      new CharField({ maxLength: 200, null: false, unique: true }),
+    );
+    assertEquals(pg.cols.get("bio")?.notNull, true);
+    assertEquals(pg.uniqueConstraints.has("uniq_profiles_bio"), true);
+
+    // Rollback: bio must return to nullable, non-unique
+    await editor.reverseAlterFieldWithDeprecation(
+      "profiles",
+      "bio",
+      "_deprecated_0002_bio",
+    );
+    assertEquals(pg.cols.get("bio")?.notNull, false);
+    assertEquals(pg.uniqueConstraints.size, 0);
+
+    // NULL and duplicate inserts must succeed again
+    pg.insertRow({ bio: null });
+    pg.insertRow({ bio: "hello" });
+    assertEquals(pg.rows.length, 3);
+  },
+);
