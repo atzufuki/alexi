@@ -879,4 +879,155 @@ Deno.test("D1SchemaEditor & MigrationExecutor", async (t) => {
       }
     },
   );
+
+  await t.step(
+    "fix #559: D1 rebuild checks tables matching _cf_% / sqlite_% SQL wildcards and excludes only literal prefixes",
+    async () => {
+      const d1 = new MockD1DB();
+      try {
+        const backend = new D1Backend({
+          database: d1,
+          name: "d1-559-wildcard",
+        });
+        const editor = backend.getMigrationSchemaEditor();
+
+        const actions: Array<{
+          action: "CASCADE" | "SET NULL" | "SET DEFAULT";
+          childTable: string;
+        }> = [
+          { action: "CASCADE", childTable: "acf_items" },
+          { action: "SET NULL", childTable: "xcf_orders" },
+          { action: "SET DEFAULT", childTable: "sqlitex_links" },
+        ];
+
+        for (const { action, childTable } of actions) {
+          const parentTable = `d1_parent_wc_${childTable}`;
+          await backend.executeRaw(
+            `CREATE TABLE "${parentTable}" (
+              "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+              "slug" VARCHAR(60) NOT NULL UNIQUE
+            )`,
+          );
+          await backend.executeRaw(
+            `CREATE TABLE "${childTable}" (
+              "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+              "parent_id" INTEGER DEFAULT 1 REFERENCES "${parentTable}"("id") ON DELETE ${action}
+            )`,
+          );
+          await backend.executeRaw(
+            `INSERT INTO "${parentTable}" ("id", "slug") VALUES (1, 'acme')`,
+          );
+          await backend.executeRaw(
+            `INSERT INTO "${childTable}" ("parent_id") VALUES (1)`,
+          );
+
+          await assertRejects(
+            () =>
+              editor.alterFieldWithDeprecation!(
+                parentTable,
+                "slug",
+                "_deprecated_0002_slug",
+                new CharField({ maxLength: 120, unique: true }),
+              ),
+            Error,
+            `ON DELETE ${action}`,
+          );
+
+          const rows = await backend.executeRaw<{ parent_id: number }>(
+            `SELECT "parent_id" FROM "${childTable}"`,
+          );
+          assertEquals(rows.length, 1);
+          assertEquals(rows[0].parent_id, 1);
+          assertEquals(
+            await backend.tableExists(`_alexi_rebuild_${parentTable}`),
+            false,
+          );
+        }
+
+        // Literal _cf_ prefixed internal table must remain excluded
+        await backend.executeRaw(
+          `CREATE TABLE "d1_parent_cf_lit" (
+            "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+            "slug" VARCHAR(60) NOT NULL UNIQUE
+          )`,
+        );
+        await backend.executeRaw(
+          `CREATE TABLE "_cf_internal_559" (
+            "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+            "parent_id" INTEGER REFERENCES "d1_parent_cf_lit"("id") ON DELETE CASCADE
+          )`,
+        );
+        await editor.alterFieldWithDeprecation!(
+          "d1_parent_cf_lit",
+          "slug",
+          "_deprecated_0002_slug",
+          new CharField({ maxLength: 120, unique: true }),
+        );
+        assertEquals(await backend.tableExists("d1_parent_cf_lit"), true);
+      } finally {
+        d1.close();
+      }
+    },
+  );
+
+  await t.step(
+    "fix #559: D1 rebuild fails closed for self-referencing tables with CASCADE, SET NULL, and SET DEFAULT",
+    async () => {
+      const d1 = new MockD1DB();
+      try {
+        const backend = new D1Backend({ database: d1, name: "d1-559-self" });
+        const editor = backend.getMigrationSchemaEditor();
+
+        const actions: Array<"CASCADE" | "SET NULL" | "SET DEFAULT"> = [
+          "CASCADE",
+          "SET NULL",
+          "SET DEFAULT",
+        ];
+
+        for (const [idx, action] of actions.entries()) {
+          const tableName = `d1_self_559_${idx}`;
+          await backend.executeRaw(
+            `CREATE TABLE "${tableName}" (
+              "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+              "label" VARCHAR(60) NOT NULL UNIQUE,
+              "parent_id" INTEGER DEFAULT 1 REFERENCES "${tableName}"("id") ON DELETE ${action}
+            )`,
+          );
+          await backend.executeRaw(
+            `INSERT INTO "${tableName}" ("id", "label", "parent_id") VALUES (1, 'root', NULL)`,
+          );
+          await backend.executeRaw(
+            `INSERT INTO "${tableName}" ("id", "label", "parent_id") VALUES (2, 'child', 1)`,
+          );
+
+          await assertRejects(
+            () =>
+              editor.alterFieldWithDeprecation!(
+                tableName,
+                "label",
+                "_deprecated_0002_label",
+                new CharField({ maxLength: 120, unique: true }),
+              ),
+            Error,
+            `ON DELETE ${action}`,
+          );
+
+          const rows = await backend.executeRaw<
+            { id: number; label: string; parent_id: number | null }
+          >(
+            `SELECT "id", "label", "parent_id" FROM "${tableName}" ORDER BY "id"`,
+          );
+          assertEquals(rows.length, 2);
+          assertEquals(rows[1].label, "child");
+          assertEquals(rows[1].parent_id, 1);
+          assertEquals(
+            await backend.tableExists(`_alexi_rebuild_${tableName}`),
+            false,
+          );
+        }
+      } finally {
+        d1.close();
+      }
+    },
+  );
 });

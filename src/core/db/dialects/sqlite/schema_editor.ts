@@ -1353,10 +1353,7 @@ export abstract class BaseSQLiteSchemaEditor
     tableName: string,
   ): Promise<void> {
     const tables = await this.queryRows<{ name: string }>(
-      `SELECT name FROM sqlite_master
-       WHERE type = 'table'
-         AND name NOT LIKE 'sqlite_%'
-         AND name NOT LIKE '_cf_%'`,
+      `SELECT name FROM sqlite_master WHERE type = 'table'`,
     );
 
     const targetLower = tableName.toLowerCase();
@@ -1365,7 +1362,11 @@ export abstract class BaseSQLiteSchemaEditor
 
     for (const { name: childTable } of tables) {
       const childLower = childTable.toLowerCase();
-      if (childLower === targetLower || childLower === rebuildLower) {
+      if (
+        childLower.startsWith("sqlite_") ||
+        childLower.startsWith("_cf_") ||
+        childLower === rebuildLower
+      ) {
         continue;
       }
 
