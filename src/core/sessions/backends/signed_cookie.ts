@@ -13,6 +13,7 @@
 
 import { getSecretKey } from "../../auth/jwt.ts";
 import {
+  generateSessionKey,
   requireSecretKey,
   signJsonPayload,
   verifyJsonPayload,
@@ -21,6 +22,18 @@ import type { SessionData, SessionStore } from "../types.ts";
 
 /** Default domain-separation salt for signed session cookies. */
 const DEFAULT_SALT = "alexi.sessions.signed_cookie";
+
+/** Maximum length permitted for the logical session identifier `k`. */
+const MAX_SESSION_KEY_LENGTH = 128;
+
+function isSafeSessionKey(key: unknown): key is string {
+  return (
+    typeof key === "string" &&
+    key.length > 0 &&
+    key.length <= MAX_SESSION_KEY_LENGTH &&
+    !key.includes(".")
+  );
+}
 
 interface SignedCookieEnvelope {
   /** Session data dictionary. */
@@ -72,11 +85,9 @@ export class SignedCookieSessionBackend implements SessionStore {
     );
   }
 
-  /**
-   * Verify the HMAC-SHA256 signature and expiration of `cookieValue` and return
-   * the decoded session data, or `null` if invalid/tampered/expired.
-   */
-  async load(cookieValue: string): Promise<SessionData | null> {
+  private async _verifyEnvelope(
+    cookieValue: string,
+  ): Promise<SignedCookieEnvelope | null> {
     const secretKey = this._resolveSecretKeyForVerify();
     if (!secretKey) return null;
 
@@ -99,11 +110,71 @@ export class SignedCookieSessionBackend implements SessionStore {
       return null;
     }
 
+    return envelope;
+  }
+
+  private async _resolveSessionKey(
+    sessionKey: string,
+    secretKey: string,
+  ): Promise<string> {
+    if (!sessionKey) {
+      return generateSessionKey();
+    }
+    if (sessionKey.includes(".")) {
+      const existing = await verifyJsonPayload<SignedCookieEnvelope>(
+        sessionKey,
+        secretKey,
+        this._salt,
+      );
+      if (
+        existing &&
+        typeof existing === "object" &&
+        isSafeSessionKey(existing.k)
+      ) {
+        return existing.k;
+      }
+      return generateSessionKey();
+    }
+    if (!isSafeSessionKey(sessionKey)) {
+      return generateSessionKey();
+    }
+    return sessionKey;
+  }
+
+  /**
+   * Verify the HMAC-SHA256 signature and expiration of `cookieValue` and return
+   * the decoded session data, or `null` if invalid/tampered/expired.
+   */
+  async load(cookieValue: string): Promise<SessionData | null> {
+    const envelope = await this._verifyEnvelope(cookieValue);
+    if (!envelope) return null;
     return { ...envelope.d };
   }
 
   /**
+   * Verify the HMAC-SHA256 signature and expiration of `cookieValue` and return
+   * both the decoded session data and the logical session identifier to reuse
+   * on subsequent saves.
+   */
+  async loadWithKey(
+    cookieValue: string,
+  ): Promise<{ data: SessionData; sessionKey: string } | null> {
+    const envelope = await this._verifyEnvelope(cookieValue);
+    if (!envelope) return null;
+    return {
+      data: { ...envelope.d },
+      sessionKey: isSafeSessionKey(envelope.k)
+        ? envelope.k
+        : generateSessionKey(),
+    };
+  }
+
+  /**
    * Encode and sign `data` with HMAC-SHA256 and return the signed cookie value.
+   *
+   * Never nests a previously signed cookie token inside the envelope key `k`;
+   * if a signed token is passed as `sessionKey`, its logical key is reused
+   * (or replaced with a fresh random key when invalid or already nested).
    */
   async save(
     sessionKey: string,
@@ -111,10 +182,11 @@ export class SignedCookieSessionBackend implements SessionStore {
     maxAgeSeconds: number,
   ): Promise<string> {
     const secretKey = this._resolveSecretKeyForSign();
+    const logicalKey = await this._resolveSessionKey(sessionKey, secretKey);
     const envelope: SignedCookieEnvelope = {
       d: { ...data },
       e: Date.now() + Math.max(0, maxAgeSeconds) * 1000,
-      k: sessionKey,
+      k: logicalKey,
     };
     return await signJsonPayload(envelope, secretKey, this._salt);
   }

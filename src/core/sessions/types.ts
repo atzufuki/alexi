@@ -45,6 +45,16 @@ export interface SessionStore {
   load(sessionKey: string): Promise<SessionData | null>;
 
   /**
+   * Optional variant of {@link load} for stateless backends (such as
+   * `SignedCookieSessionBackend`) whose cookie value wraps a separate logical
+   * session identifier. Returns both the decoded session data and the logical
+   * `sessionKey` to keep on the `Session` instance for subsequent saves.
+   */
+  loadWithKey?(
+    sessionKey: string,
+  ): Promise<{ data: SessionData; sessionKey: string } | null>;
+
+  /**
    * Persist session data with a TTL of `maxAgeSeconds` and return the cookie
    * value to emit in the `Set-Cookie` header.
    */
