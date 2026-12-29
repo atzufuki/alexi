@@ -6,13 +6,14 @@ REST APIs.
 
 ## Overview
 
-| Backend        | Package / Import                    | Use Case                              | Environment                    |
-| -------------- | ----------------------------------- | ------------------------------------- | ------------------------------ |
-| **PostgreSQL** | `@alexi/db-postgres`                | Production relational SQL (`npm:pg`)  | Deno server                    |
-| **SQLite**     | `@alexi/db-sqlite`                  | Embedded local SQL (`@db/sqlite` FFI) | Deno server (`--unstable-ffi`) |
-| **DenoKV**     | `@alexi/core/db/backends/denokv`    | Zero-config KV / Deno Deploy          | Deno server (`--unstable-kv`)  |
-| **IndexedDB**  | `@alexi/core/db/backends/indexeddb` | Offline-first browser storage         | Browser / SW                   |
-| **REST**       | `@alexi/core/db/backends/rest`      | Remote API communication              | Browser / SW / Deno            |
+| Backend           | Package / Import                    | Use Case                                    | Environment                    |
+| ----------------- | ----------------------------------- | ------------------------------------------- | ------------------------------ |
+| **PostgreSQL**    | `@alexi/db-postgres`                | Production relational SQL (`npm:pg`)        | Deno server                    |
+| **SQLite**        | `@alexi/db-sqlite`                  | Embedded local SQL (`@db/sqlite` FFI)       | Deno server (`--unstable-ffi`) |
+| **Cloudflare D1** | `@alexi/cloudflare/d1`              | Edge SQLite on Cloudflare Workers (pure TS) | Cloudflare Workers             |
+| **DenoKV**        | `@alexi/core/db/backends/denokv`    | Zero-config KV / Deno Deploy                | Deno server (`--unstable-kv`)  |
+| **IndexedDB**     | `@alexi/core/db/backends/indexeddb` | Offline-first browser storage               | Browser / SW                   |
+| **REST**          | `@alexi/core/db/backends/rest`      | Remote API communication                    | Browser / SW / Deno            |
 
 > **Why PostgreSQL and SQLite are separate packages:** Keeping `npm:pg` and
 > `@db/sqlite` FFI out of `@alexi/core` ensures `@alexi/core` stays 100% pure
@@ -143,6 +144,47 @@ const backend = new SQLiteBackend({
 ```bash
 deno run -A --unstable-ffi manage.ts runserver --settings ./project/settings.ts
 ```
+
+## Cloudflare D1 Backend (`@alexi/cloudflare/d1`)
+
+Pure-TypeScript, zero-FFI ORM backend and async migration schema editor for
+Cloudflare Workers' D1 SQLite database binding (`env.DB`). Shares the pure-TS
+SQLite query builder and DDL generator from `@alexi/core/db/dialects/sqlite`
+without pulling in `@db/sqlite` FFI or `Deno.*` APIs.
+
+```typescript
+import { D1Backend, type D1Database } from "@alexi/cloudflare/d1";
+import { setBackend } from "@alexi/core/db";
+
+export default {
+  async fetch(_request: Request, env: { DB: D1Database }) {
+    setBackend(new D1Backend({ database: env.DB }));
+    const todos = await TodoModel.objects.all().fetch();
+    return Response.json(todos.array().map((t) => t.toDB()));
+  },
+};
+```
+
+### Cloudflare D1 Transaction Notes
+
+Because Cloudflare D1 does not support interactive SQL `BEGIN` / `COMMIT` /
+`ROLLBACK` / `SAVEPOINT` transactions, `D1Backend` models D1's batch atomicity
+explicitly:
+
+- Multi-statement writes inside `atomic()` (`update`, `partialUpdate`, `delete`,
+  `bulkUpdate`, `updateMany`, `deleteMany`, and explicit-PK `insert` /
+  `bulkInsert`) are buffered and committed atomically in one `db.batch([...])`
+  call on exit (with genuine queue-index savepoints for nested `atomic()`).
+- Interactive reads (`execute`, `getById`, `count`, `aggregate`, `executeRaw`)
+  and auto-increment inserts without an explicit primary key throw
+  `D1TransactionError` inside `atomic()`.
+- Use `backend.batch([...])` directly when you need a mixed read/write atomic D1
+  batch, and `D1SchemaEditor` (`@alexi/cloudflare/d1/schema`) for async DDL or
+  `dryRun: true` SQL generation.
+
+> **Release checklist note:** `@alexi/cloudflare` is a workspace package under
+> `src/cloudflare/` and should be added to `.github/workflows/publish.yml` and
+> `.github/workflows/release-prepare.yml` once approved by maintainers.
 
 ## DenoKV Backend (`@alexi/core/db/backends/denokv`)
 
