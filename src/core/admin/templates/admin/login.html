@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="auto">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Log in | {{ siteTitle }}</title>
+    <!-- Restore saved theme before first paint to avoid flash -->
+    <script>
+    (function () {
+      var t = localStorage.getItem("adminTheme");
+      if (t === "dark" || t === "light") {
+        document.documentElement.setAttribute("data-theme", t);
+      }
+    })();
+    </script>
+    <link rel="stylesheet" href="{{ urlPrefix }}/static/css/admin.css">
+    <script src="{{ urlPrefix }}/static/js/htmx.min.js" defer></script>
+    <script src="{{ urlPrefix }}/static/js/admin.js" defer></script>
+  </head>
+  <body>
+    <div class="admin-login-wrapper">
+      <div class="admin-login-box">
+        <div class="admin-login-header">
+          <h1 class="admin-login-title">{{ siteTitle }}</h1>
+          <p class="admin-login-subtitle">Please log in to continue.</p>
+        </div>
+        {% if error %}
+          <div class="admin-alert admin-alert-error">{{ error }}</div>
+        {% endif %}
+        <form
+          method="POST"
+          action="{{ urlPrefix }}/login/"
+          hx-post="{{ urlPrefix }}/login/"
+          hx-target="body"
+          hx-swap="outerHTML"
+        >
+          {% csrf_token %}
+          {% if next %}
+            <input type="hidden" name="next" value="{{ next }}">
+          {% endif %}
+          <div class="admin-form-row">
+            <label class="admin-label admin-label-required" for="email"
+            >Email address</label>
+            <input
+              class="admin-input"
+              type="email"
+              id="email"
+              name="email"
+              autocomplete="email"
+              required
+              autofocus
+            >
+          </div>
+          <div class="admin-form-row">
+            <label class="admin-label admin-label-required" for="password"
+            >Password</label>
+            <input
+              class="admin-input"
+              type="password"
+              id="password"
+              name="password"
+              autocomplete="current-password"
+              required
+            >
+          </div>
+          <div class="admin-form-actions">
+            <button
+              type="submit"
+              class="admin-btn admin-btn-primary"
+              style="width: 100%"
+            >
+              Log in
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </body>
+</html>

@@ -17,7 +17,7 @@ export function generateViewsTs(name: string): string {
  * @module ${name}/views
  */
 
-import { DetailView, ListView, TemplateView, View } from "@alexi/views";
+import { DetailView, ListView, TemplateView, View } from "@alexi/core/views";
 import { PostModel } from "@${name}/models.ts";
 
 /** Home page view. */
@@ -69,7 +69,7 @@ export class PostDetailView extends DetailView<typeof PostModel.prototype> {
 /** Handles creating a new post via a GET form and a POST submission. */
 export class PostCreateView extends View {
   async get(request: Request, params: Record<string, string>): Promise<Response> {
-    const view = TemplateView.as_view({ templateName: "${name}/post_form.html" });
+    const view = TemplateView.asView({ templateName: "${name}/post_form.html" });
     return view(request, params);
   }
 
@@ -109,30 +109,6 @@ export function healthView(_request: Request): Response {
     status: "ok",
     timestamp: new Date().toISOString(),
   });
-}
-
-/** Serves uploaded media files from the ./uploads directory. */
-export async function uploadsView(
-  _request: Request,
-  params: Record<string, string>,
-): Promise<Response> {
-  const filePath = \`./uploads/\${params["path"]}\`;
-  try {
-    const file = await Deno.readFile(filePath);
-    const ext = filePath.split(".").pop()?.toLowerCase() ?? "";
-    const contentTypes: Record<string, string> = {
-      jpg: "image/jpeg",
-      jpeg: "image/jpeg",
-      png: "image/png",
-      gif: "image/gif",
-      webp: "image/webp",
-      svg: "image/svg+xml",
-    };
-    const contentType = contentTypes[ext] ?? "application/octet-stream";
-    return new Response(file, { headers: { "content-type": contentType } });
-  } catch {
-    return new Response("Not found", { status: 404 });
-  }
 }
 `;
 }

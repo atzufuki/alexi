@@ -114,7 +114,7 @@ export abstract class BaseRenderer {
  * @example
  * ```ts
  * class MyViewSet extends ModelViewSet {
- *   renderer_classes = [JSONRenderer, CSVRenderer];
+ *   rendererClasses = [JSONRenderer, CSVRenderer];
  * }
  * ```
  */
@@ -141,7 +141,7 @@ export class JSONRenderer extends BaseRenderer {
  * @example
  * ```ts
  * class MyViewSet extends ModelViewSet {
- *   renderer_classes = [JSONRenderer, XMLRenderer];
+ *   rendererClasses = [JSONRenderer, XMLRenderer];
  * }
  * // Accept: application/xml → XML response
  * // ?format=xml → XML response
@@ -208,7 +208,7 @@ export class XMLRenderer extends BaseRenderer {
  * @example
  * ```ts
  * class MyViewSet extends ModelViewSet {
- *   renderer_classes = [JSONRenderer, CSVRenderer];
+ *   rendererClasses = [JSONRenderer, CSVRenderer];
  * }
  * // Accept: text/csv → CSV response
  * // ?format=csv → CSV response
@@ -428,11 +428,14 @@ export async function renderResponse(
   renderer: BaseRenderer,
   context?: RenderContext,
 ): Promise<Response> {
-  // If already non-JSON (e.g., a redirect or file download), pass through
+  // If already non-JSON (e.g., an HTML page, redirect, or file download) and
+  // either the renderer is JSONRenderer or the response already carries the
+  // negotiated renderer's media type, pass it through without consuming body.
   const contentType = response.headers.get("Content-Type") ?? "";
   if (
     !contentType.includes("application/json") &&
-    renderer instanceof JSONRenderer
+    (renderer instanceof JSONRenderer ||
+      contentType.toLowerCase().includes(renderer.mediaType.toLowerCase()))
   ) {
     return response;
   }

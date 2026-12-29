@@ -2,14 +2,17 @@
  * Built-in Commands for Alexi Core
  *
  * Core management commands. Other commands are provided by their respective modules:
- * - bundle, collectstatic → @alexi/staticfiles
- * - runserver (desktop) → @alexi/webui
- * - createsuperuser → @alexi/auth
+ * - collectstatic → @alexi/core/staticfiles
+ * - bundle → @alexi/bundler
+ * - createsuperuser → @alexi/core/auth
  *
  * @module @alexi/core/commands
  */
 
 export { HelpCommand } from "./help.ts";
+export { CheckCommand } from "./check.ts";
+export { DumpdataCommand } from "./dumpdata.ts";
+export { LoaddataCommand } from "./loaddata.ts";
 export { TestCommand } from "./test.ts";
 export type { TestConfig } from "./test.ts";
 export { StartAppCommand } from "./startapp.ts";

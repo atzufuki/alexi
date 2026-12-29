@@ -26,7 +26,7 @@
  * import { AssetModel } from "@myapp/models";
  *
  * class AssetSerializer extends ModelSerializer {
- *   static Meta = {
+ *   static override meta = {
  *     model: AssetModel,
  *     fields: ["id", "name", "description", "createdAt"],
  *     readOnlyFields: ["id", "createdAt"],
@@ -95,7 +95,12 @@ export {
   ValidationError,
 } from "./serializer.ts";
 
-export type { SerializerOptions, ValidationErrors } from "./serializer.ts";
+export type {
+  SerializerFieldOrNested,
+  SerializerOptions,
+  ValidationErrorDetail,
+  ValidationErrors,
+} from "./serializer.ts";
 
 // ============================================================================
 // ModelSerializer

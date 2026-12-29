@@ -3,7 +3,7 @@
  *
  * Built-in command that displays help information about available commands.
  *
- * @module @alexi/management/commands/help
+ * @module @alexi/core/management/commands/help
  */
 
 import { BaseCommand, success } from "../base_command.ts";

@@ -5,6 +5,7 @@
  */
 
 import { assertEquals, assertExists } from "jsr:@std/assert@1";
+import { APIException } from "../exceptions.ts";
 import {
   AcceptHeaderVersioning,
   applyVersioning,
@@ -215,23 +216,23 @@ Deno.test("applyVersioning: returns 400 for invalid version", () => {
 // ViewSet integration tests
 // ============================================================================
 
-Deno.test("ViewSet.getVersioning: returns null when no versioning_class", () => {
+Deno.test("ViewSet.getVersioning: returns null when no versioningClass", () => {
   const vs = new ViewSet();
   assertEquals(vs.getVersioning(), null);
 });
 
 Deno.test("ViewSet.getVersioning: returns versioning instance", () => {
   const vs = new ViewSet();
-  vs.versioning_class = URLPathVersioning;
+  vs.versioningClass = URLPathVersioning;
   const versioning = vs.getVersioning();
   assertExists(versioning);
   assertEquals(versioning instanceof URLPathVersioning, true);
 });
 
-Deno.test("ViewSet.getVersioning: applies versioning_config", () => {
+Deno.test("ViewSet.getVersioning: applies versioningConfig", () => {
   const vs = new ViewSet();
-  vs.versioning_class = URLPathVersioning;
-  vs.versioning_config = {
+  vs.versioningClass = URLPathVersioning;
+  vs.versioningConfig = {
     defaultVersion: "v1",
     allowedVersions: ["v1", "v2"],
     versionParam: "ver",
@@ -245,8 +246,8 @@ Deno.test("ViewSet.getVersioning: applies versioning_config", () => {
 
 Deno.test("ViewSet.getVersioning: applies QueryParameterVersioning config", () => {
   const vs = new ViewSet();
-  vs.versioning_class = QueryParameterVersioning;
-  vs.versioning_config = {
+  vs.versioningClass = QueryParameterVersioning;
+  vs.versioningConfig = {
     defaultVersion: "1.0",
     allowedVersions: ["1.0", "2.0"],
     versionParam: "api_version",
@@ -259,7 +260,63 @@ Deno.test("ViewSet.getVersioning: applies QueryParameterVersioning config", () =
 
 Deno.test("VersionNotAllowedError: has correct properties", () => {
   const err = new VersionNotAllowedError("Invalid version", ["v1", "v2"]);
+  assertEquals(err instanceof APIException, true);
   assertEquals(err.status, 400);
+  assertEquals(err.statusCode, 400);
   assertEquals(err.allowedVersions, ["v1", "v2"]);
   assertEquals(err.name, "VersionNotAllowedError");
+});
+
+Deno.test("AcceptHeaderVersioning: handles multi-range Accept headers without leaking commas", () => {
+  const versioning = new AcceptHeaderVersioning();
+  const ctx = makeContext(
+    "http://localhost/api/users/",
+    {},
+    { Accept: "application/json; version=2.0, text/html; q=0.9, */*; q=0.8" },
+  );
+
+  assertEquals(versioning.determineVersion(ctx.request, ctx.params), "2.0");
+});
+
+Deno.test("AcceptHeaderVersioning: strips quotes and handles spaces/case-insensitive param", () => {
+  const versioning = new AcceptHeaderVersioning();
+  const ctx = makeContext(
+    "http://localhost/api/users/",
+    {},
+    { Accept: 'application/json; charset=utf-8; Version = "2.1"' },
+  );
+
+  assertEquals(versioning.determineVersion(ctx.request, ctx.params), "2.1");
+});
+
+Deno.test("AcceptHeaderVersioning: respects quality q weights across multiple media ranges", () => {
+  const versioning = new AcceptHeaderVersioning();
+  const ctx = makeContext(
+    "http://localhost/api/users/",
+    {},
+    {
+      Accept:
+        "application/json; version=1.0; q=0.5, application/json; version=2.0; q=0.9",
+    },
+  );
+
+  assertEquals(versioning.determineVersion(ctx.request, ctx.params), "2.0");
+});
+
+Deno.test("AcceptHeaderVersioning: supports custom versionParam via versioningConfig", () => {
+  const vs = new ViewSet();
+  vs.versioningClass = AcceptHeaderVersioning;
+  vs.versioningConfig = {
+    defaultVersion: "1",
+    allowedVersions: ["1", "2"],
+    versionParam: "api_version",
+  };
+  const versioning = vs.getVersioning() as AcceptHeaderVersioning;
+  const ctx = makeContext(
+    "http://localhost/api/users/",
+    {},
+    { Accept: "application/json; api_version=2, text/plain; q=0.5" },
+  );
+
+  assertEquals(versioning.getVersion(ctx.request, ctx.params), "2");
 });

@@ -38,54 +38,100 @@ target for Alexi apps.
 
 ### Update Settings for Production
 
-Create or update `project/web.settings.ts` for production:
+Create or update `project/production.ts` for production:
 
 ```ts
-// project/web.settings.ts
+// project/production.ts
+import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
+import { DbConfig } from "@alexi/core/db";
+import { AuthConfig, AuthenticationMiddleware } from "@alexi/core/auth";
+import { AdminConfig } from "@alexi/core/admin";
+import { SessionMiddleware, SessionsConfig } from "@alexi/core/sessions";
+import { StaticfilesConfig, StaticFilesStorage } from "@alexi/core/staticfiles";
+import { S3Storage } from "@alexi/core/storage/backends/s3";
+import {
+  CommonMiddleware,
+  corsMiddleware,
+  CsrfViewMiddleware,
+  errorHandlerMiddleware,
+  loggingMiddleware,
+  SecurityMiddleware,
+} from "@alexi/core/middleware";
+import { MyAppConfig } from "@myapp/mod.ts";
+import { UserModel } from "@myapp/models.ts";
 
 // Use environment variables for sensitive data
-export const DEBUG = Deno.env.get("DEBUG") === "true";
-export const SECRET_KEY = Deno.env.get("SECRET_KEY") ??
-  "change-me-in-production";
+export const DEBUG = false;
+export const SECRET_KEY = Deno.env.get("SECRET_KEY") ?? "";
+export const AUTH_USER_MODEL = UserModel;
 
 // Host configuration
 export const DEFAULT_HOST = "0.0.0.0";
-export const DEFAULT_PORT = parseInt(Deno.env.get("PORT") ?? "8000");
+export const DEFAULT_PORT = parseInt(Deno.env.get("PORT") ?? "8000", 10);
 
-// Allowed hosts (for CORS)
+// Allowed hosts (validated by SecurityMiddleware)
 export const ALLOWED_HOSTS = [
-  "localhost",
-  "127.0.0.1",
-  Deno.env.get("DENO_DEPLOYMENT_ID") ? ".deno.dev" : "",
+  "your-app.deno.dev",
+  ...(Deno.env.get("ALLOWED_HOSTS")?.split(",") ?? []),
 ].filter(Boolean);
 
-// Database - Deno KV works automatically on Deno Deploy
-export const DATABASE = {
-  engine: "denokv" as const,
-  name: "myapp",
-  // No path needed - Deno Deploy provides KV automatically
+// Database — Deno KV works automatically on Deno Deploy
+export const DATABASES = {
+  default: new DenoKVBackend({
+    name: "myapp",
+    // No path needed — Deno Deploy provides managed KV automatically
+  }),
 };
 
-// Static files
+// Static & media files (Django 4.2+ STORAGES)
 export const STATIC_URL = "/static/";
 export const STATIC_ROOT = "./staticfiles";
 
+export const STORAGES = {
+  default: {
+    BACKEND: new S3Storage({
+      bucket: Deno.env.get("S3_BUCKET") ?? "my-bucket",
+      endpoint: Deno.env.get("S3_ENDPOINT") ??
+        "https://s3.eu-west-1.amazonaws.com",
+      region: Deno.env.get("S3_REGION") ?? "eu-west-1",
+      accessKeyId: Deno.env.get("AWS_ACCESS_KEY_ID") ?? "",
+      secretAccessKey: Deno.env.get("AWS_SECRET_ACCESS_KEY") ?? "",
+    }),
+  },
+  staticfiles: {
+    BACKEND: new StaticFilesStorage({
+      location: STATIC_ROOT,
+      baseUrl: STATIC_URL,
+    }),
+  },
+};
+
 // CORS settings
 export const CORS_ALLOWED_ORIGINS = Deno.env.get("CORS_ORIGINS")?.split(",") ??
-  [
-    "http://localhost:5173",
-    "https://your-app.deno.dev",
-  ];
+  ["https://your-app.deno.dev"];
 
 // Installed apps
 export const INSTALLED_APPS = [
-  () => import("@alexi/staticfiles"),
-  () => import("@alexi/db"),
-  () => import("@alexi/auth"),
-  () => import("@myapp/web"),
+  StaticfilesConfig,
+  DbConfig,
+  SessionsConfig,
+  AuthConfig,
+  AdminConfig,
+  MyAppConfig,
 ];
 
-export const ROOT_URLCONF = () => import("@myapp/web/urls");
+export const MIDDLEWARE = [
+  SecurityMiddleware,
+  loggingMiddleware(),
+  corsMiddleware({ origins: CORS_ALLOWED_ORIGINS, credentials: true }),
+  SessionMiddleware,
+  CommonMiddleware,
+  CsrfViewMiddleware,
+  AuthenticationMiddleware.configure({ userModel: UserModel }),
+  errorHandlerMiddleware({ includeStack: false }),
+];
+
+export const ROOT_URLCONF = () => import("./urls.ts");
 ```
 
 ### Create an Entry Point for Deno Deploy
@@ -94,30 +140,37 @@ Create `project/http.ts` alongside your `settings.ts` (named after the HTTP
 protocol, just as Django's `wsgi.py` is named after WSGI):
 
 ```ts
-// project/http.ts - Entry point for Deno Deploy / deno serve
-import { getHttpApplication } from "@alexi/core";
+// project/http.ts — Entry point for Deno Deploy / deno serve
+import { getHttpApplication, isSettingsConfigured } from "@alexi/core";
+import * as defaultSettings from "./production.ts";
 
-export default await getHttpApplication();
+export default isSettingsConfigured() || Deno.env.get("ALEXI_SETTINGS_MODULE")
+  ? await getHttpApplication()
+  : await getHttpApplication(defaultSettings);
 ```
 
-`getHttpApplication()` reads settings from the global `conf` proxy (configured
-via `--settings` CLI flag), initialises databases, resolves URL patterns, and
-builds the middleware chain automatically. Run it with:
+`getHttpApplication()` configures `@alexi/core/conf`, initialises databases and
+storages, runs two-phase `INSTALLED_APPS` startup, resolves `ROOT_URLCONF`, and
+builds the middleware chain automatically. Run it locally with:
 
 ```bash
 deno serve -A --unstable-kv project/http.ts
 ```
 
-### Bundle Static Files
+### Bundle & Collect Static Files
 
-Before deploying, collect and bundle your static files:
+Before deploying, bundle assets (if using `@alexi/bundler`), collect static
+files, and run deployment security checks:
 
 ```bash
-# Bundle frontend
-deno run -A manage.ts bundle --settings ui
+# Bundle frontend / Service Worker assets (if using @alexi/bundler)
+deno run -A --unstable-kv manage.ts bundle --settings ./project/production.ts
 
-# Collect static files
-deno run -A manage.ts collectstatic --no-input
+# Collect static files into STATIC_ROOT
+deno run -A --unstable-kv manage.ts collectstatic --no-input --settings ./project/production.ts
+
+# Verify production security settings
+deno run -A --unstable-kv manage.ts check --deploy --settings ./project/production.ts
 ```
 
 ---
@@ -140,7 +193,7 @@ deno run -A manage.ts collectstatic --no-input
    - Click "New Project"
    - Select "Deploy from GitHub"
    - Choose your repository
-   - Set the entry point to `main.ts`
+   - Set the entry point to `project/http.ts`
 
 3. **Configure environment variables**
 
@@ -179,7 +232,7 @@ deno eval 'const c="abcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*(-_=+)";const b=
 3. **Deploy**
 
    ```bash
-   deployctl deploy --project=your-project-name main.ts
+   deployctl deploy --project=your-project-name project/http.ts
    ```
 
 ---
@@ -222,8 +275,8 @@ Serve the frontend from the same Alexi server:
 
 ```ts
 // In your urls.ts
-import { path } from "@alexi/urls";
-import { staticServe } from "@alexi/staticfiles";
+import { include, path } from "@alexi/core/urls";
+import { staticServe } from "@alexi/core/staticfiles";
 
 const serveSPA = async (request: Request) => {
   // Serve index.html for all non-API routes (SPA routing)
@@ -436,10 +489,10 @@ Ensure all imports use the correct paths:
 
 ```ts
 // ✅ Use JSR imports
-import { Model } from "jsr:@alexi/db";
+import { Model } from "jsr:@alexi/core/db";
 
 // ✅ Or use import map
-import { Model } from "@alexi/db";
+import { Model } from "@alexi/core/db";
 ```
 
 ### KV Connection Issues
@@ -504,7 +557,7 @@ RUN deno run -A manage.ts collectstatic --no-input
 
 # Run
 EXPOSE 8000
-CMD ["deno", "run", "-A", "--unstable-kv", "main.ts"]
+CMD ["deno", "serve", "-A", "--unstable-kv", "--port", "8000", "project/http.ts"]
 ```
 
 Build and run:

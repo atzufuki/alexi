@@ -1,0 +1,13 @@
+{
+  "name": "@alexi/sqlite",
+  "version": "0.60.0",
+  "license": "MIT",
+  "exports": {
+    ".": "./mod.ts",
+    "./schema": "./migration_schema_editor.ts"
+  },
+  "imports": {
+    "@alexi/core": "jsr:@alexi/core@0.60.0",
+    "@db/sqlite": "jsr:@db/sqlite@0.12"
+  }
+}

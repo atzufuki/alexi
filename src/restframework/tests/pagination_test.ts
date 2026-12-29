@@ -10,8 +10,20 @@
 import {
   assertEquals,
   assertExists,
+  assertRejects,
   assertStringIncludes,
 } from "jsr:@std/assert";
+import { setup } from "@alexi/core";
+import {
+  AutoField,
+  CharField,
+  DateTimeField,
+  Manager,
+  Model,
+  reset,
+} from "@alexi/core/db";
+import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
+import { NotFound } from "../exceptions.ts";
 import {
   BasePagination,
   CursorPagination,
@@ -529,4 +541,202 @@ Deno.test("BasePagination - getPageSize respects maxPageSize", () => {
     "http://localhost/api/items/?size=50",
   );
   assertEquals(paginator.getPageSize(context2), 25);
+});
+
+// ============================================================================
+// CursorPagination Single-Query & Bidirectional Navigation Tests
+// ============================================================================
+
+class CursorItemModel extends Model {
+  id = new AutoField({ primaryKey: true });
+  label = new CharField({ maxLength: 50 });
+  createdAt = new DateTimeField();
+
+  static objects = new Manager(CursorItemModel);
+  static override meta = { dbTable: "cursor_pag_items" };
+}
+
+Deno.test("CursorPagination - executes single DB query per page and navigates forward & backward (ASC)", async () => {
+  const db = new DenoKVBackend({ name: "cursor_asc_test", path: ":memory:" });
+  await db.connect();
+  await setup({ DATABASES: { default: db } });
+
+  try {
+    for (let i = 1; i <= 7; i++) {
+      await CursorItemModel.objects.create({
+        label: `item-${i}`,
+        createdAt: new Date(Date.UTC(2025, 0, i)),
+      });
+    }
+
+    // Wrap backend.execute to count queries
+    let executeCount = 0;
+    const origExecute = db.execute.bind(db);
+    db.execute = ((state: unknown) => {
+      executeCount++;
+      return origExecute(state as never);
+    }) as typeof db.execute;
+
+    class AscCursorPagination extends CursorPagination {
+      override ordering = "id";
+      override pageSize = 3;
+    }
+
+    // Page 1: [1, 2, 3]
+    executeCount = 0;
+    const p1 = new AscCursorPagination();
+    const ctx1 = createPaginationContext("http://localhost/api/items/");
+    const qs1 = await p1.paginateQueryset(CursorItemModel.objects.all(), ctx1);
+    const items1 = (await qs1.fetch()).array();
+    const resp1 = await p1.getResponseData(
+      items1.map((x) => x.label.get()),
+      ctx1,
+    );
+    assertEquals(executeCount, 1, "Page 1 must execute exactly 1 DB query");
+    assertEquals(resp1.results, ["item-1", "item-2", "item-3"]);
+    assertEquals(resp1.previous, null);
+    assertExists(resp1.next);
+
+    // Page 2: [4, 5, 6]
+    executeCount = 0;
+    const p2 = new AscCursorPagination();
+    const ctx2 = createPaginationContext(resp1.next!);
+    const qs2 = await p2.paginateQueryset(CursorItemModel.objects.all(), ctx2);
+    const items2 = (await qs2.fetch()).array();
+    const resp2 = await p2.getResponseData(
+      items2.map((x) => x.label.get()),
+      ctx2,
+    );
+    assertEquals(executeCount, 1, "Page 2 must execute exactly 1 DB query");
+    assertEquals(resp2.results, ["item-4", "item-5", "item-6"]);
+    assertExists(resp2.next);
+    assertExists(resp2.previous);
+
+    // Page 3: [7]
+    executeCount = 0;
+    const p3 = new AscCursorPagination();
+    const ctx3 = createPaginationContext(resp2.next!);
+    const qs3 = await p3.paginateQueryset(CursorItemModel.objects.all(), ctx3);
+    const items3 = (await qs3.fetch()).array();
+    const resp3 = await p3.getResponseData(
+      items3.map((x) => x.label.get()),
+      ctx3,
+    );
+    assertEquals(executeCount, 1, "Page 3 must execute exactly 1 DB query");
+    assertEquals(resp3.results, ["item-7"]);
+    assertEquals(resp3.next, null);
+    assertExists(resp3.previous);
+
+    // Navigate backward: Page 3 -> Page 2 ([4, 5, 6])
+    executeCount = 0;
+    const back2 = new AscCursorPagination();
+    const ctxBack2 = createPaginationContext(resp3.previous!);
+    const qsBack2 = await back2.paginateQueryset(
+      CursorItemModel.objects.all(),
+      ctxBack2,
+    );
+    const itemsBack2 = (await qsBack2.fetch()).array();
+    const respBack2 = await back2.getResponseData(
+      itemsBack2.map((x) => x.label.get()),
+      ctxBack2,
+    );
+    assertEquals(executeCount, 1, "Backward page 2 must execute 1 DB query");
+    assertEquals(respBack2.results, ["item-4", "item-5", "item-6"]);
+    assertExists(respBack2.next);
+    assertExists(respBack2.previous);
+
+    // Navigate backward: Page 2 -> Page 1 ([1, 2, 3])
+    executeCount = 0;
+    const back1 = new AscCursorPagination();
+    const ctxBack1 = createPaginationContext(respBack2.previous!);
+    const qsBack1 = await back1.paginateQueryset(
+      CursorItemModel.objects.all(),
+      ctxBack1,
+    );
+    const itemsBack1 = (await qsBack1.fetch()).array();
+    const respBack1 = await back1.getResponseData(
+      itemsBack1.map((x) => x.label.get()),
+      ctxBack1,
+    );
+    assertEquals(executeCount, 1, "Backward page 1 must execute 1 DB query");
+    assertEquals(respBack1.results, ["item-1", "item-2", "item-3"]);
+    assertExists(respBack1.next);
+    assertEquals(respBack1.previous, null);
+  } finally {
+    await reset();
+    await db.disconnect();
+  }
+});
+
+Deno.test("CursorPagination - navigates forward & backward in descending order (Date field) and rejects invalid cursor", async () => {
+  const db = new DenoKVBackend({ name: "cursor_desc_test", path: ":memory:" });
+  await db.connect();
+  await setup({ DATABASES: { default: db } });
+
+  try {
+    for (let i = 1; i <= 5; i++) {
+      await CursorItemModel.objects.create({
+        label: `post-${i}`,
+        createdAt: new Date(Date.UTC(2025, 0, i)),
+      });
+    }
+
+    class DescCursorPagination extends CursorPagination {
+      override ordering = "-createdAt";
+      override pageSize = 2;
+    }
+
+    // Page 1: [post-5, post-4]
+    const p1 = new DescCursorPagination();
+    const ctx1 = createPaginationContext("http://localhost/api/posts/");
+    const qs1 = await p1.paginateQueryset(CursorItemModel.objects.all(), ctx1);
+    const resp1 = await p1.getResponseData(
+      (await qs1.fetch()).array().map((x) => x.label.get()),
+      ctx1,
+    );
+    assertEquals(resp1.results, ["post-5", "post-4"]);
+    assertEquals(resp1.previous, null);
+    assertExists(resp1.next);
+
+    // Page 2: [post-3, post-2]
+    const p2 = new DescCursorPagination();
+    const ctx2 = createPaginationContext(resp1.next!);
+    const qs2 = await p2.paginateQueryset(CursorItemModel.objects.all(), ctx2);
+    const resp2 = await p2.getResponseData(
+      (await qs2.fetch()).array().map((x) => x.label.get()),
+      ctx2,
+    );
+    assertEquals(resp2.results, ["post-3", "post-2"]);
+    assertExists(resp2.next);
+    assertExists(resp2.previous);
+
+    // Back to Page 1: [post-5, post-4]
+    const back1 = new DescCursorPagination();
+    const ctxBack1 = createPaginationContext(resp2.previous!);
+    const qsBack1 = await back1.paginateQueryset(
+      CursorItemModel.objects.all(),
+      ctxBack1,
+    );
+    const respBack1 = await back1.getResponseData(
+      (await qsBack1.fetch()).array().map((x) => x.label.get()),
+      ctxBack1,
+    );
+    assertEquals(respBack1.results, ["post-5", "post-4"]);
+    assertExists(respBack1.next);
+    assertEquals(respBack1.previous, null);
+
+    // Invalid cursor throws NotFound (404)
+    const bad = new DescCursorPagination();
+    await assertRejects(
+      async () =>
+        await bad.paginateQueryset(
+          CursorItemModel.objects.all(),
+          createPaginationContext("http://localhost/api/posts/?cursor=!!!"),
+        ),
+      NotFound,
+    );
+  } finally {
+    await reset();
+    await db.disconnect();
+  }
 });

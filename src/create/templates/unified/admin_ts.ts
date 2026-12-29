@@ -21,7 +21,7 @@ export function generateAdminTs(name: string): string {
  * @module ${name}/admin
  */
 
-import { AdminSite, ModelAdmin, register } from "@alexi/admin";
+import { AdminSite, ModelAdmin, register } from "@alexi/core/admin";
 import { PostModel } from "@${name}/models.ts";
 
 /**
@@ -41,10 +41,10 @@ export const adminSite = new AdminSite({
  */
 @register(PostModel, adminSite)
 export class PostAdmin extends ModelAdmin {
-  listDisplay = ["id", "title", "published", "createdAt"];
-  searchFields = ["title", "content"];
-  listFilter = ["published"];
-  ordering = ["-createdAt"];
+  override listDisplay = ["id", "title", "published", "createdAt"];
+  override searchFields = ["title", "content"];
+  override listFilter = ["published"];
+  override ordering = ["-createdAt"];
 }
 `;
 }

@@ -12,8 +12,8 @@
  * import { JWTAuthentication, IsAuthenticated } from "@alexi/restframework";
  *
  * class ArticleViewSet extends ModelViewSet {
- *   authentication_classes = [JWTAuthentication];
- *   permission_classes = [IsAuthenticated];
+ *   authenticationClasses = [JWTAuthentication];
+ *   permissionClasses = [IsAuthenticated];
  * }
  * ```
  *
@@ -34,7 +34,11 @@
  * ```
  */
 
-export { BaseAuthentication, JWTAuthentication } from "./authentication.ts";
+export {
+  BaseAuthentication,
+  JWTAuthentication,
+  SessionAuthentication,
+} from "./authentication.ts";
 
 export type {
   AuthenticatedUser,

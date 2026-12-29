@@ -33,11 +33,24 @@ import type {
   CommandResult,
   IArgumentParser,
 } from "../types.ts";
-import { path } from "@alexi/urls";
-import type { URLPattern } from "@alexi/urls";
-import type { MiddlewareClass } from "@alexi/middleware";
-import type { AppConfig } from "@alexi/types";
-import { templateRegistry } from "@alexi/views";
+import { path } from "../../urls/mod.ts";
+import type { URLPattern } from "../../urls/mod.ts";
+import type { MiddlewareClass } from "../../middleware/mod.ts";
+import type { AppConfig } from "../../apps/mod.ts";
+import { clearTemplateCache, templateRegistry } from "../../views/mod.ts";
+import { LiveReloadHub, liveReloadMiddleware } from "../live_reload.ts";
+import {
+  BackendReloader,
+  classifyFileChange,
+  collectBackendWatchPaths,
+  collectLiveReloadWatchPaths,
+  DebouncedBatcher,
+  DEFAULT_RELOAD_DEBOUNCE_MS,
+  extractAssetDirFilters,
+  isActionableFsEventKind,
+  normalizeFsPath,
+  RUNSERVER_CHILD_ENV,
+} from "../reloader.ts";
 
 // =============================================================================
 // Types
@@ -47,7 +60,7 @@ import { templateRegistry } from "@alexi/views";
  * Server configuration for `RunServerCommand`.
  *
  * Passed to {@link RunServerCommand.getExtraMiddleware} so subclasses can
- * inspect the resolved port, host, and HMR factory.
+ * inspect the resolved port, host, live-reload state, and HMR factory.
  *
  * @category Management
  */
@@ -55,7 +68,9 @@ export interface ServerConfig {
   port: number;
   host: string;
   debug: boolean;
-  createHmrResponse?: () => Response;
+  createHmrResponse?: (request?: Request) => Response;
+  /** Whether dev auto-reload / live-reload is enabled (i.e. `--no-reload` not set). */
+  liveReload?: boolean;
 }
 /**
  * App import function type, matching INSTALLED_APPS entries.
@@ -105,11 +120,17 @@ export class RunServerCommand extends BaseCommand {
   ];
 
   private serverAbortController: AbortController | null = null;
+  private serverPromise: Promise<void> | null = null;
   /** @internal */
   protected bundler: unknown = null;
-  private backendWatcher: Deno.FsWatcher | null = null;
+  /** @internal */
+  protected liveReloadHub: LiveReloadHub | null = null;
+  private liveReloadWatcher: Deno.FsWatcher | null = null;
+  private liveReloadBatcher: DebouncedBatcher | null = null;
   /** @internal */
   protected projectRoot: string = Deno.cwd();
+  /** @internal */
+  protected templateDirs: string[] = [];
 
   // ==========================================================================
   // Arguments
@@ -156,7 +177,8 @@ export class RunServerCommand extends BaseCommand {
       Deno.env.get("ALEXI_SETTINGS_MODULE");
     const portArg = options.args.port as number | undefined;
     const hostArg = options.args.host as string | undefined;
-    const noReload = options.args["no-reload"] as boolean;
+    const noReload = Boolean(options.args["no-reload"]);
+    const isReloaderChild = Deno.env.get(RUNSERVER_CHILD_ENV) === "1";
 
     try {
       // Load settings
@@ -167,14 +189,13 @@ export class RunServerCommand extends BaseCommand {
         return failure("Settings not specified");
       }
       const settingsPath = this.resolveSettingsPath(settingsArg);
-      this.info(`Loading settings: ${settingsArg}`);
 
       const settingsUrl = toImportUrl(settingsPath);
       const settings = await import(settingsUrl);
 
       const port = portArg ?? settings.DEFAULT_PORT ?? 8000;
       const host = hostArg ?? settings.DEFAULT_HOST ?? "0.0.0.0";
-      const debug = true; // Dev server is always in debug mode
+      const debug = Boolean(settings.DEBUG ?? false);
 
       // Validate port
       if (port < 1 || port > 65535) {
@@ -182,11 +203,46 @@ export class RunServerCommand extends BaseCommand {
         return failure("Invalid port");
       }
 
-      // Hook: subclasses (e.g. staticfiles RunServerCommand) can run the
-      // bundler here and return an HMR response factory.
-      let createHmrResponse: (() => Response) | undefined;
+      // Django-style parent/child auto-reloader: when auto-reload is enabled
+      // and we are not already the spawned child process, supervise a child
+      // server process and restart it cleanly on backend file changes.
+      if (!noReload && !isReloaderChild) {
+        const watchPaths = collectBackendWatchPaths(
+          this.projectRoot,
+          settingsPath,
+        );
+        const { bundleOutputDirs, frontendSourceDirs } = extractAssetDirFilters(
+          settings,
+          this.projectRoot,
+          this.isBundlerActive(settings),
+        );
+
+        const reloader = new BackendReloader({
+          projectRoot: this.projectRoot,
+          watchPaths,
+          classifierOptions: {
+            projectRoot: this.projectRoot,
+            bundleOutputDirs,
+            frontendSourceDirs,
+          },
+          stdout: this.stdout,
+          stderr: this.stderr,
+        });
+
+        await reloader.run();
+        return success();
+      }
+
+      this.info(`Loading settings: ${settingsArg}`);
+
+      // Mount built-in /hmr live-reload hub whenever auto-reload is active
+      // (works with or without @alexi/bundler).
+      let createHmrResponse: ((request?: Request) => Response) | undefined;
       if (!noReload) {
-        createHmrResponse = await this.startBundler(settings, settingsPath);
+        this.liveReloadHub = new LiveReloadHub();
+        const bundlerHmr = await this.startBundler(settings, settingsPath);
+        createHmrResponse = bundlerHmr ??
+          ((request?: Request) => this.liveReloadHub!.createResponse(request));
       }
 
       // Print banner
@@ -198,6 +254,7 @@ export class RunServerCommand extends BaseCommand {
         host,
         debug,
         createHmrResponse,
+        liveReload: !noReload,
       };
 
       // Setup signal handlers
@@ -206,9 +263,9 @@ export class RunServerCommand extends BaseCommand {
       // Start server
       await this.startServer(settings, serverConfig);
 
-      // Start file watcher
+      // Start template (.html) & stylesheet (.css) live-reload watcher
       if (!noReload) {
-        this.startBackendWatcher(settings);
+        this.startLiveReloadWatcher(settings);
       }
 
       // Keep alive
@@ -227,11 +284,25 @@ export class RunServerCommand extends BaseCommand {
   // ==========================================================================
 
   /**
+   * Return `true` when a subclass bundler (e.g. `@alexi/bundler`) will watch
+   * and rebuild `ASSETFILES_DIRS` frontend entries in-place.
+   *
+   * Used by the parent auto-reloader to avoid restarting the Deno backend when
+   * frontend-only asset/worker source files change.
+   *
+   * @param _settings - The loaded settings module.
+   */
+  protected isBundlerActive(_settings: Record<string, unknown>): boolean {
+    return false;
+  }
+
+  /**
    * Hook called before the server starts to allow subclasses to start a
    * bundler and return an optional HMR response factory.
    *
-   * The base implementation does nothing. `@alexi/staticfiles`' subclass
-   * overrides this to start the frontend bundler.
+   * The base implementation does nothing. `@alexi/bundler`'s subclass
+   * overrides this to start the frontend bundler wired into
+   * {@link liveReloadHub}.
    *
    * @param _settings - The loaded settings module.
    * @param _settingsPath - Absolute path to the settings file.
@@ -240,7 +311,7 @@ export class RunServerCommand extends BaseCommand {
   protected async startBundler(
     _settings: Record<string, unknown>,
     _settingsPath: string,
-  ): Promise<(() => Response) | undefined> {
+  ): Promise<((request?: Request) => Response) | undefined> {
     return undefined;
   }
 
@@ -290,6 +361,15 @@ export class RunServerCommand extends BaseCommand {
   protected appPaths: Record<string, string> = {};
 
   /**
+   * Resolved directories from `settings.STATICFILES_DIRS`, populated by
+   * `loadInstalledApps()`. Passed directly to `FileSystemFinder` via
+   * `staticFilesMiddleware({ staticFilesDirs })` (NOT wrapped as synthetic
+   * apps under `AppDirectoriesFinder`).
+   * @internal
+   */
+  protected staticFilesDirs: string[] = [];
+
+  /**
    * Load all installed apps' configurations.
    *
    * This populates:
@@ -303,36 +383,42 @@ export class RunServerCommand extends BaseCommand {
   private async loadInstalledApps(
     settings: Record<string, unknown>,
   ): Promise<void> {
+    // Reset collected state so repeated calls in tests are isolated
+    this.appNames = [];
+    this.appPaths = {};
+    this.staticFilesDirs = [];
+    this.templateDirs = [];
+
     const installedApps = settings.INSTALLED_APPS as
       | Array<AppImportFn | AppConfig>
       | undefined;
 
-    if (!installedApps || !Array.isArray(installedApps)) return;
-
     // Collect app paths first (needed for APP_DIRS discovery)
     const appPathMap: Record<string, string> = {};
-    for (const entry of installedApps) {
-      // Resolve entry to AppConfig — supports both plain objects and import fns
-      let config: AppConfig | undefined;
-      if (typeof entry === "function") {
-        try {
-          const module = await (entry as AppImportFn)();
-          config = module.default as AppConfig | undefined;
-        } catch {
-          // Skip apps that fail to load
-          continue;
+    if (Array.isArray(installedApps)) {
+      for (const entry of installedApps) {
+        // Resolve entry to AppConfig — supports both plain objects and import fns
+        let config: AppConfig | undefined;
+        if (typeof entry === "function") {
+          try {
+            const module = await (entry as AppImportFn)();
+            config = module.default as AppConfig | undefined;
+          } catch {
+            // Skip apps that fail to load
+            continue;
+          }
+        } else if (entry && typeof entry === "object" && "name" in entry) {
+          config = entry as AppConfig;
         }
-      } else if (entry && typeof entry === "object" && "name" in entry) {
-        config = entry as AppConfig;
-      }
 
-      if (!config?.name) continue;
+        if (!config?.name) continue;
 
-      const appPath = this.resolveAppPath(config);
-      if (appPath) {
-        this.appNames.push(config.name);
-        this.appPaths[config.name] = appPath;
-        appPathMap[config.name] = appPath;
+        const appPath = this.resolveAppPath(config);
+        if (appPath) {
+          this.appNames.push(config.name);
+          this.appPaths[config.name] = appPath;
+          appPathMap[config.name] = appPath;
+        }
       }
     }
 
@@ -356,6 +442,7 @@ export class RunServerCommand extends BaseCommand {
             try {
               const stat = await Deno.stat(conventionDir);
               if (stat.isDirectory) {
+                this.templateDirs.push(normalizeFsPath(conventionDir));
                 await this.scanAndRegisterTemplates(conventionDir);
                 templatesRegistered++;
               }
@@ -373,6 +460,7 @@ export class RunServerCommand extends BaseCommand {
             try {
               const stat = await Deno.stat(resolved);
               if (stat.isDirectory) {
+                this.templateDirs.push(normalizeFsPath(resolved));
                 await this.scanAndRegisterTemplates(resolved);
                 templatesRegistered++;
               }
@@ -393,6 +481,7 @@ export class RunServerCommand extends BaseCommand {
         try {
           const stat = await Deno.stat(conventionDir);
           if (stat.isDirectory) {
+            this.templateDirs.push(normalizeFsPath(conventionDir));
             await this.scanAndRegisterTemplates(conventionDir);
             templatesRegistered++;
           }
@@ -406,7 +495,7 @@ export class RunServerCommand extends BaseCommand {
       this.success(`Templates loaded from ${templatesRegistered} app(s)`);
     }
 
-    // Handle explicit STATICFILES_DIRS: add each as a synthetic "app"
+    // Handle explicit STATICFILES_DIRS directly via FileSystemFinder
     const staticfilesDirs = settings.STATICFILES_DIRS as string[] | undefined;
     if (Array.isArray(staticfilesDirs)) {
       for (const dir of staticfilesDirs) {
@@ -432,11 +521,7 @@ export class RunServerCommand extends BaseCommand {
         try {
           const stat = await Deno.stat(resolved);
           if (stat.isDirectory) {
-            // Use a synthetic name based on path; store absolute path directly
-            const syntheticName = `__staticfiles_dir_${this.appNames.length}__`;
-            this.appNames.push(syntheticName);
-            // Store absolute dir path; staticFilesMiddleware resolves via appPaths
-            this.appPaths[syntheticName] = resolved;
+            this.staticFilesDirs.push(resolved);
           }
         } catch {
           // Directory doesn't exist, skip
@@ -444,9 +529,9 @@ export class RunServerCommand extends BaseCommand {
       }
     }
 
-    if (this.appNames.length > 0) {
+    if (this.appNames.length > 0 || this.staticFilesDirs.length > 0) {
       this.success(
-        `Static file serving enabled for ${this.appNames.length} app(s)`,
+        `Static file serving enabled for ${this.appNames.length} app(s) and ${this.staticFilesDirs.length} static dir(s)`,
       );
     }
   }
@@ -584,30 +669,43 @@ export class RunServerCommand extends BaseCommand {
       DEBUG: config.debug,
     };
 
-    // Wrap ROOT_URLCONF to inject HMR endpoint at the front
+    // Wrap ROOT_URLCONF to inject HMR endpoint at the front.
+    // Note: intentionally omit passing `request` into createHmrResponse() here
+    // so we don't trigger Deno.serve's legacy `request.signal` deprecation
+    // warning — stream cancellation (`cancel()`) handles client disconnects.
     if (config.createHmrResponse) {
-      const hmrPattern = path("hmr", () => config.createHmrResponse!(), {
-        name: "hmr",
-        methods: ["GET"],
-      });
+      const hmrPattern = path(
+        "hmr",
+        () => config.createHmrResponse!(),
+        {
+          name: "hmr",
+          methods: ["GET"],
+        },
+      );
       const originalUrlConf = baseSettings.ROOT_URLCONF;
       augmentedSettings.ROOT_URLCONF = async () => {
-        let base: URLPattern[] = [];
         if (typeof originalUrlConf === "function") {
           const mod = await originalUrlConf();
-          base = (mod.urlpatterns ?? mod.default ?? []) as URLPattern[];
-        } else if (Array.isArray(originalUrlConf)) {
-          base = originalUrlConf;
+          const base = (mod.urlpatterns ?? mod.default ?? []) as URLPattern[];
+          return { ...mod, urlpatterns: [hmrPattern, ...base] };
         }
+        const base = Array.isArray(originalUrlConf) ? originalUrlConf : [];
         return { urlpatterns: [hmrPattern, ...base] };
       };
     }
 
-    // Prepend any extra middleware contributed by subclasses (e.g. staticfiles)
+    // Prepend dev-only live-reload HTML script injection middleware (strictly
+    // DEBUG = true && auto-reload enabled) and any subclass middleware (e.g.
+    // staticfiles / mediafiles).
+    const devMiddleware: MiddlewareClass[] = [];
+    if (config.debug && config.liveReload) {
+      devMiddleware.push(liveReloadMiddleware());
+    }
     const extraMiddleware = await this.getExtraMiddleware(settings, config);
-    if (extraMiddleware.length > 0) {
+    if (devMiddleware.length > 0 || extraMiddleware.length > 0) {
       const originalMiddleware = baseSettings.MIDDLEWARE;
       augmentedSettings.MIDDLEWARE = [
+        ...devMiddleware,
         ...extraMiddleware,
         ...(originalMiddleware ?? []),
       ];
@@ -636,7 +734,7 @@ export class RunServerCommand extends BaseCommand {
     console.log("");
 
     // Start server
-    app.serve({
+    this.serverPromise = app.serve({
       port: config.port,
       hostname: config.host,
       signal: this.serverAbortController.signal,
@@ -648,50 +746,103 @@ export class RunServerCommand extends BaseCommand {
   }
 
   // ==========================================================================
-  // File Watcher
+  // Live-Reload Watcher (Templates & Stylesheets)
   // ==========================================================================
 
-  private startBackendWatcher(settings: Record<string, unknown>): void {
-    const watchDirs: string[] = [];
-    const installedApps = settings.INSTALLED_APPS as
-      | Array<() => Promise<unknown>>
-      | undefined;
+  private startLiveReloadWatcher(settings: Record<string, unknown>): void {
+    const watchPaths = collectLiveReloadWatchPaths(
+      this.projectRoot,
+      this.templateDirs,
+      this.staticFilesDirs,
+    );
 
-    if (!installedApps || !Array.isArray(installedApps)) {
-      return;
-    }
+    if (watchPaths.length === 0) return;
 
-    // Watch the project's src directory for backend changes
-    const srcDir = `${this.projectRoot}/src`;
-    try {
-      const stat = Deno.statSync(srcDir);
-      if (stat.isDirectory) {
-        watchDirs.push(srcDir);
-      }
-    } catch {
-      // src directory doesn't exist
-    }
+    const { bundleOutputDirs } = extractAssetDirFilters(
+      settings,
+      this.projectRoot,
+      this.isBundlerActive(settings),
+    );
+    const classifierOptions = {
+      projectRoot: this.projectRoot,
+      bundleOutputDirs,
+    };
 
-    if (watchDirs.length === 0) return;
+    this.liveReloadBatcher = new DebouncedBatcher(
+      DEFAULT_RELOAD_DEBOUNCE_MS,
+      async (changedPaths: string[]) => {
+        await this.handleLiveReloadChanges(changedPaths);
+      },
+    );
 
-    this.backendWatcher = Deno.watchFs(watchDirs, { recursive: true });
+    this.liveReloadWatcher = Deno.watchFs(watchPaths, { recursive: true });
+    const watcher = this.liveReloadWatcher;
 
-    (async () => {
-      if (!this.backendWatcher) return;
+    void (async () => {
+      try {
+        for await (const event of watcher) {
+          if (!isActionableFsEventKind(event.kind)) continue;
 
-      for await (const event of this.backendWatcher) {
-        const isBackendChange = event.paths.some((p) => {
-          const isTs = p.endsWith(".ts");
-          const isBundle = p.includes("/bundle") || p.includes("\\bundle");
-          const isStatic = p.includes("/static/") || p.includes("\\static\\");
-          return isTs && !isBundle && !isStatic;
-        });
-
-        if (isBackendChange && event.kind === "modify") {
-          this.info("\nBackend change detected...");
+          const livePaths = event.paths.filter(
+            (p) => classifyFileChange(p, classifierOptions) === "live_reload",
+          );
+          if (livePaths.length > 0 && this.liveReloadBatcher) {
+            this.liveReloadBatcher.trigger(livePaths);
+          }
         }
+      } catch {
+        // Watcher closed during shutdown.
       }
     })();
+  }
+
+  /**
+   * Reload modified `.html` templates into `templateRegistry` and broadcast a
+   * live-reload event to connected `/hmr` clients without restarting Deno.
+   */
+  private async handleLiveReloadChanges(changedPaths: string[]): Promise<void> {
+    let reloadedTemplates = false;
+
+    for (const rawPath of changedPaths) {
+      const normalized = normalizeFsPath(rawPath);
+      if (!normalized.toLowerCase().endsWith(".html")) continue;
+
+      for (const templateDir of this.templateDirs) {
+        const prefix = templateDir.endsWith("/")
+          ? templateDir
+          : `${templateDir}/`;
+        if (!normalized.startsWith(prefix)) continue;
+
+        const name = normalized.slice(prefix.length);
+        try {
+          const source = await Deno.readTextFile(normalized);
+          templateRegistry.register(name, source);
+          reloadedTemplates = true;
+        } catch {
+          // File may have been deleted or moved; AST cache clear below handles it.
+        }
+      }
+    }
+
+    if (
+      reloadedTemplates ||
+      changedPaths.some((p) => p.toLowerCase().endsWith(".html"))
+    ) {
+      clearTemplateCache();
+    }
+
+    const rootPrefix = `${normalizeFsPath(this.projectRoot)}/`;
+    const displayPaths = changedPaths.map((p) => {
+      const norm = normalizeFsPath(p);
+      return norm.startsWith(rootPrefix) ? norm.slice(rootPrefix.length) : norm;
+    });
+    this.info(
+      `Live-reload triggered (${displayPaths.slice(0, 3).join(", ")}${
+        displayPaths.length > 3 ? ", ..." : ""
+      })`,
+    );
+
+    this.liveReloadHub?.broadcastReload();
   }
 
   // ==========================================================================
@@ -716,9 +867,23 @@ export class RunServerCommand extends BaseCommand {
         this.bundler = null;
       }
 
-      if (this.backendWatcher) {
-        this.backendWatcher.close();
-        this.backendWatcher = null;
+      if (this.liveReloadBatcher) {
+        this.liveReloadBatcher.cancel();
+        this.liveReloadBatcher = null;
+      }
+
+      if (this.liveReloadWatcher) {
+        try {
+          this.liveReloadWatcher.close();
+        } catch {
+          // Ignore
+        }
+        this.liveReloadWatcher = null;
+      }
+
+      if (this.liveReloadHub) {
+        this.liveReloadHub.closeAll();
+        this.liveReloadHub = null;
       }
 
       if (this.serverAbortController) {
@@ -726,8 +891,27 @@ export class RunServerCommand extends BaseCommand {
         this.serverAbortController = null;
       }
 
-      this.success("Server stopped.");
-      Deno.exit(0);
+      const finish = (): void => {
+        this.success("Server stopped.");
+        Deno.exit(0);
+      };
+
+      if (this.serverPromise) {
+        const pending = this.serverPromise;
+        this.serverPromise = null;
+        let timerId: ReturnType<typeof setTimeout> | undefined;
+        void Promise.race([
+          pending.catch(() => {}),
+          new Promise<void>((resolveTimeout) => {
+            timerId = setTimeout(resolveTimeout, 500);
+          }),
+        ]).finally(() => {
+          if (timerId !== undefined) clearTimeout(timerId);
+          finish();
+        });
+      } else {
+        finish();
+      }
     };
 
     try {

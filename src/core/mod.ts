@@ -42,8 +42,11 @@
 // =============================================================================
 
 export { Application } from "./application.ts";
+export { defaultUrlconf, renderDefaultUrlconfHtml } from "./default_urlconf.ts";
+export type { DefaultUrlconfOptions } from "./default_urlconf.ts";
 export type {
   ApplicationOptions,
+  ErrorHandler,
   Handler,
   ServeOptions,
 } from "./application.ts";
@@ -61,14 +64,21 @@ export type {
 // =============================================================================
 
 export { getHttpApplication, getWorkerApplication } from "./get_application.ts";
-export type { GetApplicationSettings, Storage } from "./get_application.ts";
+export type {
+  BaseCache,
+  CacheEntry,
+  CachesConfig,
+  GetApplicationSettings,
+  Storage,
+  StoragesConfig,
+} from "./get_application.ts";
 export type {
   FileMetadata,
   ListResult,
   SaveOptions,
   SignedUrlOptions,
-} from "@alexi/storage";
-export type { AppConfig } from "@alexi/types";
+} from "./storage/mod.ts";
+export type { AppConfig } from "./apps/mod.ts";
 
 // =============================================================================
 // Setup
@@ -92,6 +102,8 @@ export type { RequestContext } from "./context.ts";
 export {
   conf,
   configureSettings,
+  createGlobalSettings,
+  globalSettings,
   isSettingsConfigured,
   resetSettings,
 } from "./conf.ts";

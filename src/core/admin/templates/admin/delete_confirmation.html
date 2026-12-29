@@ -1,0 +1,52 @@
+{% extends "admin/base.html" %}
+
+{% block content %}
+<div class="admin-breadcrumbs">
+  <a href="{{ urlPrefix }}/">Home</a> ›
+  <a href="{{ listUrl }}">{{ verboseNamePlural }}</a> ›
+  <a href="{{ changeUrl }}">{{ verboseName }} #{{ objectId }}</a> ›
+  Delete
+</div>
+
+<div class="admin-delete-confirmation">
+  <div class="admin-content-title">
+    <h1>{{ pageTitle }}</h1>
+  </div>
+
+  {% if error %}
+    <p class="admin-error-message">{{ error }}</p>
+  {% else %}
+    <p>Are you sure you want to delete the {{ verboseName }} below?</p>
+    <p class="admin-delete-warning">
+      <strong>Warning:</strong> This action cannot be undone.
+    </p>
+  {% endif %}
+
+  {% if objectSummary %}
+    <ul class="admin-delete-summary">
+      <li>
+        <strong>{{ objectSummary.verboseName }}</strong>: {{ objectSummary.displayValue }}
+      </li>
+    </ul>
+  {% endif %}
+
+  {% if error %}
+    <div class="admin-submit-row">
+      <a href="{{ changeUrl }}" class="admin-btn admin-btn-default admin-cancel-btn">Go back</a>
+    </div>
+  {% else %}
+    <form method="post" action="{{ deleteAction }}" id="deleteform">
+      {% csrf_token %}
+      <div class="admin-submit-row">
+        <a href="{{ changeUrl }}" class="admin-btn admin-btn-default admin-cancel-btn">No, go back</a>
+        <input
+          type="submit"
+          name="_delete"
+          value="Yes, I'm sure"
+          class="admin-btn admin-btn-danger admin-confirm-delete-btn"
+        >
+      </div>
+    </form>
+  {% endif %}
+</div>
+{% endblock %}

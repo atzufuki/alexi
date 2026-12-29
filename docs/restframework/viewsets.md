@@ -1,85 +1,266 @@
-# ViewSets
+# Views & ViewSets
 
-ViewSets combine the logic for multiple related views into a single class,
-providing CRUD operations for your models with minimal code.
+Alexi REST Framework mirrors Django REST Framework's full class-based view and
+ViewSet hierarchy, giving you everything from low-level `APIView` handlers to
+full CRUD `ModelViewSet`s with minimal boilerplate.
 
-## Overview
+## Class Hierarchy
 
-A ViewSet is a class that provides actions like `list`, `create`, `retrieve`,
-`update`, and `destroy` without needing to define separate views for each
-operation.
+```
+APIView
+├── ViewSet                           (ViewSetMixin + APIView)
+└── GenericAPIView                    (ORM queryset, lookup, filter, pagination)
+    ├── ListAPIView / CreateAPIView / RetrieveAPIView / UpdateAPIView / DestroyAPIView
+    ├── ListCreateAPIView / RetrieveUpdateAPIView / RetrieveDestroyAPIView / RetrieveUpdateDestroyAPIView
+    └── GenericViewSet                (ViewSetMixin + GenericAPIView — no default CRUD)
+        ├── ReadOnlyModelViewSet      (ListModelMixin + RetrieveModelMixin)
+        └── ModelViewSet              (List + Create + Retrieve + Update + Destroy mixins)
+```
+
+- **`APIView`** — Base class handling authentication, permissions, throttling,
+  content negotiation, parsers, versioning, and centralized `APIException`
+  handling. Mount directly in `urls.ts` with `MyView.asView()`.
+- **`GenericAPIView`** — Adds ORM `model`, `serializerClass`, `getQueryset()`,
+  `getObject()`, `filterBackends`, and `paginationClass`. Compose with
+  `ListModelMixin`, `CreateModelMixin`, `RetrieveModelMixin`,
+  `UpdateModelMixin`, and `DestroyModelMixin`, or subclass concrete generic
+  views like `ListCreateAPIView` and `RetrieveUpdateDestroyAPIView`.
+- **`GenericViewSet`** — Combines `ViewSetMixin` with `GenericAPIView` without
+  exposing any default CRUD actions until you compose mixins.
+- **`ReadOnlyModelViewSet`** — Composes only `ListModelMixin` and
+  `RetrieveModelMixin` onto `GenericViewSet` directly, so write methods
+  (`create`, `update`, `partialUpdate`, `destroy`) are never inherited or
+  routed.
+- **`ModelViewSet`** — Full CRUD (`list`, `create`, `retrieve`, `update`,
+  `partialUpdate`, `destroy`).
+
+### Request Lifecycle Order
+
+Every `APIView` and `ViewSet` runs initial checks in DRF's strict order:
+
+1. `performAuthentication(context)` — runs `authenticationClasses`
+2. `checkPermissions(context)` — runs `permissionClasses`
+3. `checkThrottles(context)` — runs `throttleClasses`
+
+## `APIView` & Concrete Generic Views
+
+For custom endpoints that do not map to a full resource ViewSet, subclass
+`APIView` (or concrete generic views like `ListCreateAPIView`) and mount with
+`.asView()`:
+
+```typescript
+import {
+  APIView,
+  IsAuthenticated,
+  JWTAuthentication,
+  ListCreateAPIView,
+  NotFound,
+  status,
+} from "@alexi/restframework";
+import type { APIViewContext } from "@alexi/restframework";
+import { path } from "@alexi/core/urls";
+import { ArticleModel } from "./models.ts";
+import { ArticleSerializer } from "./serializers.ts";
+
+export class HealthView extends APIView {
+  override async get(_context: APIViewContext): Promise<Response> {
+    return Response.json({ status: "ok" }, { status: status.HTTP_200_OK });
+  }
+}
+
+export class ArticleListCreateView extends ListCreateAPIView {
+  override model = ArticleModel;
+  override serializerClass = ArticleSerializer;
+  override authenticationClasses = [JWTAuthentication];
+  override permissionClasses = [IsAuthenticated];
+}
+
+export const urlpatterns = [
+  path("api/health/", HealthView.asView(), { name: "api-health" }),
+  path("api/articles/", ArticleListCreateView.asView(), {
+    name: "article-list-create",
+  }),
+];
+```
+
+## `ModelViewSet`
+
+`ModelViewSet` combines all standard CRUD operations into a single class:
 
 ```typescript
 import { ModelViewSet } from "@alexi/restframework";
 import { TodoModel } from "./models.ts";
 import { TodoSerializer } from "./serializers.ts";
 
-class TodoViewSet extends ModelViewSet {
-  model = TodoModel;
-  serializer_class = TodoSerializer;
+export class TodoViewSet extends ModelViewSet {
+  override model = TodoModel;
+  override serializerClass = TodoSerializer;
 }
 ```
 
 This single class provides:
 
-| Method | Endpoint          | Action         | Description             |
-| ------ | ----------------- | -------------- | ----------------------- |
-| GET    | `/api/todos/`     | list           | List all todos          |
-| POST   | `/api/todos/`     | create         | Create a new todo       |
-| GET    | `/api/todos/:id/` | retrieve       | Get a single todo       |
-| PUT    | `/api/todos/:id/` | update         | Update a todo           |
-| PATCH  | `/api/todos/:id/` | partial_update | Partially update a todo |
-| DELETE | `/api/todos/:id/` | destroy        | Delete a todo           |
-
-## ModelViewSet
-
-`ModelViewSet` provides complete CRUD operations for a model.
-
-### Basic Configuration
-
-```typescript
-import { ModelViewSet } from "@alexi/restframework";
-
-class ArticleViewSet extends ModelViewSet {
-  model = ArticleModel;
-  serializer_class = ArticleSerializer;
-}
-```
+| Method | Endpoint          | Action          | Description             |
+| ------ | ----------------- | --------------- | ----------------------- |
+| GET    | `/api/todos/`     | `list`          | List all todos          |
+| POST   | `/api/todos/`     | `create`        | Create a new todo       |
+| GET    | `/api/todos/:id/` | `retrieve`      | Get a single todo       |
+| PUT    | `/api/todos/:id/` | `update`        | Replace a todo          |
+| PATCH  | `/api/todos/:id/` | `partialUpdate` | Partially update a todo |
+| DELETE | `/api/todos/:id/` | `destroy`       | Delete a todo           |
 
 ### Required Properties
 
-| Property           | Type               | Description          |
-| ------------------ | ------------------ | -------------------- |
-| `model`            | `ModelWithManager` | The model class      |
-| `serializer_class` | `SerializerClass`  | The serializer class |
+| Property          | Type               | Description          |
+| ----------------- | ------------------ | -------------------- |
+| `model`           | `ModelWithManager` | The ORM model class  |
+| `serializerClass` | `SerializerClass`  | The serializer class |
 
-### Optional Properties
+### Optional Properties (`camelCase`)
 
-| Property          | Type              | Default | Description                   |
-| ----------------- | ----------------- | ------- | ----------------------------- |
-| `backend`         | `DatabaseBackend` | —       | Database backend to use       |
-| `lookupField`     | `string`          | `"id"`  | Field used for object lookup  |
-| `lookupUrlKwarg`  | `string`          | `"id"`  | URL parameter name for lookup |
-| `filterBackends`  | `FilterBackend[]` | —       | Filter backends to apply      |
-| `filtersetFields` | `string[]`        | —       | Fields allowed for filtering  |
-| `orderingFields`  | `string[]`        | —       | Fields allowed for ordering   |
-| `searchFields`    | `string[]`        | —       | Fields for text search        |
-| `ordering`        | `string[]`        | —       | Default ordering              |
+| Property                | Type                     | Default             | Description                           |
+| ----------------------- | ------------------------ | ------------------- | ------------------------------------- |
+| `backend`               | `DatabaseBackend`        | —                   | Explicit database backend to use      |
+| `lookupField`           | `string`                 | `"id"`              | Model field used for object lookup    |
+| `lookupUrlKwarg`        | `string`                 | `"id"`              | URL parameter name for object lookup  |
+| `authenticationClasses` | `AuthenticationClass[]`  | `[]`                | Authentication classes                |
+| `permissionClasses`     | `PermissionClass[]`      | `[]`                | Permission classes                    |
+| `throttleClasses`       | `ThrottleClass[]`        | `[]`                | Rate-limiting throttle classes        |
+| `throttleRates`         | `Record<string, string>` | —                   | Throttle rate map (e.g. `"100/hour"`) |
+| `paginationClass`       | `PaginationClass`        | —                   | Pagination class                      |
+| `rendererClasses`       | `RendererClass[]`        | `[JSONRenderer]`    | Response renderer classes             |
+| `parserClasses`         | `ParserClass[]`          | JSON/Form/MultiPart | Request body parser classes           |
+| `versioningClass`       | `VersioningClass`        | —                   | API versioning strategy               |
+| `versioningConfig`      | `VersioningConfig`       | —                   | Versioning options                    |
+| `filterBackends`        | `FilterBackend[]`        | `[]`                | Filter backends to apply              |
+| `filtersetFields`       | `string[]`               | —                   | Fields allowed for filtering          |
+| `orderingFields`        | `string[]`               | —                   | Fields allowed for ordering           |
+| `searchFields`          | `string[]`               | —                   | Fields for text search                |
+| `ordering`              | `string[]`               | —                   | Default ordering                      |
 
-## Registering ViewSets
+## Registering ViewSets with a Router
 
-Use a router to automatically generate URL patterns:
+Use `DefaultRouter` (or `SimpleRouter`) to automatically generate URL patterns
+and mount them with `include()` from `@alexi/core/urls`:
 
 ```typescript
 import { DefaultRouter } from "@alexi/restframework";
-import { TodoViewSet } from "./viewsets.ts";
-import { ArticleViewSet } from "./viewsets.ts";
+import { include, path } from "@alexi/core/urls";
+import { ArticleViewSet, TodoViewSet } from "./viewsets.ts";
 
 const router = new DefaultRouter();
 router.register("todos", TodoViewSet);
 router.register("articles", ArticleViewSet);
 
-export const urlpatterns = router.urls;
+export const urlpatterns = [
+  path("api/", include(router.urls)),
+];
+```
+
+You can also bind specific actions manually with `ViewSet.asView()`:
+
+```typescript
+export const urlpatterns = [
+  path(
+    "api/todos/",
+    TodoViewSet.asView({ GET: "list", POST: "create" }),
+    { name: "todo-list" },
+  ),
+];
+```
+
+## `ReadOnlyModelViewSet` & Composable `GenericViewSet`
+
+For read-only endpoints, subclass `ReadOnlyModelViewSet`:
+
+```typescript
+import { ReadOnlyModelViewSet } from "@alexi/restframework";
+import { ArticleModel } from "./models.ts";
+import { ArticleSerializer } from "./serializers.ts";
+
+export class PublicArticleViewSet extends ReadOnlyModelViewSet {
+  override model = ArticleModel;
+  override serializerClass = ArticleSerializer;
+}
+```
+
+This only exposes:
+
+| Method | Endpoint             | Action     |
+| ------ | -------------------- | ---------- |
+| GET    | `/api/articles/`     | `list`     |
+| GET    | `/api/articles/:id/` | `retrieve` |
+
+To expose a custom subset of actions (for example, list + create only), compose
+mixins onto `GenericViewSet`:
+
+```typescript
+import {
+  CreateModelMixin,
+  GenericViewSet,
+  ListModelMixin,
+} from "@alexi/restframework";
+import { NoteModel } from "./models.ts";
+import { NoteSerializer } from "./serializers.ts";
+
+export class CreateListNoteViewSet
+  extends CreateModelMixin(ListModelMixin(GenericViewSet)) {
+  override model = NoteModel;
+  override serializerClass = NoteSerializer;
+}
+```
+
+## Exceptions (`APIException`) & `status` Constants
+
+Throw structured `APIException` subclasses anywhere inside a view, ViewSet,
+permission, or serializer — `APIView` catches them and formats a consistent JSON
+error response with the right HTTP status code:
+
+| Exception              | HTTP Status | Typical Use                               |
+| ---------------------- | ----------- | ----------------------------------------- |
+| `APIException`         | `500`       | Base class for custom API exceptions      |
+| `ValidationError`      | `400`       | Invalid input payload or field errors     |
+| `ParseError`           | `400`       | Malformed request body                    |
+| `AuthenticationFailed` | `401`       | Invalid credentials or expired token      |
+| `NotAuthenticated`     | `401`       | Missing authentication credentials        |
+| `PermissionDenied`     | `403`       | Authenticated user lacks permission       |
+| `NotFound`             | `404`       | Requested resource does not exist         |
+| `MethodNotAllowed`     | `405`       | HTTP method not permitted on endpoint     |
+| `NotAcceptable`        | `406`       | Requested `Accept` media type unavailable |
+| `UnsupportedMediaType` | `415`       | Unsupported request `Content-Type`        |
+| `Throttled`            | `429`       | Rate limit exceeded (sets `Retry-After`)  |
+
+Use `status.HTTP_*` constants (also exported individually as `HTTP_200_OK`,
+`HTTP_201_CREATED`, etc.) instead of magic numbers:
+
+```typescript
+import {
+  ModelViewSet,
+  NotFound,
+  PermissionDenied,
+  status,
+  ValidationError,
+} from "@alexi/restframework";
+import type { ViewSetContext } from "@alexi/restframework";
+
+export class ArticleViewSet extends ModelViewSet {
+  override model = ArticleModel;
+  override serializerClass = ArticleSerializer;
+
+  override async retrieve(context: ViewSetContext): Promise<Response> {
+    const article = await this.getObject(context);
+    if (!article) {
+      throw new NotFound("Article not found.");
+    }
+    if (
+      article.isPrivate.get() && article.authorId.get() !== context.user?.id
+    ) {
+      throw new PermissionDenied("You do not have access to this article.");
+    }
+    const serializer = this.getSerializer({ instance: article });
+    return Response.json(await serializer.data, { status: status.HTTP_200_OK });
+  }
+}
 ```
 
 ## Custom Actions
@@ -87,12 +268,12 @@ export const urlpatterns = router.urls;
 Add custom endpoints to your ViewSet using the `@action` decorator:
 
 ```typescript
-import { action, ModelViewSet } from "@alexi/restframework";
+import { action, ModelViewSet, status } from "@alexi/restframework";
 import type { ViewSetContext } from "@alexi/restframework";
 
-class TodoViewSet extends ModelViewSet {
-  model = TodoModel;
-  serializer_class = TodoSerializer;
+export class TodoViewSet extends ModelViewSet {
+  override model = TodoModel;
+  override serializerClass = TodoSerializer;
 
   @action({ detail: true, methods: ["POST"] })
   async toggle(context: ViewSetContext): Promise<Response> {
@@ -102,7 +283,7 @@ class TodoViewSet extends ModelViewSet {
 
     const serializer = this.getSerializer({ instance: todo });
     const data = await serializer.toRepresentation(todo);
-    return Response.json(data);
+    return Response.json(data, { status: status.HTTP_200_OK });
   }
 
   @action({ detail: false, methods: ["POST"] })
@@ -116,10 +297,12 @@ class TodoViewSet extends ModelViewSet {
 
 ### Action Options
 
-| Option    | Type           | Description                                                                                                      |
-| --------- | -------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `detail`  | `boolean`      | `true` for instance actions (`/todos/:id/toggle/`), `false` for collection actions (`/todos/mark_all_complete/`) |
-| `methods` | `HttpMethod[]` | Allowed HTTP methods (`"GET"`, `"POST"`, `"PUT"`, `"PATCH"`, `"DELETE"`)                                         |
+| Option                  | Type                    | Description                                                                                                      |
+| ----------------------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `detail`                | `boolean`               | `true` for instance actions (`/todos/:id/toggle/`), `false` for collection actions (`/todos/mark_all_complete/`) |
+| `methods`               | `HttpMethod[]`          | Allowed HTTP methods (`"GET"`, `"POST"`, `"PUT"`, `"PATCH"`, `"DELETE"`)                                         |
+| `permissionClasses`     | `PermissionClass[]`     | Optional per-action permission override                                                                          |
+| `authenticationClasses` | `AuthenticationClass[]` | Optional per-action authentication override                                                                      |
 
 ### Generated URLs
 
@@ -131,21 +314,24 @@ class TodoViewSet extends ModelViewSet {
 Override `getQueryset()` to customize which objects are returned:
 
 ```typescript
-class ArticleViewSet extends ModelViewSet {
-  model = ArticleModel;
-  serializer_class = ArticleSerializer;
+import type { QuerySet } from "@alexi/core/db";
+import { ModelViewSet } from "@alexi/restframework";
+import type { ViewSetContext } from "@alexi/restframework";
+
+export class ArticleViewSet extends ModelViewSet {
+  override model = ArticleModel;
+  override serializerClass = ArticleSerializer;
 
   override async getQueryset(
     context: ViewSetContext,
   ): Promise<QuerySet<ArticleModel>> {
     const qs = await super.getQueryset(context);
 
-    // Filter by URL query parameter
     const url = new URL(context.request.url);
     const categoryId = url.searchParams.get("category_id");
 
     if (categoryId) {
-      return qs.filter({ categoryId: parseInt(categoryId) });
+      return qs.filter({ categoryId: parseInt(categoryId, 10) });
     }
 
     return qs;
@@ -155,22 +341,32 @@ class ArticleViewSet extends ModelViewSet {
 
 ### User-Based Filtering
 
+Use `getRequestUser()` from `@alexi/core/auth` (or `context.user` populated by
+`authenticationClasses`):
+
 ```typescript
-class TaskViewSet extends ModelViewSet {
-  model = TaskModel;
-  serializer_class = TaskSerializer;
+import type { QuerySet } from "@alexi/core/db";
+import { getRequestUser } from "@alexi/core/auth";
+import {
+  IsAuthenticated,
+  JWTAuthentication,
+  ModelViewSet,
+} from "@alexi/restframework";
+import type { ViewSetContext } from "@alexi/restframework";
+
+export class TaskViewSet extends ModelViewSet {
+  override model = TaskModel;
+  override serializerClass = TaskSerializer;
+  override authenticationClasses = [JWTAuthentication];
+  override permissionClasses = [IsAuthenticated];
 
   override async getQueryset(
     context: ViewSetContext,
   ): Promise<QuerySet<TaskModel>> {
-    const user = await getUserFromRequest(context.request);
-
+    const user = context.user ?? getRequestUser(context.request);
     if (!user) {
-      // Return empty queryset for unauthenticated users
       return TaskModel.objects.none();
     }
-
-    // Only return tasks owned by the user
     return TaskModel.objects.filter({ ownerId: user.id });
   }
 }
@@ -178,16 +374,16 @@ class TaskViewSet extends ModelViewSet {
 
 ## Customizing Object Retrieval
 
-Override `getObject()` to customize how a single object is retrieved:
+Override `getObject()` or change `lookupField` / `lookupUrlKwarg`:
 
 ```typescript
-class ArticleViewSet extends ModelViewSet {
-  model = ArticleModel;
-  serializer_class = ArticleSerializer;
+export class ArticleViewSet extends ModelViewSet {
+  override model = ArticleModel;
+  override serializerClass = ArticleSerializer;
 
   // Use slug instead of id
-  lookupField = "slug";
-  lookupUrlKwarg = "slug";
+  override lookupField = "slug";
+  override lookupUrlKwarg = "slug";
 
   override async getObject(context: ViewSetContext): Promise<ArticleModel> {
     const article = await super.getObject(context);
@@ -201,20 +397,20 @@ class ArticleViewSet extends ModelViewSet {
 }
 ```
 
-## Customizing Create/Update/Delete
+## Customizing Create, Update, Partial Update & Delete
 
 ### Custom Create Logic
 
 ```typescript
-class ArticleViewSet extends ModelViewSet {
-  model = ArticleModel;
-  serializer_class = ArticleSerializer;
+import { getRequestUser } from "@alexi/core/auth";
+import type { Serializer } from "@alexi/restframework";
+
+export class ArticleViewSet extends ModelViewSet {
+  override model = ArticleModel;
+  override serializerClass = ArticleSerializer;
 
   override async performCreate(serializer: Serializer): Promise<ArticleModel> {
-    // Get current user
-    const user = await getUserFromRequest(this.request!);
-
-    // Add author to validated data
+    const user = getRequestUser(this.request!);
     const data = {
       ...serializer.validatedData,
       authorId: user?.id,
@@ -225,26 +421,24 @@ class ArticleViewSet extends ModelViewSet {
 }
 ```
 
-### Custom Update Logic
+### Custom Update & Partial Update Logic
 
 ```typescript
-class ArticleViewSet extends ModelViewSet {
-  model = ArticleModel;
-  serializer_class = ArticleSerializer;
+export class ArticleViewSet extends ModelViewSet {
+  override model = ArticleModel;
+  override serializerClass = ArticleSerializer;
+
+  override async partialUpdate(context: ViewSetContext): Promise<Response> {
+    return await super.partialUpdate(context);
+  }
 
   override async performUpdate(
     serializer: Serializer,
     instance: ArticleModel,
   ): Promise<ArticleModel> {
-    // Update fields
     const updated = await serializer.update(instance, serializer.validatedData);
-
-    // Log the update
     console.log(`Article ${instance.id.get()} updated`);
-
-    // Save to database
-    await this.backend?.update(updated);
-
+    await updated.save();
     return updated;
   }
 }
@@ -253,90 +447,64 @@ class ArticleViewSet extends ModelViewSet {
 ### Custom Delete Logic
 
 ```typescript
-class ArticleViewSet extends ModelViewSet {
-  model = ArticleModel;
-  serializer_class = ArticleSerializer;
+export class ArticleViewSet extends ModelViewSet {
+  override model = ArticleModel;
+  override serializerClass = ArticleSerializer;
 
   override async performDestroy(instance: ArticleModel): Promise<void> {
     // Soft delete instead of hard delete
     instance.deletedAt.set(new Date());
     await instance.save();
 
-    // Or call super for hard delete
+    // Or call super for hard delete:
     // await super.performDestroy(instance);
   }
 }
 ```
 
-## ReadOnlyModelViewSet
-
-For read-only APIs, use `ReadOnlyModelViewSet`:
-
-```typescript
-import { ReadOnlyModelViewSet } from "@alexi/restframework";
-
-class PublicArticleViewSet extends ReadOnlyModelViewSet {
-  model = ArticleModel;
-  serializer_class = ArticleSerializer;
-}
-```
-
-This only provides:
-
-| Method | Endpoint             | Action   |
-| ------ | -------------------- | -------- |
-| GET    | `/api/articles/`     | list     |
-| GET    | `/api/articles/:id/` | retrieve |
-
 ## Different Serializers per Action
 
-Use different serializers for different actions:
-
 ```typescript
-class ArticleViewSet extends ModelViewSet {
-  model = ArticleModel;
-  serializer_class = ArticleSerializer;
+import type { SerializerClass } from "@alexi/restframework";
+
+export class ArticleViewSet extends ModelViewSet {
+  override model = ArticleModel;
+  override serializerClass = ArticleSerializer;
 
   override getSerializerClass(): SerializerClass {
     switch (this.action) {
       case "list":
-        return ArticleListSerializer; // Minimal fields
+        return ArticleListSerializer;
       case "retrieve":
-        return ArticleDetailSerializer; // All fields
+        return ArticleDetailSerializer;
       case "create":
       case "update":
-        return ArticleWriteSerializer; // Write fields
+      case "partialUpdate":
+        return ArticleWriteSerializer;
       default:
-        return this.serializer_class;
+        return this.serializerClass!;
     }
   }
 }
 ```
 
-## ViewSet Context
+## `ViewSetContext`
 
-The `ViewSetContext` object is passed to all action methods:
+Every action method receives a `ViewSetContext`:
 
 ```typescript
 interface ViewSetContext {
   request: Request; // The HTTP request
   params: Record<string, string>; // URL parameters
-  action: ActionType; // Current action name
-}
-```
-
-Access context in actions:
-
-```typescript
-@action({ detail: true, methods: ["GET"] })
-async stats(context: ViewSetContext): Promise<Response> {
-  const { request, params, action } = context;
-  
-  console.log(`Action: ${action}`);
-  console.log(`Object ID: ${params.id}`);
-  console.log(`URL: ${request.url}`);
-  
-  // ...
+  action: ActionType; // Current action name (e.g. "list", "partialUpdate")
+  user?: {
+    id: number | string;
+    email?: string;
+    isAdmin?: boolean;
+    [key: string]: unknown;
+  };
+  version?: string | null; // API version (if versioningClass is configured)
+  allowedMethods?: string[];
 }
 ```
 
@@ -345,10 +513,16 @@ async stats(context: ViewSetContext): Promise<Response> {
 ```typescript
 import {
   action,
+  DefaultRouter,
+  IsAuthenticated,
+  JWTAuthentication,
   ModelSerializer,
   ModelViewSet,
   OrderingFilter,
+  PageNumberPagination,
   QueryParamFilterBackend,
+  SearchFilter,
+  status,
 } from "@alexi/restframework";
 import type { ViewSetContext } from "@alexi/restframework";
 import {
@@ -358,10 +532,11 @@ import {
   DateTimeField,
   Manager,
   Model,
-} from "@alexi/db";
+  TextField,
+} from "@alexi/core/db";
 
 // Model
-class ProjectModel extends Model {
+export class ProjectModel extends Model {
   id = new AutoField({ primaryKey: true });
   name = new CharField({ maxLength: 100 });
   description = new TextField({ blank: true });
@@ -370,12 +545,15 @@ class ProjectModel extends Model {
   updatedAt = new DateTimeField({ autoNow: true });
 
   static objects = new Manager(ProjectModel);
-  static meta = { dbTable: "projects" };
+  static override meta = {
+    dbTable: "projects",
+    ordering: ["-createdAt"],
+  };
 }
 
 // Serializer
-class ProjectSerializer extends ModelSerializer {
-  static Meta = {
+export class ProjectSerializer extends ModelSerializer {
+  static override Meta = {
     model: ProjectModel,
     fields: ["id", "name", "description", "isActive", "createdAt", "updatedAt"],
     readOnlyFields: ["id", "createdAt", "updatedAt"],
@@ -383,15 +561,25 @@ class ProjectSerializer extends ModelSerializer {
 }
 
 // ViewSet
-class ProjectViewSet extends ModelViewSet {
-  model = ProjectModel;
-  serializer_class = ProjectSerializer;
+export class ProjectViewSet extends ModelViewSet {
+  override model = ProjectModel;
+  override serializerClass = ProjectSerializer;
+
+  // Authentication, permissions & pagination
+  override authenticationClasses = [JWTAuthentication];
+  override permissionClasses = [IsAuthenticated];
+  override paginationClass = PageNumberPagination;
 
   // Filtering
-  filterBackends = [new QueryParamFilterBackend(), new OrderingFilter()];
-  filtersetFields = ["id", "isActive"];
-  orderingFields = ["name", "createdAt"];
-  ordering = ["-createdAt"];
+  override filterBackends = [
+    new QueryParamFilterBackend(),
+    new OrderingFilter(),
+    new SearchFilter(),
+  ];
+  override filtersetFields = ["id", "isActive"];
+  override orderingFields = ["name", "createdAt"];
+  override searchFields = ["name", "description"];
+  override ordering = ["-createdAt"];
 
   // Custom action: Archive a project
   @action({ detail: true, methods: ["POST"] })
@@ -400,27 +588,13 @@ class ProjectViewSet extends ModelViewSet {
     project.isActive.set(false);
     await project.save();
 
-    return Response.json({
-      success: true,
-      message: `Project "${project.name.get()}" archived`,
-    });
-  }
-
-  // Custom action: Get project statistics
-  @action({ detail: true, methods: ["GET"] })
-  async stats(context: ViewSetContext): Promise<Response> {
-    const project = await this.getObject(context);
-
-    // Calculate stats...
-    const taskCount = await TaskModel.objects
-      .filter({ projectId: project.id.get() })
-      .count();
-
-    return Response.json({
-      id: project.id.get(),
-      name: project.name.get(),
-      taskCount,
-    });
+    return Response.json(
+      {
+        success: true,
+        message: `Project "${project.name.get()}" archived`,
+      },
+      { status: status.HTTP_200_OK },
+    );
   }
 
   // Custom action: Bulk activate
@@ -438,30 +612,24 @@ const router = new DefaultRouter();
 router.register("projects", ProjectViewSet);
 
 export const urlpatterns = router.urls;
-
-// Generated endpoints:
-// GET    /api/projects/                  # List all projects
-// POST   /api/projects/                  # Create a project
-// GET    /api/projects/:id/              # Get a project
-// PUT    /api/projects/:id/              # Update a project
-// PATCH  /api/projects/:id/             # Partial update
-// DELETE /api/projects/:id/              # Delete a project
-// POST   /api/projects/:id/archive/      # Archive a project
-// GET    /api/projects/:id/stats/        # Get project stats
-// POST   /api/projects/activate_all/     # Activate all projects
 ```
 
 ## File Uploads
 
-ViewSets handle file uploads by reading `multipart/form-data` from the request,
-saving the file via the storage backend, and then passing the stored path to the
-serializer.
+ViewSets handle `multipart/form-data` file uploads using the storage backend
+configured in `STORAGES` (`@alexi/core/storage`).
 
-### Model with ImageField
+### Model with `ImageField`
 
 ```typescript
 // models.ts
-import { AutoField, CharField, ImageField, Manager, Model } from "@alexi/db";
+import {
+  AutoField,
+  CharField,
+  ImageField,
+  Manager,
+  Model,
+} from "@alexi/core/db";
 
 export class PostModel extends Model {
   id = new AutoField({ primaryKey: true });
@@ -469,14 +637,11 @@ export class PostModel extends Model {
   cover = new ImageField({ uploadTo: "covers/", null: true, blank: true });
 
   static objects = new Manager(PostModel);
-  static meta = { dbTable: "posts" };
+  static override meta = { dbTable: "posts" };
 }
 ```
 
 ### Serializer
-
-Include the file field by name — `ModelSerializer` maps it to a string field
-automatically:
 
 ```typescript
 // serializers.ts
@@ -492,33 +657,27 @@ export class PostSerializer extends ModelSerializer {
 }
 ```
 
-### ViewSet with file upload handling
-
-Override `create()` (and optionally `update()`) to extract the file from
-`FormData`, save it, and inject the path into the validated data before calling
-`super.create()`:
+### ViewSet with File Upload Handling
 
 ```typescript
 // viewsets.ts
-import { getStorage } from "@alexi/storage";
-import { ModelViewSet } from "@alexi/restframework";
+import { getStorage } from "@alexi/core/storage";
+import { ModelViewSet, status } from "@alexi/restframework";
 import type { ViewSetContext } from "@alexi/restframework";
 import { PostModel } from "./models.ts";
 import { PostSerializer } from "./serializers.ts";
 
 export class PostViewSet extends ModelViewSet {
   override model = PostModel;
-  override serializer_class = PostSerializer;
+  override serializerClass = PostSerializer;
 
   override async create(context: ViewSetContext): Promise<Response> {
     const formData = await context.request.formData();
 
-    // Extract scalar fields
     const data: Record<string, unknown> = {
       title: formData.get("title"),
     };
 
-    // Handle file upload
     const coverFile = formData.get("cover") as File | null;
     if (coverFile && coverFile.size > 0) {
       const storage = getStorage();
@@ -529,32 +688,39 @@ export class PostViewSet extends ModelViewSet {
 
     const serializer = new PostSerializer({ data });
     if (!serializer.isValid()) {
-      return Response.json({ errors: serializer.errors }, { status: 400 });
+      return Response.json(
+        { errors: serializer.errors },
+        { status: status.HTTP_400_BAD_REQUEST },
+      );
     }
 
     const post = await serializer.save();
     return Response.json(
       await new PostSerializer({ instance: post }).toRepresentation(post),
-      { status: 201 },
+      { status: status.HTTP_201_CREATED },
     );
   }
 }
 ```
 
-### HTML form
+> **Tip:** `FileField` and `ImageField` also support passing a `File` or `Blob`
+> directly to `instance.cover.set(file)` and calling `await instance.save()` to
+> auto-upload through `STORAGES.default`. See
+> [File Storage](../storage/storage.md) and [Models](../db/models.md).
 
-Forms that include file inputs must set `enctype="multipart/form-data"`:
+### HTML Form
 
 ```html
 <form method="POST" action="/api/posts/" enctype="multipart/form-data">
+  {% csrf_token %}
   <input type="text" name="title" required />
   <input type="file" name="cover" accept="image/*" />
   <button type="submit">Create Post</button>
 </form>
 ```
 
-### Serving uploaded files
+### Serving Uploaded Files
 
-Add a route that reads from the storage backend and streams the file back. See
-[File Storage — FileSystemStorage](../storage/storage.md#filesystemstorage) for
-a complete example.
+Use `mediaFilesMiddleware` from `@alexi/core/staticfiles` or stream from
+`getStorage()` in a custom view. See [File Storage](../storage/storage.md) for a
+complete example.

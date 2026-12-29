@@ -4,6 +4,8 @@
  * @module @alexi/create/templates/project/settings_ts
  */
 
+import { DEFAULT_TEMPLATE, type ProjectTemplate } from "../../args.ts";
+
 function toPascalCase(str: string): string {
   return str
     .split("-")
@@ -12,14 +14,23 @@ function toPascalCase(str: string): string {
 }
 
 /**
- * Generate settings.ts content for a new project
+ * Generate settings.ts content for a new project.
  *
  * This is the single settings file for the project, containing all
  * configuration: database, server, installed apps, URL routing,
  * static files, and middleware.
  */
-export function generateSettings(name: string): string {
-  return _generateSettingsContent(name);
+export function generateSettings(
+  name: string,
+  template: ProjectTemplate = DEFAULT_TEMPLATE,
+): string {
+  if (template === "minimal") {
+    return _generateMinimalSettingsContent(name);
+  }
+  if (template === "api") {
+    return _generateApiSettingsContent(name);
+  }
+  return _generatePostsSettingsContent(name);
 }
 
 /**
@@ -40,11 +51,559 @@ export function generateSettings(name: string): string {
  * deno run -A --unstable-kv --env-file .env.production.local manage.ts createsuperuser --settings ./project/production.ts
  * ```
  */
-export function generateProductionSettings(name: string): string {
-  return _generateProductionSettingsContent(name);
+export function generateProductionSettings(
+  name: string,
+  template: ProjectTemplate = DEFAULT_TEMPLATE,
+): string {
+  if (template === "minimal") {
+    return _generateMinimalProductionSettingsContent(name);
+  }
+  if (template === "api") {
+    return _generateApiProductionSettingsContent(name);
+  }
+  return _generatePostsProductionSettingsContent(name);
 }
 
-function _generateSettingsContent(name: string): string {
+// =============================================================================
+// Minimal Template Settings
+// =============================================================================
+
+function _generateMinimalSettingsContent(name: string): string {
+  return `/**
+ * ${name} - Project Settings
+ *
+ * Django-style development settings.
+ *
+ * @module project/settings
+ */
+
+import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
+import { DbConfig } from "@alexi/core/db";
+import {
+  StaticfilesConfig,
+  StaticFilesStorage,
+} from "@alexi/core/staticfiles";
+import { AuthConfig } from "@alexi/core/auth";
+import { AdminConfig } from "@alexi/core/admin";
+import {
+  errorHandlerMiddleware,
+  loggingMiddleware,
+} from "@alexi/core/middleware";
+import { FileSystemStorage } from "@alexi/core/storage/backends/filesystem";
+
+// =============================================================================
+// Environment
+// =============================================================================
+
+export const DEBUG = true;
+
+export const SECRET_KEY = Deno.env.get("SECRET_KEY") ??
+  "development-secret-key-change-in-production";
+
+// =============================================================================
+// Server Configuration
+// =============================================================================
+
+export const DEFAULT_HOST = "0.0.0.0";
+export const DEFAULT_PORT = 8000;
+
+// =============================================================================
+// Database
+// =============================================================================
+
+/**
+ * Django-style DATABASES configuration.
+ * Keys are aliases (e.g. "default"); values are pre-built backend instances.
+ */
+export const DATABASES = {
+  default: new DenoKVBackend({
+    name: "${name}",
+    path: Deno.env.get("DENO_KV_PATH"),
+  }),
+};
+
+// =============================================================================
+// File Storage & Media
+// =============================================================================
+
+export const MEDIA_ROOT = "./uploads";
+export const MEDIA_URL = "/uploads/";
+
+/**
+ * Django 4.2+ STORAGES configuration.
+ * - \`default\`: user-uploaded media files (served at MEDIA_URL in dev).
+ * - \`staticfiles\`: collected static assets (STATIC_ROOT / STATIC_URL).
+ * Swap for S3Storage or FirebaseStorage in production.
+ */
+export const STORAGES = {
+  default: {
+    BACKEND: new FileSystemStorage({
+      location: MEDIA_ROOT,
+      baseUrl: MEDIA_URL,
+    }),
+  },
+  staticfiles: {
+    BACKEND: new StaticFilesStorage({
+      location: "./static",
+      baseUrl: "/static/",
+    }),
+  },
+};
+
+// =============================================================================
+// Installed Apps
+// =============================================================================
+
+/**
+ * INSTALLED_APPS lists every app configuration for this project.
+ *
+ * Add your own apps here after running:
+ *   deno run -A manage.ts startapp myapp
+ */
+export const INSTALLED_APPS = [
+  StaticfilesConfig,
+  DbConfig,
+  AuthConfig,
+  AdminConfig,
+];
+
+// =============================================================================
+// URL Configuration
+// =============================================================================
+
+/**
+ * ROOT_URLCONF is an import function that returns the URL patterns module.
+ */
+export const ROOT_URLCONF = () => import("./urls.ts");
+
+// =============================================================================
+// Templates
+// =============================================================================
+
+export const TEMPLATES = [
+  {
+    APP_DIRS: true,
+    DIRS: [],
+  },
+];
+
+// =============================================================================
+// Static Files
+// =============================================================================
+
+export const STATIC_URL = "/static/";
+export const STATIC_ROOT = "./static";
+export const STATICFILES_DIRS: string[] = [];
+
+// =============================================================================
+// Middleware
+// =============================================================================
+
+export const MIDDLEWARE = [
+  loggingMiddleware(),
+  errorHandlerMiddleware(),
+];
+`;
+}
+
+function _generateMinimalProductionSettingsContent(name: string): string {
+  return `/**
+ * ${name} - Production Settings
+ *
+ * Reads secrets and database connection settings from environment variables
+ * only — never falls back to insecure development defaults.
+ *
+ * @module project/production
+ */
+
+import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
+import { DbConfig } from "@alexi/core/db";
+import {
+  StaticfilesConfig,
+  StaticFilesStorage,
+} from "@alexi/core/staticfiles";
+import { AuthConfig } from "@alexi/core/auth";
+import { AdminConfig } from "@alexi/core/admin";
+import {
+  errorHandlerMiddleware,
+  loggingMiddleware,
+} from "@alexi/core/middleware";
+import { FileSystemStorage } from "@alexi/core/storage/backends/filesystem";
+
+// =============================================================================
+// Environment
+// =============================================================================
+
+export const DEBUG = false;
+
+/**
+ * Production secret key — must be set via SECRET_KEY environment variable.
+ * Never hard-code this value or commit it to version control.
+ */
+export const SECRET_KEY = Deno.env.get("SECRET_KEY")!;
+
+// =============================================================================
+// Server Configuration
+// =============================================================================
+
+export const DEFAULT_HOST = "0.0.0.0";
+export const DEFAULT_PORT = 8000;
+
+// =============================================================================
+// Database
+// =============================================================================
+
+export const DATABASES = {
+  default: new DenoKVBackend({
+    name: "${name}",
+    url: Deno.env.get("DENO_KV_URL"),
+  }),
+};
+
+// =============================================================================
+// File Storage & Media
+// =============================================================================
+
+export const MEDIA_ROOT = "./uploads";
+export const MEDIA_URL = "/uploads/";
+
+export const STORAGES = {
+  default: {
+    BACKEND: new FileSystemStorage({
+      location: MEDIA_ROOT,
+      baseUrl: MEDIA_URL,
+    }),
+  },
+  staticfiles: {
+    BACKEND: new StaticFilesStorage({
+      location: "./static",
+      baseUrl: "/static/",
+    }),
+  },
+};
+
+// =============================================================================
+// Installed Apps
+// =============================================================================
+
+export const INSTALLED_APPS = [
+  StaticfilesConfig,
+  DbConfig,
+  AuthConfig,
+  AdminConfig,
+];
+
+// =============================================================================
+// URL Configuration
+// =============================================================================
+
+export const ROOT_URLCONF = () => import("./urls.ts");
+
+// =============================================================================
+// Templates
+// =============================================================================
+
+export const TEMPLATES = [
+  {
+    APP_DIRS: true,
+    DIRS: [],
+  },
+];
+
+// =============================================================================
+// Static Files
+// =============================================================================
+
+export const STATIC_URL = "/static/";
+export const STATIC_ROOT = "./static";
+export const STATICFILES_DIRS: string[] = [];
+
+// =============================================================================
+// Middleware
+// =============================================================================
+
+export const MIDDLEWARE = [
+  loggingMiddleware(),
+  errorHandlerMiddleware(),
+];
+`;
+}
+
+// =============================================================================
+// API Template Settings
+// =============================================================================
+
+function _generateApiSettingsContent(name: string): string {
+  return `/**
+ * ${name} - Project Settings (REST API)
+ *
+ * Django-style development settings configured for REST APIs with
+ * \`@alexi/restframework\`.
+ *
+ * @module project/settings
+ */
+
+import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
+import { DbConfig } from "@alexi/core/db";
+import {
+  StaticfilesConfig,
+  StaticFilesStorage,
+} from "@alexi/core/staticfiles";
+import { AuthConfig } from "@alexi/core/auth";
+import { AdminConfig } from "@alexi/core/admin";
+import { RestFrameworkConfig } from "@alexi/restframework";
+import {
+  corsMiddleware,
+  errorHandlerMiddleware,
+  loggingMiddleware,
+} from "@alexi/core/middleware";
+import { FileSystemStorage } from "@alexi/core/storage/backends/filesystem";
+
+// =============================================================================
+// Environment
+// =============================================================================
+
+export const DEBUG = true;
+
+export const SECRET_KEY = Deno.env.get("SECRET_KEY") ??
+  "development-secret-key-change-in-production";
+
+// =============================================================================
+// Server Configuration
+// =============================================================================
+
+export const DEFAULT_HOST = "0.0.0.0";
+export const DEFAULT_PORT = 8000;
+
+// =============================================================================
+// Database
+// =============================================================================
+
+/**
+ * Django-style DATABASES configuration.
+ * Keys are aliases (e.g. "default"); values are pre-built backend instances.
+ */
+export const DATABASES = {
+  default: new DenoKVBackend({
+    name: "${name}",
+    path: Deno.env.get("DENO_KV_PATH"),
+  }),
+};
+
+// =============================================================================
+// File Storage & Media
+// =============================================================================
+
+export const MEDIA_ROOT = "./uploads";
+export const MEDIA_URL = "/uploads/";
+
+export const STORAGES = {
+  default: {
+    BACKEND: new FileSystemStorage({
+      location: MEDIA_ROOT,
+      baseUrl: MEDIA_URL,
+    }),
+  },
+  staticfiles: {
+    BACKEND: new StaticFilesStorage({
+      location: "./static",
+      baseUrl: "/static/",
+    }),
+  },
+};
+
+// =============================================================================
+// Installed Apps
+// =============================================================================
+
+export const INSTALLED_APPS = [
+  StaticfilesConfig,
+  DbConfig,
+  AuthConfig,
+  AdminConfig,
+  RestFrameworkConfig,
+];
+
+// =============================================================================
+// URL Configuration
+// =============================================================================
+
+export const ROOT_URLCONF = () => import("./urls.ts");
+
+// =============================================================================
+// Templates
+// =============================================================================
+
+export const TEMPLATES = [
+  {
+    APP_DIRS: true,
+    DIRS: [],
+  },
+];
+
+// =============================================================================
+// Static Files
+// =============================================================================
+
+export const STATIC_URL = "/static/";
+export const STATIC_ROOT = "./static";
+export const STATICFILES_DIRS: string[] = [];
+
+// =============================================================================
+// CORS
+// =============================================================================
+
+export const CORS_ORIGINS = Deno.env.get("CORS_ORIGINS")?.split(",") ?? [
+  "http://localhost:8000",
+  "http://127.0.0.1:8000",
+];
+
+// =============================================================================
+// Middleware
+// =============================================================================
+
+export const MIDDLEWARE = [
+  loggingMiddleware(),
+  corsMiddleware({ origins: CORS_ORIGINS }),
+  errorHandlerMiddleware(),
+];
+`;
+}
+
+function _generateApiProductionSettingsContent(name: string): string {
+  return `/**
+ * ${name} - Production Settings (REST API)
+ *
+ * Reads secrets and database connection settings from environment variables
+ * only — never falls back to insecure development defaults.
+ *
+ * @module project/production
+ */
+
+import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
+import { DbConfig } from "@alexi/core/db";
+import {
+  StaticfilesConfig,
+  StaticFilesStorage,
+} from "@alexi/core/staticfiles";
+import { AuthConfig } from "@alexi/core/auth";
+import { AdminConfig } from "@alexi/core/admin";
+import { RestFrameworkConfig } from "@alexi/restframework";
+import {
+  corsMiddleware,
+  errorHandlerMiddleware,
+  loggingMiddleware,
+} from "@alexi/core/middleware";
+import { FileSystemStorage } from "@alexi/core/storage/backends/filesystem";
+
+// =============================================================================
+// Environment
+// =============================================================================
+
+export const DEBUG = false;
+
+export const SECRET_KEY = Deno.env.get("SECRET_KEY")!;
+
+// =============================================================================
+// Server Configuration
+// =============================================================================
+
+export const DEFAULT_HOST = "0.0.0.0";
+export const DEFAULT_PORT = 8000;
+
+// =============================================================================
+// Database
+// =============================================================================
+
+export const DATABASES = {
+  default: new DenoKVBackend({
+    name: "${name}",
+    url: Deno.env.get("DENO_KV_URL"),
+  }),
+};
+
+// =============================================================================
+// File Storage & Media
+// =============================================================================
+
+export const MEDIA_ROOT = "./uploads";
+export const MEDIA_URL = "/uploads/";
+
+export const STORAGES = {
+  default: {
+    BACKEND: new FileSystemStorage({
+      location: MEDIA_ROOT,
+      baseUrl: MEDIA_URL,
+    }),
+  },
+  staticfiles: {
+    BACKEND: new StaticFilesStorage({
+      location: "./static",
+      baseUrl: "/static/",
+    }),
+  },
+};
+
+// =============================================================================
+// Installed Apps
+// =============================================================================
+
+export const INSTALLED_APPS = [
+  StaticfilesConfig,
+  DbConfig,
+  AuthConfig,
+  AdminConfig,
+  RestFrameworkConfig,
+];
+
+// =============================================================================
+// URL Configuration
+// =============================================================================
+
+export const ROOT_URLCONF = () => import("./urls.ts");
+
+// =============================================================================
+// Templates
+// =============================================================================
+
+export const TEMPLATES = [
+  {
+    APP_DIRS: true,
+    DIRS: [],
+  },
+];
+
+// =============================================================================
+// Static Files
+// =============================================================================
+
+export const STATIC_URL = "/static/";
+export const STATIC_ROOT = "./static";
+export const STATICFILES_DIRS: string[] = [];
+
+// =============================================================================
+// CORS
+// =============================================================================
+
+export const CORS_ORIGINS = Deno.env.get("CORS_ORIGINS")?.split(",") ?? [];
+
+// =============================================================================
+// Middleware
+// =============================================================================
+
+export const MIDDLEWARE = [
+  loggingMiddleware(),
+  corsMiddleware({ origins: CORS_ORIGINS }),
+  errorHandlerMiddleware(),
+];
+`;
+}
+
+// =============================================================================
+// Posts Template Settings (Full-Stack Showcase)
+// =============================================================================
+
+function _generatePostsSettingsContent(name: string): string {
   return (
     `/**
  * ${name} - Project Settings
@@ -54,20 +613,25 @@ function _generateSettingsContent(name: string): string {
  * @module project/settings
  */
 
-import { DenoKVBackend } from "@alexi/db/backends/denokv";
-import { DbConfig } from "@alexi/db";
-import { StaticfilesConfig } from "@alexi/staticfiles";
+import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
+import { DbConfig } from "@alexi/core/db";
+import {
+  mediaFilesMiddleware,
+  StaticfilesConfig,
+  StaticFilesStorage,
+} from "@alexi/core/staticfiles";
+import { BundlerConfig } from "@alexi/bundler";
 import {
   AuthenticationMiddleware,
   AuthConfig,
-} from "@alexi/auth";
-import { AdminConfig } from "@alexi/admin";
+} from "@alexi/core/auth";
+import { AdminConfig } from "@alexi/core/admin";
 import {
   corsMiddleware,
   errorHandlerMiddleware,
   loggingMiddleware,
-} from "@alexi/middleware";
-import { FileSystemStorage } from "@alexi/storage/backends/filesystem";
+} from "@alexi/core/middleware";
+import { FileSystemStorage } from "@alexi/core/storage/backends/filesystem";
 import { ${toPascalCase(name)}Config } from "@${name}/mod.ts";
 import { UserModel } from "@${name}/models.ts";
 
@@ -103,18 +667,32 @@ export const DATABASES = {
 };
 
 // =============================================================================
-// File Storage
+// File Storage & Media
 // =============================================================================
 
+export const MEDIA_ROOT = "./uploads";
+export const MEDIA_URL = "/uploads/";
+
 /**
- * Default file storage backend.
- * Files are stored in ./uploads/ and served at /uploads/.
+ * Django 4.2+ STORAGES configuration.
+ * - \`default\`: user-uploaded media files (served at MEDIA_URL in dev).
+ * - \`staticfiles\`: collected static assets (STATIC_ROOT / STATIC_URL).
  * Swap for S3Storage or FirebaseStorage in production.
  */
-export const DEFAULT_FILE_STORAGE = new FileSystemStorage({
-  location: "./uploads",
-  baseUrl: "/uploads/",
-});
+export const STORAGES = {
+  default: {
+    BACKEND: new FileSystemStorage({
+      location: MEDIA_ROOT,
+      baseUrl: MEDIA_URL,
+    }),
+  },
+  staticfiles: {
+    BACKEND: new StaticFilesStorage({
+      location: "./static",
+      baseUrl: "/static/",
+    }),
+  },
+};
 
 // =============================================================================
 // Installed Apps
@@ -128,6 +706,7 @@ export const DEFAULT_FILE_STORAGE = new FileSystemStorage({
  */
 export const INSTALLED_APPS = [
   StaticfilesConfig,
+  BundlerConfig,
   DbConfig,
   AuthConfig,
   AdminConfig,
@@ -151,7 +730,7 @@ export const AUTH_USER_MODEL = UserModel;
 /**
  * ROOT_URLCONF is an import function that returns the URL patterns module.
  */
-export const ROOT_URLCONF = () => import("@${name}/urls.ts");
+export const ROOT_URLCONF = () => import("./urls.ts");
 
 // =============================================================================
 // Templates
@@ -228,6 +807,7 @@ export const CORS_ORIGINS = Deno.env.get("CORS_ORIGINS")?.split(",") ?? [
 export const MIDDLEWARE = [
   loggingMiddleware(),
   corsMiddleware({ origins: CORS_ORIGINS }),
+  mediaFilesMiddleware({ mediaRoot: MEDIA_ROOT, mediaUrl: MEDIA_URL }),
   AuthenticationMiddleware.configure({ userModel: UserModel }),
   errorHandlerMiddleware(),
 ];
@@ -235,7 +815,7 @@ export const MIDDLEWARE = [
   );
 }
 
-function _generateProductionSettingsContent(name: string): string {
+function _generatePostsProductionSettingsContent(name: string): string {
   return (
     `/**
  * ${name} - Production Settings
@@ -263,19 +843,24 @@ function _generateProductionSettingsContent(name: string): string {
  * @module project/production
  */
 
-import { DenoKVBackend } from "@alexi/db/backends/denokv";
-import { DbConfig } from "@alexi/db";
-import { StaticfilesConfig } from "@alexi/staticfiles";
+import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
+import { DbConfig } from "@alexi/core/db";
+import {
+  StaticfilesConfig,
+  StaticFilesStorage,
+} from "@alexi/core/staticfiles";
+import { BundlerConfig } from "@alexi/bundler";
 import {
   AuthenticationMiddleware,
   AuthConfig,
-} from "@alexi/auth";
-import { AdminConfig } from "@alexi/admin";
+} from "@alexi/core/auth";
+import { AdminConfig } from "@alexi/core/admin";
 import {
   corsMiddleware,
   errorHandlerMiddleware,
   loggingMiddleware,
-} from "@alexi/middleware";
+} from "@alexi/core/middleware";
+import { FileSystemStorage } from "@alexi/core/storage/backends/filesystem";
 import { UserModel } from "@${name}/models.ts";
 import { ${toPascalCase(name)}Config } from "@${name}/mod.ts";
 
@@ -318,6 +903,28 @@ export const DATABASES = {
 };
 
 // =============================================================================
+// File Storage & Media
+// =============================================================================
+
+export const MEDIA_ROOT = "./uploads";
+export const MEDIA_URL = "/uploads/";
+
+export const STORAGES = {
+  default: {
+    BACKEND: new FileSystemStorage({
+      location: MEDIA_ROOT,
+      baseUrl: MEDIA_URL,
+    }),
+  },
+  staticfiles: {
+    BACKEND: new StaticFilesStorage({
+      location: "./static",
+      baseUrl: "/static/",
+    }),
+  },
+};
+
+// =============================================================================
 // Installed Apps
 // =============================================================================
 
@@ -329,6 +936,7 @@ export const DATABASES = {
  */
 export const INSTALLED_APPS = [
   StaticfilesConfig,
+  BundlerConfig,
   DbConfig,
   AuthConfig,
   AdminConfig,
@@ -351,7 +959,7 @@ export const AUTH_USER_MODEL = UserModel;
 /**
  * ROOT_URLCONF is an import function that returns the URL patterns module.
  */
-export const ROOT_URLCONF = () => import("@${name}/urls.ts");
+export const ROOT_URLCONF = () => import("./urls.ts");
 
 // =============================================================================
 // Templates

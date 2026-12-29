@@ -34,8 +34,13 @@
  */
 
 // CLI
-export { parseArgs } from "./args.ts";
-export type { CreateArgs } from "./args.ts";
+export {
+  DEFAULT_TEMPLATE,
+  isValidTemplate,
+  parseArgs,
+  VALID_TEMPLATES,
+} from "./args.ts";
+export type { CreateArgs, ProjectTemplate } from "./args.ts";
 
 export { createProject } from "./project.ts";
 export type { ProjectOptions } from "./project.ts";
@@ -45,11 +50,17 @@ export { printHelp, printVersion } from "./help.ts";
 // Root template generators
 export { generateDenoJsonc } from "./templates/root/deno_jsonc.ts";
 export { generateGitignore } from "./templates/root/gitignore.ts";
+export { generateHttpTs } from "./templates/root/http_ts.ts";
 export { generateManageTs } from "./templates/root/manage_ts.ts";
 export { generateReadme } from "./templates/root/readme.ts";
+export { generateZedSettingsJson } from "./templates/root/zed_settings_json.ts";
 
-// Project settings template generators
-export { generateSettings } from "./templates/project/settings_ts.ts";
+// Project settings & root URLs template generators
+export {
+  generateProductionSettings,
+  generateSettings,
+} from "./templates/project/settings_ts.ts";
+export { generateProjectUrls } from "./templates/project/urls_ts.ts";
 
 // Unified app template generators
 export { generateModTs } from "./templates/unified/mod_ts.ts";

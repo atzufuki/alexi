@@ -33,8 +33,8 @@ import { PostSerializer } from "@${name}/serializers.ts";
  *   POST   /api/posts/:id/publish/  - Publish a post
  */
 export class PostViewSet extends ModelViewSet {
-  model = PostModel;
-  serializer_class = PostSerializer;
+  override model = PostModel;
+  override serializerClass = PostSerializer;
 
   /**
    * Optionally filter posts by published status
@@ -57,7 +57,7 @@ export class PostViewSet extends ModelViewSet {
    */
   @action({ detail: true, methods: ["POST"] })
   async publish(context: ViewSetContext): Promise<Response> {
-    const post = await this.getObject(context);
+    const post = (await this.getObject(context)) as PostModel;
     post.published.set(true);
     await post.save();
     return Response.json(await new PostSerializer({ instance: post }).data);

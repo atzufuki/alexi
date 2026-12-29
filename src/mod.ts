@@ -5,18 +5,17 @@
  * packages so applications and exploratory tooling can discover Alexi from a
  * single import. It brings together application setup, the ORM, URL routing,
  * middleware, views, REST framework primitives, admin helpers, staticfiles,
- * desktop integrations, and shared configuration types.
+ * and shared configuration types.
  *
  * This entrypoint is best suited for discovery, prototyping, and broad imports.
  * For production application code, package-specific imports such as
- * `@alexi/core`, `@alexi/db`, `@alexi/restframework`, and `@alexi/views`
- * usually provide clearer intent and smaller dependency surfaces.
+ * `@alexi/core` and `@alexi/restframework` usually provide clearer intent and
+ * smaller dependency surfaces.
  *
  * The export surface includes both current APIs and a few compatibility
  * re-exports where Alexi has moved functionality into more focused packages.
  * Runtime constraints still follow the underlying packages: some exports are
- * browser-safe, some are server-only, and others target desktop or mobile
- * tooling.
+ * browser-safe and others are server-only.
  *
  * @module @alexi
  *
@@ -41,8 +40,20 @@ export {
   Application,
   ArgumentParser,
   BaseCommand,
+  CheckCommand,
+  CheckCritical,
+  CheckDebug,
+  CheckError,
+  CheckInfo,
+  CheckLevel,
+  CheckMessage,
+  CheckRegistry,
+  checkRegistry,
+  CheckWarning,
   CommandRegistry,
   configure,
+  DumpdataCommand,
+  dumpFixtures,
   execute,
   failure,
   getSettings as getCoreSettings,
@@ -50,22 +61,25 @@ export {
   getSettingsModulePath,
   globalRegistry,
   HelpCommand,
-  initializeDatabase,
   isConfigured,
   isDatabaseInitialized,
+  LoaddataCommand,
+  loadFixtures,
   loadSettings,
-  loadUrlPatterns,
   ManagementUtility,
+  registerCheck,
   registerCommand,
   resetConfiguration,
+  runChecks,
   success,
+  Tags,
   TestCommand,
+  unregisterCheck,
 } from "./core/management/mod.ts";
 
 export { setup } from "./core/mod.ts";
 
 export type {
-  AlexiSettings as CoreSettings,
   ApplicationOptions,
   ArgumentConfig,
   ArgumentType,
@@ -73,7 +87,6 @@ export type {
   CommandMeta,
   CommandOptions,
   CommandResult,
-  DatabaseConfig as CoreDatabaseConfig,
   Handler,
   IArgumentParser,
   ICommand,
@@ -81,8 +94,8 @@ export type {
   IConsole,
   ManagementConfig,
   ParsedArguments,
+  RunServerConfig as ServerConfig,
   ServeOptions,
-  ServerConfig,
   TestConfig,
 } from "./core/management/mod.ts";
 
@@ -139,7 +152,7 @@ export {
   UUIDField as DbUUIDField,
   ValuesListQuerySet,
   ValuesQuerySet,
-} from "./db/mod.ts";
+} from "./core/db/mod.ts";
 
 export type {
   // Query
@@ -176,7 +189,7 @@ export type {
   Transaction,
   ValidationResult,
   Validator,
-} from "./db/mod.ts";
+} from "./core/db/mod.ts";
 
 // =============================================================================
 // URL Routing
@@ -184,21 +197,33 @@ export type {
 
 export {
   clearRegistryCache,
+  getConverter,
+  getUrlConf,
   include,
+  isRedirectResponse,
   path,
   pathInclude,
+  redirect,
+  registerConverter,
+  rePath,
   resolve,
   reverse,
-} from "./urls/mod.ts";
+  setUrlConf,
+} from "./core/urls/mod.ts";
 
 export type {
   CompiledPattern,
   CompiledSegment,
+  IncludedURLConf,
+  PathConverter,
+  RedirectOptions,
+  RedirectResponse,
   ResolveResult,
+  URLConfModule,
   URLPattern,
   URLPatternOptions,
   View,
-} from "./urls/mod.ts";
+} from "./core/urls/mod.ts";
 
 // =============================================================================
 // Middleware
@@ -207,6 +232,8 @@ export type {
 export {
   allowAllOriginsMiddleware,
   BadRequestError,
+  CommonMiddleware,
+  commonMiddleware,
   ConflictError,
   corsMiddleware,
   debugErrorHandler,
@@ -216,20 +243,25 @@ export {
   InternalServerError,
   loggingMiddleware,
   MethodNotAllowedError,
+  MiddlewareConfig,
   NotFoundError as HttpNotFoundError,
+  SecurityMiddleware,
+  securityMiddleware,
   simpleErrorHandler,
   simpleLoggingMiddleware,
   UnauthorizedError,
   ValidationError as HttpValidationError,
-} from "./middleware/mod.ts";
+} from "./core/middleware/mod.ts";
 
 export type {
+  CommonOptions,
   CorsOptions,
   ErrorHandlerOptions,
   LoggingOptions,
   Middleware,
   NextFunction,
-} from "./middleware/mod.ts";
+  SecurityOptions,
+} from "./core/middleware/mod.ts";
 
 // =============================================================================
 // Views
@@ -239,9 +271,9 @@ export {
   clearTemplateCache,
   invalidateTemplate,
   templateView,
-} from "./views/mod.ts";
+} from "./core/views/mod.ts";
 
-export type { TemplateViewOptions } from "./views/mod.ts";
+export type { TemplateViewOptions } from "./core/views/mod.ts";
 
 // =============================================================================
 // REST Framework - serializers, viewsets, routers
@@ -265,6 +297,7 @@ export {
   EmailField,
   FieldValidationError,
   FloatField,
+  GenericViewSet,
   getActions,
   IntegerField,
   JSONField,
@@ -320,15 +353,18 @@ export type {
 // Authentication
 // =============================================================================
 
-export { AuthConfig } from "./auth/mod.ts";
+export { AuthConfig } from "./core/auth/mod.ts";
 
 // =============================================================================
 // Admin
 // =============================================================================
 
 export {
+  admin,
+  AdminConfig,
   AdminRouter,
   AdminSite,
+  autodiscover,
   buildActionConfig,
   clearFilterParams,
   countActiveFilters,
@@ -359,18 +395,22 @@ export {
   ModelAdmin,
   parseFilterParams,
   register,
+  resetAutodiscover,
   serializeFilterParams,
+  site,
   validateActionSelection,
-} from "./admin/mod.ts";
+} from "./core/admin/mod.ts";
 
 export type {
   ActionConfig,
   ActionDefinition,
   ActionResult,
+  AdminActionFn,
   AdminHandler,
   AdminSiteOptions,
   AdminUrlPattern,
   AdminViewType,
+  AutodiscoverOptions,
   BuildActionOptions,
   DateRangeValue,
   FieldInfo,
@@ -385,11 +425,12 @@ export type {
   ModelAdminOptions,
   ModelClass as AdminModelClass,
   ModelMeta as AdminModelMeta,
+  PaginationResult,
   RelatedModelInfo,
   RelationFieldInfo,
   RelationType,
   ValidationResult as AdminValidationResult,
-} from "./admin/mod.ts";
+} from "./core/admin/mod.ts";
 
 // =============================================================================
 // Static Files
@@ -407,7 +448,7 @@ export {
   staticFilesMiddleware,
   StaticFilesStorage,
   staticServe,
-} from "./staticfiles/mod.ts";
+} from "./core/staticfiles/mod.ts";
 
 export type {
   AppDirectoriesFinderOptions,
@@ -418,29 +459,7 @@ export type {
   StaticFileStorage,
   StaticServeOptions,
   StorageOptions,
-} from "./staticfiles/mod.ts";
-
-// =============================================================================
-// WebUI (Desktop)
-// =============================================================================
-
-export {
-  appConfig as webuiAppConfig,
-  createDefaultBindings,
-  WebUILauncher,
-} from "./webui/mod.ts";
-
-export type {
-  WebUIBindings,
-  WebUIConfig,
-  WebUILauncherOptions,
-} from "./webui/mod.ts";
-
-// =============================================================================
-// Capacitor (Mobile - placeholder)
-// =============================================================================
-
-export { default as capacitorAppConfig } from "./capacitor/app.ts";
+} from "./core/staticfiles/mod.ts";
 
 // =============================================================================
 // Types
@@ -450,7 +469,7 @@ export type {
   AppConfig,
   AssetfilesDirConfig,
   TemplatesConfig,
-} from "./types/mod.ts";
+} from "./core/apps/mod.ts";
 
 // =============================================================================
 // HTTP (legacy compatibility re-exports)

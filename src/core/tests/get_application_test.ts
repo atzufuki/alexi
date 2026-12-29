@@ -9,13 +9,14 @@ import {
   assertExists,
 } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import { getWorkerApplication } from "../get_application.ts";
-import { appRegistrationHooks } from "@alexi/types";
+import { apps } from "../apps/mod.ts";
+import { globalAppDirectoriesFinder } from "../staticfiles/finders.ts";
 import {
   globalChainLoader,
   globalFilesystemLoader,
   templateRegistry,
-} from "@alexi/views";
-import type { AppConfig } from "@alexi/types";
+} from "../views/mod.ts";
+import type { AppConfig } from "../apps/mod.ts";
 
 // =============================================================================
 // Helpers
@@ -40,6 +41,7 @@ Deno.test("getWorkerApplication: returns Application with no INSTALLED_APPS", as
 Deno.test(
   "getWorkerApplication: calls ready() on each installed app",
   async () => {
+    apps.clear();
     const called: string[] = [];
 
     const appA: AppConfig = {
@@ -58,12 +60,14 @@ Deno.test(
     await getWorkerApplication({ INSTALLED_APPS: [appA, appB] });
 
     assertEquals(called, ["a", "b"]);
+    apps.clear();
   },
 );
 
 Deno.test(
   "getWorkerApplication: registers template dirs when APP_DIRS is true",
   async () => {
+    apps.clear();
     clearFilesystemLoaderDirs();
 
     const app: AppConfig = {
@@ -83,12 +87,14 @@ Deno.test(
     );
 
     clearFilesystemLoaderDirs();
+    apps.clear();
   },
 );
 
 Deno.test(
   "getWorkerApplication: registers TEMPLATES[0].DIRS entries",
   async () => {
+    apps.clear();
     clearFilesystemLoaderDirs();
 
     await getWorkerApplication({
@@ -100,12 +106,14 @@ Deno.test(
     assertEquals(dirs.includes("/custom/templates"), true);
 
     clearFilesystemLoaderDirs();
+    apps.clear();
   },
 );
 
 Deno.test(
   "getWorkerApplication: skips template dir registration when APP_DIRS is false",
   async () => {
+    apps.clear();
     clearFilesystemLoaderDirs();
 
     const app: AppConfig = {
@@ -122,47 +130,36 @@ Deno.test(
     assertEquals(dirs.length, 0);
 
     clearFilesystemLoaderDirs();
+    apps.clear();
   },
 );
 
 Deno.test(
-  "getWorkerApplication: invokes appRegistrationHooks for each installed app",
+  "getWorkerApplication: registers installed apps in AppRegistry and globalAppDirectoriesFinder",
   async () => {
-    const registered: Array<{ name: string; path: string | undefined }> = [];
-
-    const hook = (name: string, path: string | undefined) => {
-      registered.push({ name, path });
+    apps.clear();
+    const app: AppConfig = {
+      name: "registry-test-app",
+      appPath: "/registry/path",
     };
-    appRegistrationHooks.push(hook);
 
-    try {
-      const app: AppConfig = {
-        name: "hook-test-app",
-        appPath: "/hook/path",
-      };
+    await getWorkerApplication({ INSTALLED_APPS: [app] });
 
-      await getWorkerApplication({ INSTALLED_APPS: [app] });
-
-      assertEquals(registered.length >= 1, true);
-      assertEquals(
-        registered.some((r) => r.name === "hook-test-app"),
-        true,
-      );
-      assertEquals(
-        registered.find((r) => r.name === "hook-test-app")?.path,
-        "/hook/path",
-      );
-    } finally {
-      // Remove the hook we added
-      const idx = appRegistrationHooks.indexOf(hook);
-      if (idx !== -1) appRegistrationHooks.splice(idx, 1);
-    }
+    assertEquals(apps.isInstalled("registry-test-app"), true);
+    assertEquals(
+      apps.getAppConfig("registry-test-app")?.appPath,
+      "/registry/path",
+    );
+    assertEquals(apps.ready, true);
+    assertExists(globalAppDirectoriesFinder);
+    apps.clear();
   },
 );
 
 Deno.test(
   "getWorkerApplication: resolves file:// appPath for template dir registration",
   async () => {
+    apps.clear();
     clearFilesystemLoaderDirs();
 
     const appPath = new URL("./", import.meta.url).href; // file:// URL
@@ -186,5 +183,6 @@ Deno.test(
     assertEquals(dirs.every((d) => !d.startsWith("file://")), true);
 
     clearFilesystemLoaderDirs();
+    apps.clear();
   },
 );

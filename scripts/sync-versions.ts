@@ -1,31 +1,146 @@
-#!/usr/bin/env -S deno run --allow-read --allow-write --allow-run
+#!/usr/bin/env -S deno run --allow-read --allow-write
 
 /**
  * Syncs package versions across the Alexi monorepo.
  *
- * Reads the version from the root deno.json and updates all
- * subpackage deno.jsonc files to match, including:
- * - The "version" field
- * - Any @alexi/* imports in the "imports" field
+ * Reads the version and workspace members from the root deno.json and updates:
+ * - Every workspace package manifest's "version" field
+ * - Any internal @alexi/* imports in each manifest's "imports" field
+ *   (including promoting prereleases like 0.60.0-rc.1 -> 0.60.0)
+ * - src/create/version.ts
+ * - Workspace member references in deno.lock while preserving all pinned
+ *   external dependencies byte-for-byte
+ *
+ * Fails with a non-zero exit code if any manifest, version.ts, or deno.lock
+ * update/validation check fails.
  *
  * Usage:
  *   deno run --allow-read --allow-write scripts/sync-versions.ts
  */
 
-import { parse } from "jsr:@std/jsonc@^1.0.0";
-import { walk } from "jsr:@std/fs@^1.0.0";
-import { join } from "jsr:@std/path@^1.0.0";
+import { join } from "jsr:@std/path@1";
+
+export const SEMVER_RE =
+  /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+const ALEXI_JSR_SPECIFIER_RE =
+  /^(jsr:@alexi\/[^@/]+)@[\^~]?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?(\/.*)?$/;
+
+const EXACT_ALEXI_JSR_SPECIFIER_RE = /^(jsr:@alexi\/[^@/]+)@([^/]+)(\/.*)?$/;
+
+const VERSION_TS_RE = /export const VERSION = "[^"]+";/;
 
 interface PackageJson {
   name: string;
   version: string;
+  workspace?: string[];
   imports?: Record<string, string>;
   [key: string]: unknown;
 }
 
+interface DenoLock {
+  version?: string;
+  workspace?: {
+    dependencies?: string[];
+    members?: Record<string, { dependencies?: string[] }>;
+  };
+  [key: string]: unknown;
+}
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await Deno.stat(path);
+    return true;
+  } catch (error) {
+    if (error instanceof Deno.errors.NotFound) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+function parseJsonc(raw: string): unknown {
+  // Strip // and /* */ comments while preserving string literals.
+  let withoutComments = "";
+  let i = 0;
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < raw.length) {
+        if (raw[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (raw[j] === '"') {
+          j++;
+          break;
+        }
+        j++;
+      }
+      withoutComments += raw.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (ch === "/" && raw[i + 1] === "/") {
+      i += 2;
+      while (i < raw.length && raw[i] !== "\n") {
+        i++;
+      }
+      continue;
+    }
+    if (ch === "/" && raw[i + 1] === "*") {
+      i += 2;
+      while (i < raw.length && !(raw[i] === "*" && raw[i + 1] === "/")) {
+        i++;
+      }
+      i += 2;
+      continue;
+    }
+    withoutComments += ch;
+    i++;
+  }
+  // Remove trailing commas outside string literals before } or ].
+  let cleaned = "";
+  i = 0;
+  while (i < withoutComments.length) {
+    const ch = withoutComments[i];
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < withoutComments.length) {
+        if (withoutComments[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (withoutComments[j] === '"') {
+          j++;
+          break;
+        }
+        j++;
+      }
+      cleaned += withoutComments.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (ch === ",") {
+      let j = i + 1;
+      while (j < withoutComments.length && /\s/.test(withoutComments[j])) {
+        j++;
+      }
+      if (withoutComments[j] === "}" || withoutComments[j] === "]") {
+        i++;
+        continue;
+      }
+    }
+    cleaned += ch;
+    i++;
+  }
+  return JSON.parse(cleaned);
+}
+
 async function readJson(path: string): Promise<PackageJson> {
   const content = await Deno.readTextFile(path);
-  return parse(content) as PackageJson;
+  return parseJsonc(content) as PackageJson;
 }
 
 async function writeJson(path: string, data: PackageJson): Promise<void> {
@@ -33,11 +148,47 @@ async function writeJson(path: string, data: PackageJson): Promise<void> {
   await Deno.writeTextFile(path, content + "\n");
 }
 
+function normalizeMemberPath(member: string): string {
+  return member.replace(/^\.\//, "").replace(/\/+$/, "");
+}
+
+function extractAlexiPackageName(specifier: string): string | null {
+  if (!specifier.startsWith("jsr:@alexi/")) {
+    return null;
+  }
+  const rest = specifier.slice("jsr:".length);
+  const atIndex = rest.indexOf("@", 1);
+  if (atIndex === -1) {
+    const slashIndex = rest.indexOf("/", "@alexi/".length);
+    return slashIndex === -1 ? rest : rest.slice(0, slashIndex);
+  }
+  return rest.slice(0, atIndex);
+}
+
 /**
- * Updates @alexi/* imports to use the target version
- * e.g., "jsr:@alexi/db@0.5.0" -> "jsr:@alexi/db@0.6.0"
+ * Updates a single versioned JSR `@alexi/*` specifier to the exact target
+ * version, cleanly stripping any previous range prefix (`^`/`~`), prerelease
+ * suffix (e.g. `-rc.1`), or build metadata while preserving subpaths.
  */
-function updateAlexiImports(
+export function updateAlexiSpecifier(
+  value: string,
+  targetVersion: string,
+): string {
+  if (!SEMVER_RE.test(targetVersion)) {
+    throw new Error(`Invalid target SemVer version: "${targetVersion}"`);
+  }
+  const match = value.match(ALEXI_JSR_SPECIFIER_RE);
+  if (!match) {
+    return value;
+  }
+  const [, prefix, subpath = ""] = match;
+  return `${prefix}@${targetVersion}${subpath}`;
+}
+
+/**
+ * Updates `@alexi/*` imports in a manifest to use the exact target version.
+ */
+export function updateAlexiImports(
   imports: Record<string, string>,
   targetVersion: string,
 ): { updated: Record<string, string>; changes: string[] } {
@@ -46,18 +197,11 @@ function updateAlexiImports(
 
   for (const [key, value] of Object.entries(imports)) {
     if (typeof value === "string" && value.startsWith("jsr:@alexi/")) {
-      // Match pattern like "jsr:@alexi/db@0.5.0" or "jsr:@alexi/db@^0.5.0"
-      const match = value.match(/^(jsr:@alexi\/[^@]+)@[\^~]?[\d.]+(.*)$/);
-      if (match) {
-        const [, prefix, suffix] = match;
-        const newValue = `${prefix}@${targetVersion}${suffix}`;
-        if (newValue !== value) {
-          changes.push(`${key}: ${value} → ${newValue}`);
-        }
-        updated[key] = newValue;
-      } else {
-        updated[key] = value;
+      const newValue = updateAlexiSpecifier(value, targetVersion);
+      if (newValue !== value) {
+        changes.push(`${key}: ${value} → ${newValue}`);
       }
+      updated[key] = newValue;
     } else {
       updated[key] = value;
     }
@@ -66,45 +210,340 @@ function updateAlexiImports(
   return { updated, changes };
 }
 
-async function main() {
-  const rootPath = join(Deno.cwd(), "deno.json");
+function assertWorkspaceAlexiDependency(
+  dep: string,
+  targetVersion: string,
+  location: string,
+  workspacePackages?: Set<string>,
+): void {
+  const pkgName = extractAlexiPackageName(dep);
+  if (!pkgName) {
+    return;
+  }
+  if (workspacePackages && !workspacePackages.has(pkgName)) {
+    return;
+  }
+  const match = dep.match(EXACT_ALEXI_JSR_SPECIFIER_RE);
+  if (!match || match[2] !== targetVersion) {
+    throw new Error(
+      `deno.lock ${location} has @alexi/* ref "${dep}" (expected @${targetVersion})`,
+    );
+  }
+}
 
-  console.log("📦 Syncing versions across Alexi monorepo...\n");
-
-  // Read root version
-  const rootPackage = await readJson(rootPath);
-  const targetVersion = rootPackage.version;
-
-  console.log(`✓ Root version: ${targetVersion}`);
-  console.log(`  Package: ${rootPackage.name}\n`);
-
-  // Find all subpackage manifests
-  const subpackages: string[] = [];
-
-  for await (
-    const entry of walk("src", {
-      maxDepth: 2,
-      match: [/deno\.jsonc?$/],
-    })
+/**
+ * Validates that a parsed `deno.lock` contains all expected workspace members
+ * and that every internal workspace `@alexi/*` reference matches `targetVersion`.
+ */
+export function validateDenoLock(
+  lock: unknown,
+  targetVersion: string,
+  expectedMembers: string[],
+  workspacePackages?: Set<string>,
+): void {
+  if (!SEMVER_RE.test(targetVersion)) {
+    throw new Error(`Invalid target SemVer version: "${targetVersion}"`);
+  }
+  if (!lock || typeof lock !== "object" || Array.isArray(lock)) {
+    throw new Error("deno.lock must be a JSON object");
+  }
+  const typedLock = lock as DenoLock;
+  if (
+    !typedLock.workspace ||
+    typeof typedLock.workspace !== "object" ||
+    Array.isArray(typedLock.workspace)
   ) {
-    if (entry.isFile) {
-      subpackages.push(entry.path);
+    throw new Error('deno.lock is missing a valid "workspace" object');
+  }
+  const members = typedLock.workspace.members;
+  if (!members || typeof members !== "object" || Array.isArray(members)) {
+    throw new Error('deno.lock is missing a valid "workspace.members" object');
+  }
+
+  for (const member of expectedMembers) {
+    if (!Object.prototype.hasOwnProperty.call(members, member)) {
+      throw new Error(
+        `deno.lock is missing workspace member "${member}"`,
+      );
+    }
+    const deps = members[member]?.dependencies ?? [];
+    if (!Array.isArray(deps)) {
+      throw new Error(
+        `deno.lock workspace.members["${member}"].dependencies must be an array`,
+      );
+    }
+    for (const dep of deps) {
+      if (typeof dep === "string") {
+        assertWorkspaceAlexiDependency(
+          dep,
+          targetVersion,
+          `workspace.members["${member}"].dependencies`,
+          workspacePackages,
+        );
+      }
     }
   }
 
-  if (subpackages.length === 0) {
-    console.log("⚠️  No subpackages found in src/");
-    Deno.exit(1);
+  if (typedLock.workspace.dependencies !== undefined) {
+    if (!Array.isArray(typedLock.workspace.dependencies)) {
+      throw new Error("deno.lock workspace.dependencies must be an array");
+    }
+    for (const dep of typedLock.workspace.dependencies) {
+      if (typeof dep === "string") {
+        assertWorkspaceAlexiDependency(
+          dep,
+          targetVersion,
+          "workspace.dependencies",
+          workspacePackages,
+        );
+      }
+    }
+  }
+}
+
+/**
+ * Finds the `[start, end)` span of a top-level object property's value in raw
+ * JSON text so we can replace only the `"workspace"` block without reformatting
+ * unrelated lockfile sections.
+ */
+function findTopLevelObjectValueSpan(
+  raw: string,
+  targetKey: string,
+): [number, number] | null {
+  let depth = 0;
+  let i = 0;
+
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (ch === '"') {
+      const strStart = i;
+      i++;
+      while (i < raw.length) {
+        if (raw[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (raw[i] === '"') {
+          break;
+        }
+        i++;
+      }
+      const strValue = JSON.parse(raw.slice(strStart, i + 1)) as string;
+      i++;
+
+      if (depth === 1 && strValue === targetKey) {
+        while (i < raw.length && /\s/.test(raw[i])) {
+          i++;
+        }
+        if (raw[i] !== ":") {
+          continue;
+        }
+        i++;
+        while (i < raw.length && /\s/.test(raw[i])) {
+          i++;
+        }
+        if (raw[i] !== "{") {
+          return null;
+        }
+        const valueStart = i;
+        let objDepth = 0;
+        while (i < raw.length) {
+          const c = raw[i];
+          if (c === '"') {
+            i++;
+            while (i < raw.length) {
+              if (raw[i] === "\\") {
+                i += 2;
+                continue;
+              }
+              if (raw[i] === '"') {
+                break;
+              }
+              i++;
+            }
+          } else if (c === "{") {
+            objDepth++;
+          } else if (c === "}") {
+            objDepth--;
+            if (objDepth === 0) {
+              return [valueStart, i + 1];
+            }
+          }
+          i++;
+        }
+        return null;
+      }
+      continue;
+    }
+
+    if (ch === "{" || ch === "[") {
+      depth++;
+    } else if (ch === "}" || ch === "]") {
+      depth--;
+    }
+    i++;
   }
 
-  console.log(`Found ${subpackages.length} subpackages:\n`);
+  return null;
+}
 
-  // Update each subpackage
+/**
+ * Updates workspace `@alexi/*` dependency references inside `deno.lock` text
+ * while preserving all pinned external dependencies and formatting outside the
+ * `workspace` object. Validates the resulting lockfile before returning.
+ */
+export function updateDenoLockContent(
+  raw: string,
+  targetVersion: string,
+  expectedMembers: string[],
+  workspacePackages?: Set<string>,
+): { content: string; changes: string[] } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(
+      `Failed to parse deno.lock: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("deno.lock must be a JSON object");
+  }
+
+  const lock = parsed as DenoLock;
+  if (
+    !lock.workspace ||
+    typeof lock.workspace !== "object" ||
+    Array.isArray(lock.workspace) ||
+    !lock.workspace.members ||
+    typeof lock.workspace.members !== "object" ||
+    Array.isArray(lock.workspace.members)
+  ) {
+    throw new Error(
+      'deno.lock is missing a valid "workspace.members" object',
+    );
+  }
+
+  const changes: string[] = [];
+
+  const updateDepList = (deps: string[], location: string) => {
+    for (let i = 0; i < deps.length; i++) {
+      const dep = deps[i];
+      const pkgName = extractAlexiPackageName(dep);
+      if (!pkgName) {
+        continue;
+      }
+      if (workspacePackages && !workspacePackages.has(pkgName)) {
+        continue;
+      }
+      const next = updateAlexiSpecifier(dep, targetVersion);
+      if (next !== dep) {
+        deps[i] = next;
+        changes.push(`${location}: ${dep} → ${next}`);
+      }
+    }
+  };
+
+  if (Array.isArray(lock.workspace.dependencies)) {
+    updateDepList(lock.workspace.dependencies, "workspace.dependencies");
+  }
+
+  for (const [member, entry] of Object.entries(lock.workspace.members)) {
+    if (entry && Array.isArray(entry.dependencies)) {
+      updateDepList(
+        entry.dependencies,
+        `workspace.members["${member}"].dependencies`,
+      );
+    }
+  }
+
+  let content = raw;
+  if (changes.length > 0) {
+    const span = findTopLevelObjectValueSpan(raw, "workspace");
+    if (span) {
+      const [start, end] = span;
+      const formattedWorkspace = JSON.stringify(lock.workspace, null, 2)
+        .replace(/\n/g, "\n  ");
+      content = raw.slice(0, start) + formattedWorkspace + raw.slice(end);
+    } else {
+      content = JSON.stringify(lock, null, 2) + "\n";
+    }
+  }
+
+  // Re-parse and validate the exact text that will be written.
+  const validated = JSON.parse(content);
+  validateDenoLock(
+    validated,
+    targetVersion,
+    expectedMembers,
+    workspacePackages,
+  );
+
+  return { content, changes };
+}
+
+async function resolveManifestPath(
+  rootDir: string,
+  member: string,
+): Promise<string> {
+  const jsoncPath = join(rootDir, member, "deno.jsonc");
+  if (await exists(jsoncPath)) {
+    return jsoncPath;
+  }
+  const jsonPath = join(rootDir, member, "deno.json");
+  if (await exists(jsonPath)) {
+    return jsonPath;
+  }
+  throw new Error(
+    `Missing package manifest for workspace member "${member}" (expected deno.jsonc or deno.json)`,
+  );
+}
+
+/**
+ * Syncs root `deno.json` version across all workspace manifests,
+ * `src/create/version.ts`, and `deno.lock` workspace member references.
+ */
+export async function syncVersions(rootDir = Deno.cwd()): Promise<void> {
+  const rootPath = join(rootDir, "deno.json");
+
+  console.log("📦 Syncing versions across Alexi monorepo...\n");
+
+  // Read root version & workspace members
+  const rootPackage = await readJson(rootPath);
+  const targetVersion = rootPackage.version;
+  if (!targetVersion || !SEMVER_RE.test(targetVersion)) {
+    throw new Error(
+      `Invalid version "${targetVersion}" in ${rootPath}. Expected SemVer (e.g. 0.60.0 or 0.60.0-rc.1).`,
+    );
+  }
+
+  const rawWorkspace = rootPackage.workspace;
+  if (!Array.isArray(rawWorkspace) || rawWorkspace.length === 0) {
+    throw new Error(
+      `Root ${rootPath} must declare a non-empty "workspace" array.`,
+    );
+  }
+  const expectedMembers = rawWorkspace.map(normalizeMemberPath);
+
+  console.log(`✓ Root version: ${targetVersion}`);
+  console.log(`  Package: ${rootPackage.name}`);
+  console.log(`  Workspace members: ${expectedMembers.length}\n`);
+
+  // Update each workspace member manifest
   let updatedCount = 0;
   let skippedCount = 0;
+  const workspacePackages = new Set<string>();
 
-  for (const pkgPath of subpackages) {
+  for (const member of expectedMembers) {
+    const pkgPath = await resolveManifestPath(rootDir, member);
     const pkg = await readJson(pkgPath);
+    if (pkg.name) {
+      workspacePackages.add(pkg.name);
+    }
+
     const oldVersion = pkg.version;
     let hasChanges = false;
     const changeDetails: string[] = [];
@@ -144,69 +583,73 @@ async function main() {
     updatedCount++;
   }
 
-  console.log(`\n✅ Done!`);
+  console.log(`\n✅ Manifests complete!`);
   console.log(`   Updated: ${updatedCount}`);
   console.log(`   Skipped: ${skippedCount}`);
-  console.log(`   Total: ${subpackages.length}`);
+  console.log(`   Total: ${expectedMembers.length}`);
 
-  if (updatedCount > 0) {
-    // Update the embedded VERSION constant in src/create/version.ts
-    const versionTsPath = join("src", "create", "version.ts");
-    try {
-      const versionTs = await Deno.readTextFile(versionTsPath);
-      const updatedVersionTs = versionTs.replace(
-        /export const VERSION = "[^"]+";/,
-        `export const VERSION = "${targetVersion}";`,
-      );
-      if (updatedVersionTs !== versionTs) {
-        await Deno.writeTextFile(versionTsPath, updatedVersionTs);
-        console.log(`\n✓ Updated ${versionTsPath} to ${targetVersion}`);
-      }
-    } catch {
-      console.log(`\n⚠️  Could not update ${versionTsPath}`);
+  // Always verify and sync the embedded VERSION constant in src/create/version.ts
+  const versionTsPath = join(rootDir, "src", "create", "version.ts");
+  const versionTs = await Deno.readTextFile(versionTsPath);
+  if (!VERSION_TS_RE.test(versionTs)) {
+    throw new Error(
+      `Could not find 'export const VERSION = "...";' in ${versionTsPath}`,
+    );
+  }
+  const updatedVersionTs = versionTs.replace(
+    VERSION_TS_RE,
+    `export const VERSION = "${targetVersion}";`,
+  );
+  if (updatedVersionTs !== versionTs) {
+    await Deno.writeTextFile(versionTsPath, updatedVersionTs);
+    console.log(`\n✓ Updated ${versionTsPath} to ${targetVersion}`);
+  } else {
+    console.log(`\n⏭️  ${versionTsPath} - already at ${targetVersion}`);
+  }
+
+  // Always update and validate deno.lock in place (preserving pinned deps)
+  const lockPath = join(rootDir, "deno.lock");
+  console.log(`\n🔄 Updating and validating deno.lock...`);
+  const rawLock = await Deno.readTextFile(lockPath);
+  const { content: updatedLock, changes: lockChanges } = updateDenoLockContent(
+    rawLock,
+    targetVersion,
+    expectedMembers,
+    workspacePackages,
+  );
+
+  if (lockChanges.length > 0) {
+    await Deno.writeTextFile(lockPath, updatedLock);
+    // Re-read from disk to confirm the persisted lockfile is valid
+    const persistedLock = JSON.parse(await Deno.readTextFile(lockPath));
+    validateDenoLock(
+      persistedLock,
+      targetVersion,
+      expectedMembers,
+      workspacePackages,
+    );
+    console.log(
+      `✅ Updated ${lockChanges.length} workspace ref(s) in deno.lock (pinned external deps preserved):`,
+    );
+    for (const change of lockChanges) {
+      console.log(`   - ${change}`);
     }
+  } else {
+    console.log(
+      `✅ deno.lock validated (${expectedMembers.length} workspace members up to date, pinned external deps preserved)`,
+    );
+  }
 
-    console.log(`\n🔄 Regenerating deno.lock...`);
-
-    // Remove old lock file
-    try {
-      await Deno.remove("deno.lock");
-    } catch {
-      // Lock file might not exist
-    }
-
-    // Regenerate lock by caching the same entry points our publish workflow
-    // exercises, so the committed lockfile is complete for CI and release jobs.
-    const cacheCmd = new Deno.Command("deno", {
-      args: [
-        "cache",
-        "--reload",
-        "src/mod.ts",
-        "src/db/tests/indexeddb_test.ts",
-        "src/create/tests/posts_e2e_test.ts",
-        "src/admin/tests/admin_e2e_test.ts",
-        "src/staticfiles/commands/bundle.ts",
-      ],
-      stdout: "inherit",
-      stderr: "inherit",
-    });
-
-    const cacheResult = await cacheCmd.output();
-    if (cacheResult.success) {
-      console.log(`✅ deno.lock regenerated successfully`);
-    } else {
-      console.log(
-        `⚠️  Failed to regenerate deno.lock - run 'deno cache' manually`,
-      );
-    }
-
+  if (
+    updatedCount > 0 || updatedVersionTs !== versionTs || lockChanges.length > 0
+  ) {
     console.log(`\n💡 Don't forget to commit the changes!`);
   }
 }
 
 if (import.meta.main) {
-  main().catch((error) => {
-    console.error("❌ Error:", error.message);
+  syncVersions().catch((error) => {
+    console.error("❌ Error:", error instanceof Error ? error.message : error);
     Deno.exit(1);
   });
 }

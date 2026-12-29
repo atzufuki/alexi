@@ -1,0 +1,46 @@
+{% extends "admin/base.html" %}
+
+{% block content %}
+<div class="admin-dashboard">
+  <div class="admin-breadcrumbs">
+    <a href="{{ urlPrefix }}/">Home</a>
+  </div>
+  <h1 class="admin-page-title">Site administration</h1>
+  {% if models %}
+    <div class="admin-app-listing">
+      <div class="admin-app-listing-header">
+        <h2>Models</h2>
+      </div>
+      <table class="admin-model-table">
+        <tbody>
+          {% for model in models %}
+            <tr>
+              <th scope="row">
+                {% if model.canView or model.canChange %}
+                  <a href="{{ model.listUrl }}">{{ model.name }}</a>
+                {% else %}
+                  {{ model.name }}
+                {% endif %}
+              </th>
+              <td>
+                {% if model.canAdd %}
+                  <a href="{{ model.addUrl }}" class="admin-addlink">Add</a>
+                {% endif %}
+              </td>
+              <td>
+                {% if model.canChange %}
+                  <a href="{{ model.listUrl }}" class="admin-changelink">Change</a>
+                {% elif model.canView %}
+                  <a href="{{ model.listUrl }}" class="admin-changelink">View</a>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="admin-dashboard-empty">No models registered.</p>
+  {% endif %}
+</div>
+{% endblock %}

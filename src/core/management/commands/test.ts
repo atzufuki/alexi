@@ -4,7 +4,7 @@
  * Built-in command that runs tests with an isolated test server and database.
  * Similar to Django's test command.
  *
- * @module @alexi/management/commands/test
+ * @module @alexi/core/management/commands/test
  */
 
 import { BaseCommand, failure, success } from "../base_command.ts";
@@ -13,7 +13,7 @@ import type {
   CommandResult,
   IArgumentParser,
 } from "../types.ts";
-import { loadSettings } from "../config.ts";
+import { loadSettings } from "../settings_utils.ts";
 
 // =============================================================================
 // Types

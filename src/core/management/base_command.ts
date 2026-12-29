@@ -3,7 +3,7 @@
  *
  * Provides an abstract base class that all commands extend.
  *
- * @module @alexi/management/base_command
+ * @module @alexi/core/management/base_command
  */
 
 import { ArgumentParser } from "./argument_parser.ts";

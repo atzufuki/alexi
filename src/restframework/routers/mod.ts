@@ -24,7 +24,7 @@
  * // POST   /assets/          -> AssetViewSet.create
  * // GET    /assets/:id/      -> AssetViewSet.retrieve
  * // PUT    /assets/:id/      -> AssetViewSet.update
- * // PATCH  /assets/:id/      -> AssetViewSet.partial_update
+ * // PATCH  /assets/:id/      -> AssetViewSet.partialUpdate
  * // DELETE /assets/:id/      -> AssetViewSet.destroy
  * ```
  */
@@ -36,7 +36,9 @@
 export { DefaultRouter, SimpleRouter } from "./default_router.ts";
 
 export type {
+  DefaultRouterOptions,
   RegisteredViewSet,
   RegisterOptions,
+  SimpleRouterOptions,
   URLPattern,
 } from "./default_router.ts";

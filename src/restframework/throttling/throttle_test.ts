@@ -6,14 +6,27 @@
 
 import { assertEquals, assertExists } from "jsr:@std/assert@1";
 import {
+  configureCaches,
+  DenoKVCache,
+  DummyCache,
+  MemoryCache,
+  resetCaches,
+} from "@alexi/core/cache";
+import {
   AnonRateThrottle,
+  BaseThrottle,
   clearThrottleCache,
+  getThrottleCache,
   parseRate,
   ScopedRateThrottle,
+  setThrottleCache,
   UserRateThrottle,
 } from "./throttle.ts";
+import { BaseAuthentication } from "../authentication/authentication.ts";
+import type { AuthenticatedUser } from "../authentication/authentication.ts";
+import { BasePermission, IsAuthenticated } from "../permissions/permission.ts";
 import { ViewSet } from "../viewsets/viewset.ts";
-import type { ViewSetContext } from "../viewsets/viewset.ts";
+import type { HttpMethod, ViewSetContext } from "../viewsets/viewset.ts";
 
 // ============================================================================
 // Helpers
@@ -358,17 +371,17 @@ Deno.test({
 
 Deno.test({
   name: "waitTime: returns positive number when throttled",
-  fn() {
+  async fn() {
     clearThrottleCache();
     const throttle = new UserRateThrottle();
     throttle.setRate("2/minute");
     const ctx = makeAuthContext(20);
 
-    throttle.allowRequest(ctx);
-    throttle.allowRequest(ctx);
-    throttle.allowRequest(ctx); // throttled
+    await throttle.allowRequest(ctx);
+    await throttle.allowRequest(ctx);
+    await throttle.allowRequest(ctx); // throttled
 
-    const wait = throttle.waitTime(ctx);
+    const wait = await throttle.waitTime(ctx);
     assertExists(wait);
     assertEquals(wait > 0, true);
     assertEquals(wait <= 60, true);
@@ -380,45 +393,45 @@ Deno.test({
 // ============================================================================
 
 Deno.test({
-  name: "ViewSet.checkThrottles: returns null when no throttle_classes",
-  fn() {
+  name: "ViewSet.checkThrottles: returns null when no throttleClasses",
+  async fn() {
     clearThrottleCache();
     const vs = new ViewSet();
     const ctx = makeContext();
-    assertEquals(vs.checkThrottles(ctx), null);
+    assertEquals(await vs.checkThrottles(ctx), null);
   },
 });
 
 Deno.test({
   name: "ViewSet.checkThrottles: returns null when throttle allows",
-  fn() {
+  async fn() {
     clearThrottleCache();
     const vs = new ViewSet();
-    vs.throttle_classes = [AnonRateThrottle];
-    vs.throttle_rates = { anon: "10/minute" };
+    vs.throttleClasses = [AnonRateThrottle];
+    vs.throttleRates = { anon: "10/minute" };
     const ctx = makeAnonContext("2.2.2.2");
-    assertEquals(vs.checkThrottles(ctx), null);
+    assertEquals(await vs.checkThrottles(ctx), null);
   },
 });
 
 Deno.test({
   name: "ViewSet.checkThrottles: returns 429 when throttled",
-  fn() {
+  async fn() {
     clearThrottleCache();
     const vs = new ViewSet();
-    vs.throttle_classes = [AnonRateThrottle];
-    vs.throttle_rates = { anon: "2/minute" };
+    vs.throttleClasses = [AnonRateThrottle];
+    vs.throttleRates = { anon: "2/minute" };
     const ctx = makeAnonContext("3.3.3.3");
 
-    vs.checkThrottles(ctx); // 1
-    vs.checkThrottles(ctx); // 2
+    await vs.checkThrottles(ctx); // 1
+    await vs.checkThrottles(ctx); // 2
 
     // Re-create viewset to reset throttle instance (but cache persists)
     const vs2 = new ViewSet();
-    vs2.throttle_classes = [AnonRateThrottle];
-    vs2.throttle_rates = { anon: "2/minute" };
+    vs2.throttleClasses = [AnonRateThrottle];
+    vs2.throttleRates = { anon: "2/minute" };
 
-    const response = vs2.checkThrottles(ctx); // 3 - should be throttled
+    const response = await vs2.checkThrottles(ctx); // 3 - should be throttled
     assertExists(response);
     assertEquals(response!.status, 429);
     assertExists(response!.headers.get("Retry-After"));
@@ -426,16 +439,397 @@ Deno.test({
 });
 
 Deno.test({
-  name: "ViewSet.getThrottles: applies throttle_rates to scoped throttles",
+  name: "ViewSet.getThrottles: applies throttleRates to scoped throttles",
   fn() {
     clearThrottleCache();
     const vs = new ViewSet();
-    vs.throttle_classes = [AnonRateThrottle, UserRateThrottle];
-    vs.throttle_rates = { anon: "50/hour", user: "500/hour" };
+    vs.throttleClasses = [AnonRateThrottle, UserRateThrottle];
+    vs.throttleRates = { anon: "50/hour", user: "500/hour" };
 
     const throttles = vs.getThrottles();
     assertEquals(throttles.length, 2);
     assertEquals(throttles[0].getRate(), "50/hour");
     assertEquals(throttles[1].getRate(), "500/hour");
+  },
+});
+
+// ============================================================================
+// Pipeline ordering regression tests (asView: auth -> permissions -> throttles)
+// ============================================================================
+
+class HeaderUserAuth extends BaseAuthentication {
+  authenticate(context: ViewSetContext): AuthenticatedUser | null {
+    const userId = context.request.headers.get("X-Test-User-Id");
+    if (!userId) {
+      return null;
+    }
+    return { id: userId, email: `user-${userId}@test.com`, isAdmin: false };
+  }
+}
+
+Deno.test({
+  name:
+    "ViewSet.asView: UserRateThrottle throttles authenticated users after performAuthentication",
+  async fn() {
+    clearThrottleCache();
+
+    class ThrottledUserViewSet extends ViewSet {
+      override authenticationClasses = [HeaderUserAuth];
+      override permissionClasses = [IsAuthenticated];
+      override throttleClasses = [UserRateThrottle];
+      override throttleRates = { user: "2/minute" };
+
+      override async list(context: ViewSetContext): Promise<Response> {
+        return Response.json({ userId: context.user?.id });
+      }
+    }
+
+    const view = ThrottledUserViewSet.asView(
+      { GET: "list" } as Record<HttpMethod, string>,
+    );
+
+    const makeReq = (userId: string) =>
+      new Request("http://localhost/api/items/", {
+        headers: { "X-Test-User-Id": userId },
+      });
+
+    // User 1: 2 requests allowed, 3rd throttled with 429
+    const r1 = await view(makeReq("alice"), {});
+    assertEquals(r1.status, 200);
+    const r2 = await view(makeReq("alice"), {});
+    assertEquals(r2.status, 200);
+    const r3 = await view(makeReq("alice"), {});
+    assertEquals(r3.status, 429);
+    assertExists(r3.headers.get("Retry-After"));
+
+    // User 2 has an independent bucket and is still allowed
+    const r4 = await view(makeReq("bob"), {});
+    assertEquals(r4.status, 200);
+  },
+});
+
+Deno.test({
+  name:
+    "ViewSet.asView: AnonRateThrottle throttles anonymous requests but not authenticated users",
+  async fn() {
+    clearThrottleCache();
+
+    class AnonThrottledViewSet extends ViewSet {
+      override authenticationClasses = [HeaderUserAuth];
+      override throttleClasses = [AnonRateThrottle];
+      override throttleRates = { anon: "1/minute" };
+
+      override async list(context: ViewSetContext): Promise<Response> {
+        return Response.json({ user: context.user?.id ?? "anon" });
+      }
+    }
+
+    const view = AnonThrottledViewSet.asView(
+      { GET: "list" } as Record<HttpMethod, string>,
+    );
+
+    // Authenticated user should NOT be throttled by AnonRateThrottle
+    for (let i = 0; i < 3; i++) {
+      const res = await view(
+        new Request("http://localhost/api/items/", {
+          headers: {
+            "X-Test-User-Id": "alice",
+            "X-Forwarded-For": "203.0.113.10",
+          },
+        }),
+        {},
+      );
+      assertEquals(res.status, 200);
+    }
+
+    // Anonymous requests from the same IP are throttled after 1 request
+    const anon1 = await view(
+      new Request("http://localhost/api/items/", {
+        headers: { "X-Forwarded-For": "203.0.113.10" },
+      }),
+      {},
+    );
+    assertEquals(anon1.status, 200);
+
+    const anon2 = await view(
+      new Request("http://localhost/api/items/", {
+        headers: { "X-Forwarded-For": "203.0.113.10" },
+      }),
+      {},
+    );
+    assertEquals(anon2.status, 429);
+  },
+});
+
+Deno.test({
+  name:
+    "ViewSet.asView: executes performAuthentication -> checkPermissions -> checkThrottles -> action",
+  async fn() {
+    clearThrottleCache();
+    const order: string[] = [];
+
+    class OrderAuth extends BaseAuthentication {
+      authenticate(_context: ViewSetContext): AuthenticatedUser {
+        order.push("authenticate");
+        return { id: 7, email: "order@test.com" };
+      }
+    }
+
+    class OrderPermission extends BasePermission {
+      hasPermission(context: ViewSetContext): boolean {
+        order.push(`permission:${context.user?.id ?? "none"}`);
+        return true;
+      }
+    }
+
+    class OrderThrottle extends BaseThrottle {
+      getRate(): string {
+        return "10/minute";
+      }
+
+      getCacheKey(context: ViewSetContext): string | null {
+        order.push(`throttle:${context.user?.id ?? "none"}`);
+        return `order_${context.user?.id ?? "anon"}`;
+      }
+    }
+
+    class OrderedViewSet extends ViewSet {
+      override authenticationClasses = [OrderAuth];
+      override permissionClasses = [OrderPermission];
+      override throttleClasses = [OrderThrottle];
+
+      override async list(_context: ViewSetContext): Promise<Response> {
+        order.push("action");
+        return Response.json({ ok: true });
+      }
+    }
+
+    const view = OrderedViewSet.asView(
+      { GET: "list" } as Record<HttpMethod, string>,
+    );
+    const res = await view(new Request("http://localhost/api/ordered/"), {});
+
+    assertEquals(res.status, 200);
+    assertEquals(order, [
+      "authenticate",
+      "permission:7",
+      "throttle:7",
+      "action",
+    ]);
+  },
+});
+
+Deno.test({
+  name:
+    "ViewSet.asView: permission denial short-circuits before checkThrottles runs",
+  async fn() {
+    clearThrottleCache();
+    let throttleCalled = false;
+
+    class SpyThrottle extends BaseThrottle {
+      getRate(): string {
+        return "1/minute";
+      }
+
+      getCacheKey(_context: ViewSetContext): string {
+        throttleCalled = true;
+        return "spy_key";
+      }
+    }
+
+    class ProtectedViewSet extends ViewSet {
+      override authenticationClasses = [HeaderUserAuth];
+      override permissionClasses = [IsAuthenticated];
+      override throttleClasses = [SpyThrottle];
+
+      override async list(_context: ViewSetContext): Promise<Response> {
+        return Response.json({ ok: true });
+      }
+    }
+
+    const view = ProtectedViewSet.asView(
+      { GET: "list" } as Record<HttpMethod, string>,
+    );
+
+    // Unauthenticated request fails permission check (401) without invoking throttles
+    const res = await view(new Request("http://localhost/api/protected/"), {});
+    assertEquals(res.status, 401);
+    assertEquals(throttleCalled, false);
+  },
+});
+
+// ============================================================================
+// @alexi/core/cache integration tests (MemoryCache, DenoKVCache, DummyCache)
+// ============================================================================
+
+Deno.test({
+  name:
+    "Throttling + @alexi/core/cache: uses configured default CACHES backend automatically",
+  async fn() {
+    clearThrottleCache();
+    resetCaches();
+    setThrottleCache(null);
+    try {
+      const sharedCache = new MemoryCache({ keyPrefix: "rate_limits" });
+      configureCaches({ default: sharedCache });
+
+      const anon = new AnonRateThrottle();
+      anon.setRate("2/minute");
+      const anonCtx = makeAnonContext("198.51.100.1");
+
+      assertEquals(await anon.allowRequest(anonCtx), true);
+      assertEquals(await anon.allowRequest(anonCtx), true);
+      assertEquals(await anon.allowRequest(anonCtx), false);
+
+      const wait = await anon.waitTime(anonCtx);
+      assertExists(wait);
+      assertEquals(wait > 0 && wait <= 60, true);
+
+      // Verify state was stored in the configured @alexi/core/cache backend
+      assertEquals(
+        await sharedCache.hasKey("throttle_anon_198.51.100.1"),
+        true,
+      );
+
+      // UserRateThrottle & ScopedRateThrottle also use the configured cache
+      const userThrottle = new UserRateThrottle();
+      userThrottle.setRate("1/minute");
+      const userCtx = makeAuthContext("u-42");
+      assertEquals(await userThrottle.allowRequest(userCtx), true);
+      assertEquals(await userThrottle.allowRequest(userCtx), false);
+      assertEquals(await sharedCache.hasKey("throttle_user_u-42"), true);
+
+      const scoped = new ScopedRateThrottle();
+      scoped.scope = "burst";
+      scoped.setRate("1/minute");
+      assertEquals(await scoped.allowRequest(userCtx), true);
+      assertEquals(await scoped.allowRequest(userCtx), false);
+      assertEquals(await sharedCache.hasKey("throttle_burst_u-42"), true);
+    } finally {
+      resetCaches();
+      setThrottleCache(null);
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "Throttling + DenoKVCache: enforces distributed rate limits across ViewSet instances",
+  async fn() {
+    clearThrottleCache();
+    resetCaches();
+    setThrottleCache(null);
+    const kv = await Deno.openKv(":memory:");
+    try {
+      // Two independent DenoKVCache instances sharing the same Deno.Kv
+      // simulate two Deno Deploy isolates sharing distributed state.
+      const isolateACache = new DenoKVCache({ kv, keyPrefix: "edge_rl" });
+      const isolateBCache = new DenoKVCache({ kv, keyPrefix: "edge_rl" });
+
+      class IsolateAViewSet extends ViewSet {
+        override throttleClasses = [AnonRateThrottle];
+        override throttleRates = { anon: "2/minute" };
+        override throttleCache = isolateACache;
+
+        override async list(): Promise<Response> {
+          return Response.json({ isolate: "A" });
+        }
+      }
+
+      class IsolateBViewSet extends ViewSet {
+        override throttleClasses = [AnonRateThrottle];
+        override throttleRates = { anon: "2/minute" };
+        override throttleCache = isolateBCache;
+
+        override async list(): Promise<Response> {
+          return Response.json({ isolate: "B" });
+        }
+      }
+
+      const viewA = IsolateAViewSet.asView(
+        { GET: "list" } as Record<HttpMethod, string>,
+      );
+      const viewB = IsolateBViewSet.asView(
+        { GET: "list" } as Record<HttpMethod, string>,
+      );
+
+      const makeReq = () =>
+        new Request("http://localhost/api/items/", {
+          headers: { "X-Forwarded-For": "203.0.113.55" },
+        });
+
+      // Request 1 hits isolate A -> 200
+      assertEquals((await viewA(makeReq(), {})).status, 200);
+      // Request 2 hits isolate B -> 200 (sees count=1, writes count=2)
+      assertEquals((await viewB(makeReq(), {})).status, 200);
+      // Request 3 hits isolate A -> 429 Too Many Requests!
+      const r3 = await viewA(makeReq(), {});
+      assertEquals(r3.status, 429);
+      assertExists(r3.headers.get("Retry-After"));
+    } finally {
+      kv.close();
+      resetCaches();
+      setThrottleCache(null);
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "Throttling + @alexi/core/cache: supports cacheAlias, setThrottleCache, and DummyCache",
+  async fn() {
+    clearThrottleCache();
+    resetCaches();
+    setThrottleCache(null);
+    try {
+      const throttleMem = new MemoryCache({ keyPrefix: "named_throttle" });
+      const dummy = new DummyCache();
+      configureCaches({
+        default: dummy,
+        throttles: throttleMem,
+      });
+
+      // Default DummyCache allows unlimited requests (dev/test no-op)
+      const dummyThrottle = new UserRateThrottle();
+      dummyThrottle.setRate("1/minute");
+      const userCtx = makeAuthContext(77);
+      assertEquals(await dummyThrottle.allowRequest(userCtx), true);
+      assertEquals(await dummyThrottle.allowRequest(userCtx), true);
+      assertEquals(await dummyThrottle.allowRequest(userCtx), true);
+
+      // ViewSet pointing to named alias "throttles" enforces limit via throttleMem
+      class AliasViewSet extends ViewSet {
+        override authenticationClasses = [HeaderUserAuth];
+        override throttleClasses = [UserRateThrottle];
+        override throttleRates = { user: "1/minute" };
+        override throttleCache = "throttles";
+
+        override async list(): Promise<Response> {
+          return Response.json({ ok: true });
+        }
+      }
+
+      const view = AliasViewSet.asView(
+        { GET: "list" } as Record<HttpMethod, string>,
+      );
+      const req = () =>
+        new Request("http://localhost/api/alias/", {
+          headers: { "X-Test-User-Id": "77" },
+        });
+      assertEquals((await view(req(), {})).status, 200);
+      assertEquals((await view(req(), {})).status, 429);
+
+      // setThrottleCache overrides default globally
+      setThrottleCache("throttles");
+      assertEquals(getThrottleCache(), "throttles");
+      const globalThrottle = new AnonRateThrottle();
+      globalThrottle.setRate("1/minute");
+      const anonCtx = makeAnonContext("192.0.2.9");
+      assertEquals(await globalThrottle.allowRequest(anonCtx), true);
+      assertEquals(await globalThrottle.allowRequest(anonCtx), false);
+    } finally {
+      resetCaches();
+      setThrottleCache(null);
+    }
   },
 });

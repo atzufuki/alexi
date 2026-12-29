@@ -10,6 +10,8 @@
 
 import { assertEquals, assertExists } from "jsr:@std/assert@1";
 import { generateDenoJsonc } from "../templates/root/deno_jsonc.ts";
+import { generateManageTs } from "../templates/root/manage_ts.ts";
+import { VERSION } from "../version.ts";
 import {
   cleanupTempDir,
   cleanupTestProject,
@@ -25,7 +27,7 @@ import {
 // =============================================================================
 
 Deno.test({
-  name: "Scaffold Tests",
+  name: "Scaffold Tests (--template posts)",
   ...TEST_OPTIONS,
   async fn(t) {
     let tempDir: string;
@@ -37,13 +39,18 @@ Deno.test({
       assertExists(tempDir, "Temp directory should be created");
     });
 
-    await t.step("create project with @alexi/create", async () => {
-      const projectName = generateProjectName();
-      project = await createTestProject(projectName, tempDir);
+    await t.step(
+      "create project with @alexi/create --template posts",
+      async () => {
+        const projectName = generateProjectName();
+        project = await createTestProject(projectName, tempDir, {
+          template: "posts",
+        });
 
-      assertExists(project.path, "Project path should exist");
-      assertEquals(project.name, projectName, "Project name should match");
-    });
+        assertExists(project.path, "Project path should exist");
+        assertEquals(project.name, projectName, "Project name should match");
+      },
+    );
 
     // ==========================================================================
     // Directory Structure Tests
@@ -51,6 +58,7 @@ Deno.test({
 
     await t.step("creates root directory structure", async () => {
       const expectedDirs = [
+        ".zed",
         "project",
         "src",
         `src/${project.name}`,
@@ -82,8 +90,10 @@ Deno.test({
         "deno.jsonc",
         "manage.ts",
         ".gitignore",
+        ".zed/settings.json",
         "README.md",
         "project/http.ts",
+        "project/urls.ts",
       ];
 
       for (const file of expectedFiles) {
@@ -95,7 +105,21 @@ Deno.test({
           throw new Error(`File ${file} does not exist`);
         }
       }
+
+      for (const dropped of ["project/webui.ts", "project/capacitor.ts"]) {
+        await assertPathNotFound(
+          `${project.path}/${dropped}`,
+          `Posts template must NOT create ${dropped}`,
+        );
+      }
     });
+
+    await t.step(
+      "generates valid .zed/settings.json for Deno LSP",
+      async () => {
+        await assertValidZedSettings(project.path);
+      },
+    );
 
     await t.step("deno.jsonc contains project name", async () => {
       const content = await Deno.readTextFile(`${project.path}/deno.jsonc`);
@@ -106,18 +130,55 @@ Deno.test({
       );
     });
 
-    await t.step("deno.jsonc has required tasks", async () => {
-      const content = await Deno.readTextFile(`${project.path}/deno.jsonc`);
-      const requiredTasks = ["dev", "test"];
+    await t.step(
+      "deno.jsonc has required tasks and drops webui/capacitor",
+      async () => {
+        const content = await Deno.readTextFile(`${project.path}/deno.jsonc`);
+        const config = JSON.parse(content);
+        const requiredTasks = [
+          "dev",
+          "serve",
+          "test",
+          "bundle",
+          "collectstatic",
+        ];
 
-      for (const task of requiredTasks) {
+        for (const task of requiredTasks) {
+          assertEquals(
+            task in config.tasks,
+            true,
+            `deno.jsonc should have ${task} task`,
+          );
+        }
+
+        for (
+          const droppedTask of [
+            "webui",
+            "build:webui",
+            "mobile:sync",
+            "mobile:ios",
+            "mobile:android",
+          ]
+        ) {
+          assertEquals(
+            droppedTask in config.tasks,
+            false,
+            `deno.jsonc must NOT define ${droppedTask} task`,
+          );
+        }
+
         assertEquals(
-          content.includes(`"${task}"`),
-          true,
-          `deno.jsonc should have ${task} task`,
+          "@alexi/webui" in config.imports,
+          false,
+          "deno.jsonc must NOT import @alexi/webui",
         );
-      }
-    });
+        assertEquals(
+          "@alexi/capacitor" in config.imports,
+          false,
+          "deno.jsonc must NOT import @alexi/capacitor",
+        );
+      },
+    );
 
     await t.step("deno.jsonc has unified import map entries", async () => {
       const content = await Deno.readTextFile(`${project.path}/deno.jsonc`);
@@ -161,6 +222,7 @@ Deno.test({
       );
       const requiredExports = [
         "DATABASES",
+        "STORAGES",
         "INSTALLED_APPS",
         "ROOT_URLCONF",
         "DEFAULT_HOST",
@@ -170,6 +232,9 @@ Deno.test({
         "MIDDLEWARE",
         "ASSETFILES_DIRS",
         "STATICFILES_DIRS",
+        "MEDIA_ROOT",
+        "MEDIA_URL",
+        "mediaFilesMiddleware",
       ];
 
       for (const exp of requiredExports) {
@@ -179,7 +244,90 @@ Deno.test({
           `settings.ts should contain ${exp}`,
         );
       }
+      assertEquals(
+        content.includes('import("./urls.ts")'),
+        true,
+        "settings.ts ROOT_URLCONF should import ./urls.ts",
+      );
     });
+
+    await t.step(
+      "project/urls.ts mounts admin and includes app urls",
+      async () => {
+        const content = await Deno.readTextFile(
+          `${project.path}/project/urls.ts`,
+        );
+        assertEquals(
+          content.includes('path("admin/", include(adminSite.urls))'),
+          true,
+          "project/urls.ts should mount adminSite.urls at admin/",
+        );
+        assertEquals(
+          content.includes(`@${project.name}/urls.ts`),
+          true,
+          "project/urls.ts should include app urls",
+        );
+      },
+    );
+
+    await t.step(
+      "manage.ts uses alexiManagementCommands and dynamic VERSION",
+      async () => {
+        const content = await Deno.readTextFile(`${project.path}/manage.ts`);
+        assertEquals(
+          content.includes("alexiManagementCommands"),
+          true,
+          "manage.ts should use camelCase alexiManagementCommands",
+        );
+        assertEquals(
+          content.includes("v0.8.0"),
+          false,
+          "manage.ts must NOT hardcode v0.8.0",
+        );
+        assertEquals(
+          content.includes(`v${VERSION}`),
+          true,
+          `manage.ts should include dynamic version v${VERSION}`,
+        );
+        // Direct generator check with custom version
+        const custom = generateManageTs("0.60.0");
+        assertEquals(custom.includes("Alexi Framework v0.60.0"), true);
+      },
+    );
+
+    await t.step(
+      "project/http.ts statically imports defaultSettings for deno desktop / deno compile",
+      async () => {
+        const content = await Deno.readTextFile(
+          `${project.path}/project/http.ts`,
+        );
+        assertEquals(
+          content.includes('import * as defaultSettings from "./settings.ts";'),
+          true,
+          "project/http.ts should statically import defaultSettings from ./settings.ts",
+        );
+        assertEquals(
+          content.includes('await import("./settings.ts")'),
+          false,
+          "project/http.ts must NOT dynamically import ./settings.ts",
+        );
+        assertEquals(
+          content.includes("isSettingsConfigured()"),
+          true,
+          "project/http.ts should still respect isSettingsConfigured()",
+        );
+        assertEquals(
+          content.includes('Deno.env.get("ALEXI_SETTINGS_MODULE")'),
+          true,
+          "project/http.ts should still respect ALEXI_SETTINGS_MODULE",
+        );
+        assertEquals(
+          content.includes("getHttpApplication(defaultSettings)"),
+          true,
+          "project/http.ts should pass defaultSettings to getHttpApplication()",
+        );
+      },
+    );
 
     await t.step("creates production.ts settings file", async () => {
       const fullPath = `${project.path}/project/production.ts`;
@@ -239,32 +387,34 @@ Deno.test({
     await t.step("generateDenoJsonc produces correct Alexi versions", () => {
       // Test the template generator directly (before e2e patching replaces
       // JSR specifiers with file:// URLs)
-      const raw = generateDenoJsonc("test-app", "1.2.3");
-      const config = JSON.parse(raw);
+      for (const template of ["minimal", "api", "posts"] as const) {
+        const raw = generateDenoJsonc("test-app", "1.2.3", template);
+        const config = JSON.parse(raw);
 
-      // Should not contain old hardcoded 0.18
-      assertEquals(
-        raw.includes("@^0.18"),
-        false,
-        "should not contain old hardcoded @^0.18 versions",
-      );
-
-      // All @alexi/* imports should use ^1.2.3
-      const alexiImports = Object.entries(config.imports).filter(
-        ([key]) => key.startsWith("@alexi/"),
-      );
-      assertEquals(
-        alexiImports.length > 0,
-        true,
-        "should have @alexi/* imports",
-      );
-
-      for (const [key, value] of alexiImports) {
+        // Should not contain old hardcoded 0.18
         assertEquals(
-          (value as string).includes("@^1.2.3"),
-          true,
-          `${key} should use version @^1.2.3, got ${value}`,
+          raw.includes("@^0.18"),
+          false,
+          `(${template}) should not contain old hardcoded @^0.18 versions`,
         );
+
+        // All @alexi/* imports should use ^1.2.3
+        const alexiImports = Object.entries(config.imports).filter(
+          ([key]) => key.startsWith("@alexi/"),
+        );
+        assertEquals(
+          alexiImports.length > 0,
+          true,
+          `(${template}) should have @alexi/* imports`,
+        );
+
+        for (const [key, value] of alexiImports) {
+          assertEquals(
+            (value as string).includes("@^1.2.3"),
+            true,
+            `(${template}) ${key} should use version @^1.2.3, got ${value}`,
+          );
+        }
       }
     });
 
@@ -305,6 +455,30 @@ Deno.test({
           content.includes("project/http.ts"),
           true,
           "serve task should reference project/http.ts",
+        );
+      },
+    );
+
+    await t.step(
+      "project/http.ts auto-bootstraps settings for deno serve",
+      async () => {
+        const content = await Deno.readTextFile(
+          `${project.path}/project/http.ts`,
+        );
+        assertEquals(
+          content.includes("getHttpApplication"),
+          true,
+          "project/http.ts should call getHttpApplication",
+        );
+        assertEquals(
+          content.includes("ALEXI_SETTINGS_MODULE"),
+          true,
+          "project/http.ts should respect ALEXI_SETTINGS_MODULE",
+        );
+        assertEquals(
+          content.includes("./settings.ts"),
+          true,
+          "project/http.ts should fall back to ./settings.ts for zero-config deno serve",
         );
       },
     );
@@ -365,19 +539,19 @@ Deno.test({
       );
     });
 
-    await t.step("models.ts imports from @alexi/db", async () => {
+    await t.step("models.ts imports from @alexi/core/db", async () => {
       const content = await Deno.readTextFile(
         `${project.path}/src/${project.name}/models.ts`,
       );
       assertEquals(
-        content.includes("@alexi/db"),
+        content.includes("@alexi/core/db"),
         true,
-        "models.ts should import from @alexi/db",
+        "models.ts should import from @alexi/core/db",
       );
     });
 
     await t.step(
-      "urls.ts includes root route with HomeView.as_view()",
+      "urls.ts includes root route with HomeView.asView()",
       async () => {
         const content = await Deno.readTextFile(
           `${project.path}/src/${project.name}/urls.ts`,
@@ -388,9 +562,100 @@ Deno.test({
           "urls.ts should import and use HomeView",
         );
         assertEquals(
-          content.includes('path("", HomeView.as_view())'),
+          content.includes('path("", HomeView.asView())'),
           true,
-          'urls.ts should have path("", HomeView.as_view()) for the root route',
+          'urls.ts should have path("", HomeView.asView()) for the root route',
+        );
+        assertEquals(
+          content.includes("as_view"),
+          false,
+          "urls.ts must use camelCase asView() instead of as_view()",
+        );
+        assertEquals(
+          content.includes("uploadsView"),
+          false,
+          "urls.ts must NOT wire unsafe uploadsView (uses MediaFilesMiddleware instead)",
+        );
+      },
+    );
+
+    await t.step(
+      "serializers.ts, viewsets.ts, and 0001_init.ts follow Alexi 0.60+ conventions",
+      async () => {
+        const serializers = await Deno.readTextFile(
+          `${project.path}/src/${project.name}/serializers.ts`,
+        );
+        assertEquals(
+          serializers.includes("static override meta ="),
+          true,
+          "serializers.ts should use camelCase static override meta",
+        );
+
+        const viewsets = await Deno.readTextFile(
+          `${project.path}/src/${project.name}/viewsets.ts`,
+        );
+        assertEquals(
+          viewsets.includes("serializerClass = PostSerializer"),
+          true,
+          "viewsets.ts should use camelCase serializerClass",
+        );
+        assertEquals(
+          viewsets.includes("serializer_class"),
+          false,
+          "viewsets.ts must NOT use snake_case serializer_class",
+        );
+
+        const migration = await Deno.readTextFile(
+          `${project.path}/src/${project.name}/migrations/0001_init.ts`,
+        );
+        assertEquals(
+          migration.includes("extends Migration"),
+          true,
+          "0001_init.ts must be a valid Migration subclass",
+        );
+        assertEquals(
+          migration.includes("@alexi/core/db/migrations"),
+          true,
+          "0001_init.ts must import Migration from @alexi/core/db/migrations",
+        );
+        assertEquals(
+          migration.includes("async forwards("),
+          true,
+          "0001_init.ts must implement forwards()",
+        );
+        assertEquals(
+          migration.includes("../models.ts"),
+          false,
+          "0001_init.ts must define snapshot models instead of importing live ../models.ts",
+        );
+        assertEquals(
+          migration.includes("AbstractUser"),
+          false,
+          "0001_init.ts must be self-contained and not depend on live AbstractUser",
+        );
+        assertEquals(
+          migration.includes("class UserModel extends Model"),
+          true,
+          "0001_init.ts must define a UserModel snapshot extending Model",
+        );
+        assertEquals(
+          migration.includes("class PostModel extends Model"),
+          true,
+          "0001_init.ts must define a PostModel snapshot extending Model",
+        );
+      },
+    );
+
+    await t.step(
+      "views.ts does NOT generate unsafe uploadsView",
+      async () => {
+        const content = await Deno.readTextFile(
+          `${project.path}/src/${project.name}/views.ts`,
+        );
+        assertEquals(
+          content.includes("uploadsView"),
+          false,
+          "views.ts must NOT define unsafe uploadsView",
         );
       },
     );
@@ -630,6 +895,16 @@ Deno.test({
           true,
           "views.ts should define PostDeleteView",
         );
+        assertEquals(
+          content.includes('Response.redirect("/posts/"'),
+          false,
+          "worker views.ts must NOT pass relative URL to Response.redirect()",
+        );
+        assertEquals(
+          content.includes('Response.redirect(new URL("/posts/", request.url)'),
+          true,
+          "worker views.ts should resolve absolute redirect URLs against request.url",
+        );
       },
     );
 
@@ -681,6 +956,116 @@ Deno.test({
         }
       }
     });
+
+    await t.step(
+      "makemigrations detects model change and writes 0002 into src/<app>/migrations",
+      async () => {
+        const runManage = async (args: string[]) => {
+          const cmd = new Deno.Command(Deno.execPath(), {
+            args: ["run", "-A", "--unstable-kv", "manage.ts", ...args],
+            cwd: project.path,
+            stdout: "piped",
+            stderr: "piped",
+          });
+          const out = await cmd.output();
+          return {
+            success: out.success,
+            stdout: new TextDecoder().decode(out.stdout),
+            stderr: new TextDecoder().decode(out.stderr),
+          };
+        };
+
+        // Baseline: fresh scaffolded 0001_init.ts matches models.ts (0 changes)
+        const checkBefore = await runManage(["makemigrations", "--check"]);
+        assertEquals(
+          checkBefore.success,
+          true,
+          `Expected 0 unmigrated changes on fresh scaffold.\nstdout: ${checkBefore.stdout}\nstderr: ${checkBefore.stderr}`,
+        );
+
+        // Modify src/<app>/models.ts by adding a new field to PostModel
+        const modelsPath = `${project.path}/src/${project.name}/models.ts`;
+        const originalModels = await Deno.readTextFile(modelsPath);
+        const updatedModels = originalModels.replace(
+          "  title = new CharField({ maxLength: 200 });",
+          "  title = new CharField({ maxLength: 200 });\n  summary = new CharField({ maxLength: 300, blank: true });",
+        );
+        assertEquals(
+          updatedModels !== originalModels,
+          true,
+          "Expected to add summary field to PostModel in models.ts",
+        );
+        await Deno.writeTextFile(modelsPath, updatedModels);
+
+        // Run makemigrations <app> without --migrations-dir (default discovery)
+        const genRes = await runManage(["makemigrations", project.name]);
+        assertEquals(
+          genRes.success,
+          true,
+          `makemigrations failed.\nstdout: ${genRes.stdout}\nstderr: ${genRes.stderr}`,
+        );
+
+        const migrationsDir = `${project.path}/src/${project.name}/migrations`;
+        const files: string[] = [];
+        for await (const entry of Deno.readDir(migrationsDir)) {
+          if (entry.isFile && entry.name.endsWith(".ts")) {
+            files.push(entry.name);
+          }
+        }
+        files.sort();
+        assertEquals(
+          files.length,
+          2,
+          `Expected 0001_init.ts and 0002_*.ts in ${migrationsDir}, got: ${files}`,
+        );
+        assertEquals(files[0], "0001_init.ts");
+        assertEquals(
+          files[1].startsWith("0002_"),
+          true,
+          `Expected second migration to start with 0002_, got: ${files[1]}`,
+        );
+
+        const mig2Content = await Deno.readTextFile(
+          `${migrationsDir}/${files[1]}`,
+        );
+        assertEquals(
+          mig2Content.includes('["0001_init"]'),
+          true,
+          "0002 migration must depend on 0001_init",
+        );
+        assertEquals(
+          mig2Content.includes(
+            'await schema.addField(PostModel, "summary", new CharField({ maxLength: 300, blank: true }));',
+          ),
+          true,
+          "0002 migration must add summary field to PostModel",
+        );
+        assertEquals(
+          mig2Content.includes("createModel(UserModel)"),
+          false,
+          "0002 migration must not recreate UserModel",
+        );
+        assertEquals(
+          mig2Content.includes("createModel(PostModel)"),
+          false,
+          "0002 migration must not recreate PostModel",
+        );
+
+        // Ensure no duplicate <project.name>/migrations dir was created at root
+        await assertPathNotFound(
+          `${project.path}/${project.name}`,
+          `makemigrations must NOT create root ${project.name}/migrations directory`,
+        );
+
+        // After generating 0002, --check reports 0 changes again
+        const checkAfter = await runManage(["makemigrations", "--check"]);
+        assertEquals(
+          checkAfter.success,
+          true,
+          `Expected 0 unmigrated changes after generating 0002.\nstdout: ${checkAfter.stdout}\nstderr: ${checkAfter.stderr}`,
+        );
+      },
+    );
 
     // ==========================================================================
     // Cleanup
@@ -761,5 +1146,469 @@ Deno.test({
     await t.step("cleanup", async () => {
       await cleanupTempDir(tempDir);
     });
+  },
+});
+
+// =============================================================================
+// Minimal Default Template Scaffold Tests
+// =============================================================================
+
+async function assertPathNotFound(
+  fullPath: string,
+  message: string,
+): Promise<void> {
+  try {
+    await Deno.stat(fullPath);
+    throw new Error(message);
+  } catch (error) {
+    if (!(error instanceof Deno.errors.NotFound)) {
+      throw error;
+    }
+  }
+}
+
+async function assertValidZedSettings(projectPath: string): Promise<void> {
+  const raw = await Deno.readTextFile(`${projectPath}/.zed/settings.json`);
+  const config = JSON.parse(raw);
+
+  assertEquals(config.lsp?.deno?.settings?.deno?.enable, true);
+
+  for (const language of ["JavaScript", "TypeScript", "TSX"]) {
+    assertEquals(config.languages?.[language], {
+      language_servers: [
+        "deno",
+        "!typescript-language-server",
+        "!vtsls",
+        "!eslint",
+      ],
+      formatter: "language_server",
+    });
+  }
+
+  const gitignore = await Deno.readTextFile(`${projectPath}/.gitignore`);
+  assertEquals(
+    gitignore.includes(".zed"),
+    false,
+    ".gitignore must not ignore .zed/settings.json",
+  );
+}
+
+Deno.test({
+  name: "Scaffold Tests (default / --template minimal)",
+  ...TEST_OPTIONS,
+  async fn(t) {
+    let tempDir: string;
+    let project: ScaffoldedProject;
+    let runtimeProject: ScaffoldedProject;
+
+    await t.step(
+      "setup: create temp directory and default project",
+      async () => {
+        tempDir = await createTempDir();
+        const projectName = generateProjectName();
+        // Omit --template to verify minimal is the default; skip local patching
+        // so we can assert the exact generated deno.jsonc imports.
+        project = await createTestProject(projectName, tempDir, {
+          patchForLocalAlexi: false,
+        });
+        assertExists(project.path);
+      },
+    );
+
+    await t.step("creates only essential minimal files", async () => {
+      const expectedFiles = [
+        "deno.jsonc",
+        "manage.ts",
+        ".gitignore",
+        ".zed/settings.json",
+        "README.md",
+        "project/settings.ts",
+        "project/production.ts",
+        "project/urls.ts",
+        "project/http.ts",
+      ];
+
+      for (const file of expectedFiles) {
+        const stat = await Deno.stat(`${project.path}/${file}`);
+        assertEquals(stat.isFile, true, `${file} should exist`);
+      }
+
+      await assertValidZedSettings(project.path);
+
+      // Must NOT create Posts, Service Worker, WebUI, or Capacitor files
+      const forbiddenPaths = [
+        "src",
+        "project/webui.ts",
+        "project/capacitor.ts",
+      ];
+      for (const rel of forbiddenPaths) {
+        await assertPathNotFound(
+          `${project.path}/${rel}`,
+          `Minimal template must NOT create ${rel}`,
+        );
+      }
+    });
+
+    await t.step(
+      "deno.jsonc imports only @alexi/core and @alexi/core/management with minimal tasks",
+      async () => {
+        const raw = await Deno.readTextFile(`${project.path}/deno.jsonc`);
+        const config = JSON.parse(raw);
+
+        assertEquals(
+          Object.keys(config.imports).sort(),
+          ["@alexi/core", "@alexi/core/management"],
+          "Minimal deno.jsonc must import only @alexi/core and @alexi/core/management",
+        );
+
+        assertEquals(
+          Object.keys(config.tasks).sort(),
+          ["collectstatic", "dev", "serve", "test"],
+          "Minimal deno.jsonc must only define dev, serve, test, collectstatic tasks",
+        );
+      },
+    );
+
+    await t.step(
+      "project/settings.ts matches Django-style minimal config",
+      async () => {
+        const content = await Deno.readTextFile(
+          `${project.path}/project/settings.ts`,
+        );
+        assertEquals(content.includes("export const DEBUG = true;"), true);
+        assertEquals(content.includes("DenoKVBackend"), true);
+        assertEquals(content.includes("STORAGES"), true);
+        assertEquals(content.includes("StaticfilesConfig"), true);
+        assertEquals(content.includes("DbConfig"), true);
+        assertEquals(content.includes("AuthConfig"), true);
+        assertEquals(content.includes("AdminConfig"), true);
+        assertEquals(content.includes('import("./urls.ts")'), true);
+        assertEquals(content.includes("BundlerConfig"), false);
+        assertEquals(content.includes("ASSETFILES_DIRS"), false);
+        assertEquals(content.includes("PostModel"), false);
+      },
+    );
+
+    await t.step(
+      "project/urls.ts mounts admin.site.urls with no root route",
+      async () => {
+        const content = await Deno.readTextFile(
+          `${project.path}/project/urls.ts`,
+        );
+        assertEquals(
+          content.includes('path("admin/", include(admin.site.urls))'),
+          true,
+          "Minimal project/urls.ts should mount admin.site.urls at admin/",
+        );
+        assertEquals(
+          content.includes('path("",'),
+          false,
+          "Minimal project/urls.ts should not define a root route so welcome page serves",
+        );
+      },
+    );
+
+    await t.step(
+      "minimal project boots and serves debug welcome page on GET /",
+      async () => {
+        const runtimeName = generateProjectName();
+        runtimeProject = await createTestProject(runtimeName, tempDir, {
+          template: "minimal",
+          patchForLocalAlexi: true,
+        });
+
+        const cmd = new Deno.Command(Deno.execPath(), {
+          args: [
+            "eval",
+            "--unstable-kv",
+            `
+          const mod = await import("./project/http.ts");
+          const app = mod.default;
+          const rootRes = await app.handler(new Request("http://localhost:8000/"));
+          const rootHtml = await rootRes.text();
+          const missingRes = await app.handler(new Request("http://localhost:8000/missing/"));
+          console.log(JSON.stringify({
+            rootStatus: rootRes.status,
+            rootContentType: rootRes.headers.get("content-type"),
+            hasWelcome: rootHtml.includes("Congratulations") && rootHtml.includes("startapp"),
+            missingStatus: missingRes.status,
+          }));
+          Deno.exit(0);
+          `,
+          ],
+          cwd: runtimeProject.path,
+          stdout: "piped",
+          stderr: "piped",
+        });
+
+        const output = await cmd.output();
+        const stderr = new TextDecoder().decode(output.stderr);
+        assertEquals(
+          output.success,
+          true,
+          `Minimal app failed to boot: ${stderr}`,
+        );
+
+        const stdout = new TextDecoder().decode(output.stdout).trim();
+        const lastLine = stdout.split("\n").pop()!;
+        const result = JSON.parse(lastLine);
+        assertEquals(result.rootStatus, 200);
+        assertEquals(result.rootContentType.includes("text/html"), true);
+        assertEquals(result.hasWelcome, true);
+        assertEquals(result.missingStatus, 404);
+      },
+    );
+
+    await t.step(
+      "project/http.ts still respects ALEXI_SETTINGS_MODULE override with static defaultSettings import",
+      async () => {
+        await Deno.writeTextFile(
+          `${runtimeProject.path}/project/override_settings.ts`,
+          `
+import * as base from "./settings.ts";
+export const DEBUG = false;
+export const SECRET_KEY = base.SECRET_KEY;
+export const DATABASES = base.DATABASES;
+export const STORAGES = base.STORAGES;
+export const INSTALLED_APPS = base.INSTALLED_APPS;
+export const ROOT_URLCONF = base.ROOT_URLCONF;
+export const TEMPLATES = base.TEMPLATES;
+export const MIDDLEWARE = base.MIDDLEWARE;
+`,
+        );
+
+        const cmd = new Deno.Command(Deno.execPath(), {
+          args: [
+            "eval",
+            "--unstable-kv",
+            `
+          const mod = await import("./project/http.ts");
+          const app = mod.default;
+          const rootRes = await app.handler(new Request("http://localhost:8000/"));
+          console.log(JSON.stringify({
+            rootStatus: rootRes.status,
+          }));
+          Deno.exit(0);
+          `,
+          ],
+          cwd: runtimeProject.path,
+          env: {
+            ...Deno.env.toObject(),
+            ALEXI_SETTINGS_MODULE: "./project/override_settings.ts",
+          },
+          stdout: "piped",
+          stderr: "piped",
+        });
+
+        const output = await cmd.output();
+        const stderr = new TextDecoder().decode(output.stderr);
+        assertEquals(
+          output.success,
+          true,
+          `Minimal app failed to boot with ALEXI_SETTINGS_MODULE: ${stderr}`,
+        );
+
+        const stdout = new TextDecoder().decode(output.stdout).trim();
+        const lastLine = stdout.split("\n").pop()!;
+        const result = JSON.parse(lastLine);
+        // DEBUG = false disables the debug welcome page so GET / returns 404
+        assertEquals(result.rootStatus, 404);
+      },
+    );
+
+    await t.step("cleanup", async () => {
+      if (project) await cleanupTestProject(project);
+      if (runtimeProject) await cleanupTestProject(runtimeProject);
+      if (tempDir) await cleanupTempDir(tempDir);
+    });
+  },
+});
+
+// =============================================================================
+// API Template Scaffold Tests
+// =============================================================================
+
+Deno.test({
+  name: "Scaffold Tests (--template api)",
+  ...TEST_OPTIONS,
+  async fn(t) {
+    let tempDir: string;
+    let project: ScaffoldedProject;
+    let runtimeProject: ScaffoldedProject;
+
+    await t.step("setup: create temp directory and api project", async () => {
+      tempDir = await createTempDir();
+      const projectName = generateProjectName();
+      project = await createTestProject(projectName, tempDir, {
+        template: "api",
+        patchForLocalAlexi: false,
+      });
+      assertExists(project.path);
+    });
+
+    await t.step(
+      "creates api starter files without SW/WebUI/Capacitor",
+      async () => {
+        const expectedFiles = [
+          "deno.jsonc",
+          "manage.ts",
+          ".gitignore",
+          ".zed/settings.json",
+          "README.md",
+          "project/settings.ts",
+          "project/production.ts",
+          "project/urls.ts",
+          "project/http.ts",
+        ];
+
+        for (const file of expectedFiles) {
+          const stat = await Deno.stat(`${project.path}/${file}`);
+          assertEquals(stat.isFile, true, `${file} should exist`);
+        }
+
+        await assertValidZedSettings(project.path);
+
+        for (const rel of ["src", "project/webui.ts", "project/capacitor.ts"]) {
+          await assertPathNotFound(
+            `${project.path}/${rel}`,
+            `API template must NOT create ${rel}`,
+          );
+        }
+      },
+    );
+
+    await t.step(
+      "deno.jsonc imports @alexi/core, @alexi/core/management, and @alexi/restframework only",
+      async () => {
+        const raw = await Deno.readTextFile(`${project.path}/deno.jsonc`);
+        const config = JSON.parse(raw);
+
+        assertEquals(
+          Object.keys(config.imports).sort(),
+          ["@alexi/core", "@alexi/core/management", "@alexi/restframework"],
+        );
+        assertEquals(
+          Object.keys(config.tasks).sort(),
+          ["collectstatic", "dev", "serve", "test"],
+        );
+      },
+    );
+
+    await t.step(
+      "project/urls.ts wires admin, DefaultRouter, and /api/health/",
+      async () => {
+        const content = await Deno.readTextFile(
+          `${project.path}/project/urls.ts`,
+        );
+        assertEquals(content.includes("DefaultRouter"), true);
+        assertEquals(
+          content.includes('path("admin/", include(admin.site.urls))'),
+          true,
+        );
+        assertEquals(content.includes('path("health/"'), true);
+        assertEquals(
+          content.includes('path("api/", include(apiPatterns))'),
+          true,
+        );
+      },
+    );
+
+    await t.step(
+      "project/settings.ts includes RestFrameworkConfig and DEBUG = true",
+      async () => {
+        const content = await Deno.readTextFile(
+          `${project.path}/project/settings.ts`,
+        );
+        assertEquals(content.includes("export const DEBUG = true;"), true);
+        assertEquals(content.includes("RestFrameworkConfig"), true);
+        assertEquals(content.includes("BundlerConfig"), false);
+        assertEquals(content.includes("ASSETFILES_DIRS"), false);
+      },
+    );
+
+    await t.step(
+      "api project boots and serves /api/health/ and debug welcome page",
+      async () => {
+        const runtimeName = generateProjectName();
+        runtimeProject = await createTestProject(runtimeName, tempDir, {
+          template: "api",
+          patchForLocalAlexi: true,
+        });
+
+        const cmd = new Deno.Command(Deno.execPath(), {
+          args: [
+            "eval",
+            "--unstable-kv",
+            `
+          const mod = await import("./project/http.ts");
+          const app = mod.default;
+          const healthRes = await app.handler(new Request("http://localhost:8000/api/health/"));
+          const healthJson = await healthRes.json();
+          const rootRes = await app.handler(new Request("http://localhost:8000/"));
+          console.log(JSON.stringify({
+            healthStatus: healthRes.status,
+            healthOk: healthJson.status,
+            rootStatus: rootRes.status,
+          }));
+          Deno.exit(0);
+          `,
+          ],
+          cwd: runtimeProject.path,
+          stdout: "piped",
+          stderr: "piped",
+        });
+
+        const output = await cmd.output();
+        const stderr = new TextDecoder().decode(output.stderr);
+        assertEquals(output.success, true, `API app failed to boot: ${stderr}`);
+
+        const stdout = new TextDecoder().decode(output.stdout).trim();
+        const lastLine = stdout.split("\n").pop()!;
+        const result = JSON.parse(lastLine);
+        assertEquals(result.healthStatus, 200);
+        assertEquals(result.healthOk, "ok");
+        assertEquals(result.rootStatus, 200);
+      },
+    );
+
+    await t.step("cleanup", async () => {
+      if (project) await cleanupTestProject(project);
+      if (runtimeProject) await cleanupTestProject(runtimeProject);
+      if (tempDir) await cleanupTempDir(tempDir);
+    });
+  },
+});
+
+// =============================================================================
+// Invalid Template CLI Tests
+// =============================================================================
+
+Deno.test({
+  name: "Scaffold: rejects unknown --template names with helpful error",
+  ...TEST_OPTIONS,
+  async fn() {
+    const tempDir = await createTempDir();
+    try {
+      const createMainPath = new URL("../main.ts", import.meta.url).pathname;
+      const normalizedPath = Deno.build.os === "windows"
+        ? createMainPath.replace(/^\//, "")
+        : createMainPath;
+
+      const cmd = new Deno.Command(Deno.execPath(), {
+        args: ["run", "-A", normalizedPath, "my-app", "--template", "unknown"],
+        cwd: tempDir,
+        stdout: "piped",
+        stderr: "piped",
+      });
+      const result = await cmd.output();
+      assertEquals(result.success, false, "CLI must fail on unknown template");
+      const stderr = new TextDecoder().decode(result.stderr);
+      assertEquals(stderr.includes('Unknown template "unknown"'), true);
+      assertEquals(stderr.includes("minimal"), true);
+      assertEquals(stderr.includes("posts"), true);
+      assertEquals(stderr.includes("api"), true);
+    } finally {
+      await cleanupTempDir(tempDir);
+    }
   },
 });

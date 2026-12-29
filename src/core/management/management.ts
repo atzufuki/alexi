@@ -9,6 +9,9 @@
 import { BaseCommand } from "./base_command.ts";
 import { CommandRegistry, globalRegistry } from "./registry.ts";
 import { HelpCommand } from "./commands/help.ts";
+import { CheckCommand } from "./commands/check.ts";
+import { DumpdataCommand } from "./commands/dumpdata.ts";
+import { LoaddataCommand } from "./commands/loaddata.ts";
 import { TestCommand } from "./commands/test.ts";
 import { StartAppCommand } from "./commands/startapp.ts";
 import { FlushCommand } from "./commands/flush.ts";
@@ -24,25 +27,13 @@ import type {
   ManagementConfig,
   UsageConfig,
 } from "./types.ts";
-import type { AppConfig } from "@alexi/types";
+import type { AppConfig } from "../apps/mod.ts";
 
 // =============================================================================
 // Helper Functions
 // =============================================================================
 
 import { resolveSettingsPath, toImportUrl } from "./settings_utils.ts";
-
-/**
- * @deprecated This export will be removed in v0.9.0.
- * Use import functions in INSTALLED_APPS instead.
- */
-export function pathToFileUrl(path: string): string {
-  console.warn(
-    "⚠️  pathToFileUrl is deprecated and will be removed in v0.9.0. " +
-      "Use import functions in INSTALLED_APPS instead.",
-  );
-  return toImportUrl(path);
-}
 
 // =============================================================================
 // Types
@@ -153,9 +144,9 @@ export class ManagementUtility {
    * Register built-in commands (only core commands: help, test)
    *
    * Other commands are provided by their respective modules via INSTALLED_APPS:
-   * - bundle, collectstatic → @alexi/staticfiles
-   * - runserver (desktop) → @alexi/webui
-   * - createsuperuser → @alexi/auth
+   * - collectstatic → @alexi/core/staticfiles
+   * - bundle → @alexi/bundler
+   * - createsuperuser → @alexi/core/auth
    */
   private registerBuiltinCommands(): void {
     // Register help command and set registry reference
@@ -545,7 +536,7 @@ export class ManagementUtility {
    * If a command with the same name is already registered (e.g. a built-in
    * such as `HelpCommand` that was wired up during construction), the new
    * class is silently skipped. This prevents callers who pass
-   * `alexi_management_commands` (which includes `HelpCommand`) via
+   * `alexiManagementCommands` (which includes `HelpCommand`) via
    * `config.commands` from accidentally replacing the already-configured
    * built-in instance and losing its registry/display-options state.
    *
@@ -588,11 +579,82 @@ export class ManagementUtility {
   }
 
   /**
+   * Parse top-level CLI arguments to separate global flags from the subcommand
+   * name and its arguments.
+   *
+   * Properly handles:
+   * - Top-level `--version` / `-v` and `--help` / `-h` (before any command name)
+   * - Flags taking a separate value token placed before the command name
+   *   (e.g. `--settings web migrate` or `-s ./project/settings.ts runserver`)
+   *   without mistaking the flag value for the command name
+   * - Preserves pre-command flags so the dispatched command still receives them
+   */
+  private parseTopLevelArgs(args: string[]):
+    | { action: "usage" }
+    | { action: "version" }
+    | { action: "command"; commandName: string; commandArgs: string[] } {
+    // Global flags that consume the next argument as their value
+    const VALUE_FLAGS = new Set(["--settings", "-s"]);
+
+    const preCommandArgs: string[] = [];
+    let i = 0;
+
+    while (i < args.length) {
+      const arg = args[i];
+
+      // Top-level version / help before any command name
+      if (arg === "--version" || arg === "-v") {
+        return { action: "version" };
+      }
+      if (arg === "--help" || arg === "-h") {
+        return { action: "usage" };
+      }
+
+      // Flag with inline value: --settings=web, -s=web, --foo=bar
+      if (arg.startsWith("-") && arg.includes("=")) {
+        preCommandArgs.push(arg);
+        i++;
+        continue;
+      }
+
+      // Known flag that consumes the following token as its value
+      if (VALUE_FLAGS.has(arg)) {
+        preCommandArgs.push(arg);
+        if (i + 1 < args.length) {
+          preCommandArgs.push(args[i + 1]);
+          i += 2;
+        } else {
+          i++;
+        }
+        continue;
+      }
+
+      // Other leading boolean flags (e.g. --debug)
+      if (arg.startsWith("-")) {
+        preCommandArgs.push(arg);
+        i++;
+        continue;
+      }
+
+      // First non-flag token is the command name; preserve any pre-command flags
+      const commandName = arg;
+      const postCommandArgs = args.slice(i + 1);
+      return {
+        action: "command",
+        commandName,
+        commandArgs: [...preCommandArgs, ...postCommandArgs],
+      };
+    }
+
+    return { action: "usage" };
+  }
+
+  /**
    * Execute commands from command line arguments
    *
    * This is the main entry point. It:
-   * 1. Loads app commands from INSTALLED_APPS
-   * 2. Parses the command name from args
+   * 1. Parses top-level flags and command name from args
+   * 2. Loads app commands from INSTALLED_APPS
    * 3. Dispatches to the appropriate command
    * 4. Returns exit code (0 for success, 1 for failure)
    *
@@ -601,20 +663,22 @@ export class ManagementUtility {
    */
   async execute(args: string[]): Promise<number> {
     try {
-      // Load app commands first
+      const parsed = this.parseTopLevelArgs(args);
+
+      if (parsed.action === "version") {
+        this.showVersion();
+        return 0;
+      }
+
+      // Load app commands before showing usage or running a command
       await this.loadAppCommands(args);
 
-      // Get command name (first non-flag argument)
-      const commandName = args.find((arg) => !arg.startsWith("-"));
-
-      if (!commandName) {
+      if (parsed.action === "usage") {
         this.showUsage();
         return 0;
       }
 
-      // Remove command name from args before passing to command
-      const commandArgs = args.slice(args.indexOf(commandName) + 1);
-      return await this.executeCommand(commandName, commandArgs);
+      return await this.executeCommand(parsed.commandName, parsed.commandArgs);
     } catch (error) {
       this.stderr.error(
         `Error: ${error instanceof Error ? error.message : String(error)}`,
@@ -782,8 +846,11 @@ export async function getCliApplication(
 /**
  * Alexi framework management commands.
  */
-export const alexi_management_commands: CommandConstructor[] = [
+export const alexiManagementCommands: CommandConstructor[] = [
   HelpCommand,
+  CheckCommand,
+  DumpdataCommand,
+  LoaddataCommand,
   RunServerCommand,
   TestCommand,
   StartAppCommand,

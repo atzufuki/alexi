@@ -8,9 +8,12 @@ returns a standard `Deno.serve`-compatible handler.
 
 ```typescript
 // project/http.ts
-import { getHttpApplication } from "@alexi/core";
+import { getHttpApplication, isSettingsConfigured } from "@alexi/core";
+import * as defaultSettings from "./settings.ts";
 
-export default await getHttpApplication();
+export default isSettingsConfigured() || Deno.env.get("ALEXI_SETTINGS_MODULE")
+  ? await getHttpApplication()
+  : await getHttpApplication(defaultSettings);
 ```
 
 Start the server with:
@@ -19,7 +22,9 @@ Start the server with:
 deno serve -A --unstable-kv project/http.ts
 ```
 
-`deno serve` picks up the `export default` handler automatically.
+`deno serve` picks up the `export default` handler automatically. Because
+`./settings.ts` is imported statically, the same entrypoint also works directly
+with `deno desktop` and `deno compile`.
 
 ## Development Server
 
@@ -60,32 +65,48 @@ export const ROOT_URLCONF = () => import("@my-project/urls.ts");
 List named `AppConfig` exports directly — no factory functions:
 
 ```typescript
-import { DbConfig } from "@alexi/db";
-import { AuthConfig } from "@alexi/auth";
+import { DbConfig } from "@alexi/core/db";
+import { AuthConfig } from "@alexi/core/auth";
+import { AdminConfig } from "@alexi/core/admin";
+import { SessionsConfig } from "@alexi/core/sessions";
+import { StaticfilesConfig } from "@alexi/core/staticfiles";
 import { MyProjectConfig } from "@my-project/mod.ts";
 
 export const INSTALLED_APPS = [
+  StaticfilesConfig,
   DbConfig,
+  SessionsConfig,
   AuthConfig,
+  AdminConfig,
   MyProjectConfig,
 ];
 ```
 
 ### MIDDLEWARE
 
-Middleware instances are listed in outer-first order (same as Django):
+Middleware classes are instantiated once at startup and listed in outer-first
+order (same as Django):
 
 ```typescript
-import { AuthConfig, AuthenticationMiddleware } from "@alexi/auth";
+import { AuthenticationMiddleware } from "@alexi/core/auth";
 import {
+  CommonMiddleware,
   corsMiddleware,
+  CsrfViewMiddleware,
   errorHandlerMiddleware,
   loggingMiddleware,
-} from "@alexi/middleware";
+  SecurityMiddleware,
+} from "@alexi/core/middleware";
+import { SessionMiddleware } from "@alexi/core/sessions";
+import { UserModel } from "@my-project/models.ts";
 
 export const MIDDLEWARE = [
+  SecurityMiddleware,
   loggingMiddleware(),
   corsMiddleware({ origins: CORS_ORIGINS }),
+  SessionMiddleware,
+  CommonMiddleware,
+  CsrfViewMiddleware,
   AuthenticationMiddleware.configure({ userModel: UserModel }),
   errorHandlerMiddleware(),
 ];
@@ -119,18 +140,15 @@ self.addEventListener("fetch", (event) => {
 
 ## Desktop Application
 
-For desktop apps use `getWebuiApplication()` from `@alexi/webui`:
+Run or package the same `project/http.ts` entrypoint as a native desktop app
+using Deno 2.9+'s built-in `deno desktop`:
 
-```typescript
-// project/desktop.ts
-import { getWebuiApplication } from "@alexi/webui";
-
-const app = await getWebuiApplication({
-  url: "http://localhost:8000/",
-  webui: { title: "MyApp", width: 1400, height: 900 },
-});
-await app.launch();
+```bash
+deno desktop -A --unstable-kv project/http.ts
 ```
+
+See the [Native Desktop Apps (`deno desktop`) guide](../desktop.md) for
+packaging, static assets, templates, and persistent user data directories.
 
 ## Error Handling
 

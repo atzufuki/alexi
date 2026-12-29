@@ -1,7 +1,7 @@
 /**
  * Makemigrations Command
  *
- * Generate migration templates based on model changes.
+ * Generate runnable Django-style migration files based on detected model changes.
  *
  * @module @alexi/core/commands/makemigrations
  */
@@ -13,21 +13,27 @@ import type {
   IArgumentParser,
 } from "../types.ts";
 import {
-  categorizeChanges,
+  buildProjectStateFromMigrations,
   type Change,
   formatChange,
+  generateMigrationFile,
+  type MigrationDependency,
+  MigrationLoader,
+  ProjectState,
   StateComparator,
-} from "@alexi/db/migrations";
+} from "../../db/migrations/mod.ts";
+import { isAbstractModel, Model, ModelRegistry } from "../../db/models/mod.ts";
 
 // =============================================================================
 // MakemigrationsCommand Class
 // =============================================================================
 
 /**
- * Generate migration templates
+ * Generate runnable migration files from model changes.
  *
- * Creates a new migration file with detected changes as comments.
- * The developer then fills in the forwards() and backwards() implementations.
+ * Compares the schema reconstructed from existing migrations against current
+ * model definitions via {@link StateComparator}, and emits a self-contained,
+ * immediately runnable TypeScript migration with frozen snapshot models.
  *
  * @example Create a new migration
  * ```bash
@@ -48,8 +54,8 @@ export class MakemigrationsCommand extends BaseCommand {
   readonly name = "makemigrations";
   readonly help = "Generate new migration file";
   override readonly description =
-    "Creates a new migration file with a template. Detected model changes " +
-    "are added as comments to guide implementation.";
+    "Detects model changes against existing migrations and generates an " +
+    "immediately runnable TypeScript migration file with snapshot models.";
 
   override readonly examples = [
     "manage.ts makemigrations users                - Create migration for 'users' app",
@@ -101,6 +107,85 @@ export class MakemigrationsCommand extends BaseCommand {
     });
   }
 
+  /** Optional injected models map (`appLabel -> Model[]`) for programmatic use/tests. */
+  private _modelsOverride?: Map<string, Array<new () => Model>>;
+
+  /** Optional injected previous migration state for programmatic use/tests. */
+  private _fromStateOverride?: ProjectState;
+
+  /**
+   * Inject explicit models map (`appLabel -> Model[]`) instead of scanning disk
+   * or the global `ModelRegistry` (useful for tests and custom tooling).
+   */
+  setModels(models: Map<string, Array<new () => Model>>): void {
+    this._modelsOverride = models;
+  }
+
+  /**
+   * Inject an explicit prior migration {@link ProjectState} for comparison.
+   */
+  setMigrationState(state: ProjectState): void {
+    this._fromStateOverride = state;
+  }
+
+  /**
+   * Compare the schema reconstructed from existing migrations against current
+   * model definitions using {@link StateComparator}.
+   */
+  async detectChanges(options?: {
+    appLabel?: string;
+    migrationsDir?: string;
+    fromState?: ProjectState;
+    models?: Map<string, Array<new () => Model>>;
+  }): Promise<Change[]> {
+    const { changes } = await this._analyzeStates(options);
+    return changes;
+  }
+
+  private async _analyzeStates(options?: {
+    appLabel?: string;
+    migrationsDir?: string;
+    fromState?: ProjectState;
+    models?: Map<string, Array<new () => Model>>;
+  }): Promise<{
+    changes: Change[];
+    fromState: ProjectState;
+    toState: ProjectState;
+  }> {
+    const appLabel = options?.appLabel;
+    const baseDir = options?.migrationsDir ?? Deno.cwd();
+
+    // 1. Build prior state from existing migrations (or override)
+    let fromState = options?.fromState ?? this._fromStateOverride;
+    if (!fromState) {
+      const loader = new MigrationLoader();
+      try {
+        await loader.loadFromDirectory(baseDir);
+        const ordered = loader.getOrderedMigrations();
+        fromState = await buildProjectStateFromMigrations(ordered);
+      } catch {
+        fromState = ProjectState.empty();
+      }
+    }
+
+    // 2. Build target state from current model definitions
+    const modelsMap = options?.models ??
+      this._modelsOverride ??
+      await this._discoverModels(baseDir, appLabel);
+    const toState = ProjectState.fromModels(modelsMap);
+
+    // 3. Compare with StateComparator (non-interactive mode disables heuristic
+    //    rename guessing so add/remove pairs emit executable schema operations)
+    const comparator = new StateComparator({ detectRenames: false });
+    const allChanges = comparator.compare(fromState, toState);
+
+    const changes = appLabel
+      ? allChanges.filter((c) => c.appLabel === appLabel)
+      : allChanges;
+
+    return { changes, fromState, toState };
+  }
+
   // ===========================================================================
   // Command Execution
   // ===========================================================================
@@ -125,24 +210,52 @@ export class MakemigrationsCommand extends BaseCommand {
         migrationsDir,
       );
 
+      // Run StateComparator change detection (skipped only for --empty)
+      const analysis = isEmpty
+        ? {
+          changes: [] as Change[],
+          fromState: undefined as ProjectState | undefined,
+          toState: undefined as ProjectState | undefined,
+        }
+        : await this._analyzeStates({ appLabel, migrationsDir });
+      const detectedChanges = analysis.changes;
+
       if (checkOnly) {
-        // TODO: Implement change detection
-        this.stdout.log("Change detection not yet implemented.");
-        this.stdout.log("Create migrations manually using --empty flag.");
+        if (detectedChanges.length > 0) {
+          this.stdout.log("Unmigrated changes detected:");
+          for (const change of detectedChanges) {
+            this.stdout.log(`  - ${formatChange(change)}`);
+          }
+          return failure("Unmigrated changes detected.");
+        }
+        this.stdout.log("No changes detected.");
         return success();
       }
 
-      // Generate migration number
+      // When not creating an --empty migration and no explicit --name is given,
+      // exit cleanly if StateComparator found zero changes (matching Django).
+      if (!isEmpty && detectedChanges.length === 0 && !customName) {
+        this.stdout.log("No changes detected.");
+        return success();
+      }
+
+      // Generate migration number and descriptive name
       const nextNum = this._getNextMigrationNumber(existingMigrations);
-      const migrationName = customName ?? (isEmpty ? "auto" : "changes");
+      const migrationName = customName ??
+        (isEmpty
+          ? "auto"
+          : this._inferMigrationName(detectedChanges, existingMigrations));
       const fullName = `${nextNum}_${migrationName}`;
 
-      // Generate migration content
+      // Generate runnable migration TypeScript source
       const content = this._generateMigrationTemplate(
         appLabel!,
         fullName,
         existingMigrations,
         isEmpty,
+        detectedChanges,
+        analysis.fromState,
+        analysis.toState,
       );
 
       // Output or write
@@ -181,6 +294,138 @@ export class MakemigrationsCommand extends BaseCommand {
   // Helper Methods
   // ===========================================================================
 
+  private async _discoverModels(
+    baseDir: string,
+    appLabel?: string,
+  ): Promise<Map<string, Array<new () => Model>>> {
+    const modelsMap = new Map<string, Array<new () => Model>>();
+
+    const loadModelsFile = async (
+      filePath: string,
+      label: string,
+    ): Promise<boolean> => {
+      try {
+        const realPath = Deno.realPathSync(filePath).replace(/\\/g, "/");
+        const fileUrl = realPath.startsWith("/")
+          ? `file://${realPath}`
+          : `file:///${realPath}`;
+        const mod = await import(fileUrl);
+        const found: Array<new () => Model> = [];
+        for (const exported of Object.values(mod)) {
+          if (
+            typeof exported === "function" &&
+            exported.prototype instanceof Model &&
+            !isAbstractModel(exported)
+          ) {
+            found.push(exported as new () => Model);
+          }
+        }
+        if (found.length > 0) {
+          const existing = modelsMap.get(label) ?? [];
+          modelsMap.set(label, [...existing, ...found]);
+          return true;
+        }
+      } catch {
+        // File does not exist or failed to load
+      }
+      return false;
+    };
+
+    if (appLabel) {
+      const candidates = [
+        `${baseDir}/${appLabel}/models.ts`,
+        `${baseDir}/${appLabel}/models/mod.ts`,
+        `${baseDir}/src/${appLabel}/models.ts`,
+        `${baseDir}/src/${appLabel}/models/mod.ts`,
+        `${baseDir}/apps/${appLabel}/models.ts`,
+        `${baseDir}/apps/${appLabel}/models/mod.ts`,
+      ];
+      for (const candidate of candidates) {
+        if (await loadModelsFile(candidate, appLabel)) {
+          break;
+        }
+      }
+    } else {
+      // Scan subdirectories for `<app>/models.ts` or `<app>/models/mod.ts`
+      const scanDirs = [baseDir, `${baseDir}/src`, `${baseDir}/apps`];
+      for (const dir of scanDirs) {
+        try {
+          for await (const entry of Deno.readDir(dir)) {
+            if (!entry.isDirectory || entry.name.startsWith(".")) continue;
+            if (
+              !(await loadModelsFile(
+                `${dir}/${entry.name}/models.ts`,
+                entry.name,
+              ))
+            ) {
+              await loadModelsFile(
+                `${dir}/${entry.name}/models/mod.ts`,
+                entry.name,
+              );
+            }
+          }
+        } catch {
+          // Directory does not exist
+        }
+      }
+    }
+
+    // Fallback to globally registered models when no models file was discovered
+    // and an appLabel was explicitly provided
+    if (modelsMap.size === 0 && appLabel) {
+      const registered: Array<new () => Model> = [];
+      for (const modelClass of ModelRegistry.instance.getAll().values()) {
+        if (
+          typeof modelClass === "function" &&
+          modelClass.prototype instanceof Model &&
+          !isAbstractModel(modelClass)
+        ) {
+          registered.push(modelClass as new () => Model);
+        }
+      }
+      if (registered.length > 0) {
+        modelsMap.set(appLabel, registered);
+      }
+    }
+
+    return modelsMap;
+  }
+
+  private _inferMigrationName(
+    changes: Change[],
+    existingMigrations: string[],
+  ): string {
+    if (existingMigrations.length === 0) {
+      return "initial";
+    }
+    if (changes.length === 1) {
+      const c = changes[0];
+      switch (c.type) {
+        case "create_model":
+          return `create_${c.modelName.toLowerCase()}`;
+        case "delete_model":
+          return `delete_${c.modelName.toLowerCase()}`;
+        case "add_field":
+          return `add_${c.fieldName.toLowerCase()}`;
+        case "remove_field":
+          return `remove_${c.fieldName.toLowerCase()}`;
+        case "alter_field":
+          return `alter_${c.fieldName.toLowerCase()}`;
+        case "rename_field":
+          return `rename_${c.oldFieldName.toLowerCase()}_to_${c.newFieldName.toLowerCase()}`;
+        case "rename_model":
+          return `rename_${c.oldModelName.toLowerCase()}_to_${c.newModelName.toLowerCase()}`;
+        case "add_index":
+          return `add_index_${c.modelName.toLowerCase()}`;
+        case "remove_index":
+          return `remove_index_${c.modelName.toLowerCase()}`;
+        case "alter_unique_together":
+          return `alter_${c.modelName.toLowerCase()}_unique_together`;
+      }
+    }
+    return "auto";
+  }
+
   private async _findExistingMigrations(
     appLabel: string,
     migrationsDir?: string,
@@ -188,6 +433,8 @@ export class MakemigrationsCommand extends BaseCommand {
     const baseDir = migrationsDir ?? Deno.cwd();
     const migrationPaths = [
       `${baseDir}/${appLabel}/migrations`,
+      `${baseDir}/src/${appLabel}/migrations`,
+      `${baseDir}/apps/${appLabel}/migrations`,
       `${baseDir}/migrations/${appLabel}`,
       `${baseDir}/migrations`,
     ];
@@ -236,263 +483,23 @@ export class MakemigrationsCommand extends BaseCommand {
     existingMigrations: string[],
     isEmpty: boolean,
     detectedChanges: Change[] = [],
+    fromState?: ProjectState,
+    toState?: ProjectState,
   ): string {
-    const className = `Migration${migrationName.replace(/_/g, "")}`;
     const lastMigration = existingMigrations[existingMigrations.length - 1];
-    const dependency = lastMigration ? `"${lastMigration}"` : "";
+    const dependencies: MigrationDependency[] = lastMigration
+      ? [lastMigration]
+      : [];
 
-    // Format detected changes as comments
-    let changesComment = "";
-    if (!isEmpty && detectedChanges.length > 0) {
-      changesComment = `
-  // =========================================================================
-  // Detected changes (implement these operations):
-  // =========================================================================
-  //
-${detectedChanges.map((c) => `  // ${formatChange(c)}`).join("\n")}
-  //
-   // For forwards():
-  // - Add new models with: await schema.createModel(ModelClass)
-  // - Add fields with: await schema.addField(Model, "fieldName", new FieldType())
-  // - Alter fields with: await schema.alterField(Model, "fieldName", new FieldType())
-  // - Create indexes with: await schema.createIndex(Model, ["field1", "field2"])
-  // - Remove models with: await schema.deprecateModel("table_name")
-  // - Remove fields with: await schema.deprecateField(Model, "fieldName")
-  //
-  // backwards() is auto-generated from the forwards() operation log:
-  // - createModel  → deprecateModel  |  deprecateModel  → restoreModel
-  // - addField     → deprecateField  |  deprecateField  → restoreField
-  // - alterField   → restore previous field definition
-  // - createIndex  → dropIndex
-  // Override backwards() only if forwards() uses schema.executeSQL().
-  //
-  // See: https://alexi.dev/docs/migrations
-\`;
-    } else if (!isEmpty) {
-      changesComment = \`
-  // TODO: Implement this migration
-  //
-   // For forwards():
-  // - Add new models with: await schema.createModel(ModelClass)
-  // - Add fields with: await schema.addField(Model, "fieldName", new FieldType())
-  // - Alter fields with: await schema.alterField(Model, "fieldName", new FieldType())
-  // - Create indexes with: await schema.createIndex(Model, ["field1", "field2"])
-  // - Remove models with: await schema.deprecateModel("table_name")
-  // - Remove fields with: await schema.deprecateField(Model, "fieldName")
-  //
-  // backwards() is auto-generated from the forwards() operation log:
-  // - createModel  → deprecateModel  |  deprecateModel  → restoreModel
-  // - addField     → deprecateField  |  deprecateField  → restoreField
-  // - alterField   → restore previous field definition
-  // - createIndex  → dropIndex
-  // Override backwards() only if forwards() uses schema.executeSQL().
-  //
-  // See: https://alexi.dev/docs/migrations
-`;
-    }
-
-    // Generate forwards() implementation hints based on changes
-    const forwardsHints = this._generateForwardsHints(detectedChanges);
-
-    return `/**
- * Migration: ${migrationName}
- *
- * App: ${appLabel}
- * Created: ${new Date().toISOString()}
- */
-
-import { Migration } from "@alexi/db/migrations";
-import type { MigrationSchemaEditor } from "@alexi/db/migrations";
-// import { Model, AutoField, CharField, ... } from "@alexi/db";
-
-// ============================================================================
-// Snapshot Models (frozen at this migration's point in time)
-// ============================================================================
-
-// Define your models here as they should exist AFTER this migration runs.
-// These are "snapshot" models - they won't change when you modify the actual
-// model classes later.
-//
-// Example:
-// class UserModel extends Model {
-//   static meta = { dbTable: "users" };
-//   id = new AutoField({ primaryKey: true });
-//   email = new CharField({ maxLength: 255 });
-// }
-
-// ============================================================================
-// Migration
-// ============================================================================
-
-export default class ${className} extends Migration {
-  name = "${migrationName}";
-  dependencies = [${dependency}];
-${changesComment}
-  async forwards(schema: MigrationSchemaEditor): Promise<void> {
-${forwardsHints}
-  }
-
-  // backwards() is auto-generated from the forwards() operation log.
-  // Override this method only if forwards() calls schema.executeSQL().
-}
-`;
-  }
-
-  /**
-   * Generate forwards() implementation hints based on detected changes
-   */
-  private _generateForwardsHints(changes: Change[]): string {
-    if (changes.length === 0) {
-      return '    // Implement forward migration here\n    throw new Error("Migration not implemented");';
-    }
-
-    const lines: string[] = [];
-
-    for (const change of changes) {
-      switch (change.type) {
-        case "create_model":
-          lines.push(
-            `    // await schema.createModel(${change.modelName}Model);`,
-          );
-          break;
-        case "delete_model":
-          lines.push(
-            `    // await schema.deprecateModel(${change.modelName}Model);`,
-          );
-          break;
-        case "add_field":
-          lines.push(
-            `    // await schema.addField(${change.modelName}Model, "${change.fieldName}", new ${change.field.type}(${
-              JSON.stringify(change.field.options)
-            }));`,
-          );
-          break;
-        case "remove_field":
-          lines.push(
-            `    // await schema.deprecateField(${change.modelName}Model, "${change.fieldName}");`,
-          );
-          break;
-        case "alter_field":
-          lines.push(
-            `    // await schema.alterField(${change.modelName}Model, "${change.fieldName}", new ${change.newField.type}(${
-              JSON.stringify(change.newField.options)
-            }));`,
-          );
-          break;
-        case "rename_field":
-          lines.push(
-            `    // await schema.renameField(${change.modelName}Model, "${change.oldFieldName}", "${change.newFieldName}");`,
-          );
-          break;
-        case "rename_model":
-          lines.push(
-            `    // await schema.renameModel(${change.oldModelName}Model, "${change.newModelName}");`,
-          );
-          break;
-        case "add_index":
-          lines.push(
-            `    // await schema.addIndex(${change.modelName}Model, ${
-              JSON.stringify(change.fields)
-            }${change.unique ? ", { unique: true }" : ""});`,
-          );
-          break;
-        case "remove_index":
-          lines.push(
-            `    // await schema.removeIndex(${change.modelName}Model, ${
-              JSON.stringify(change.fields)
-            });`,
-          );
-          break;
-      }
-    }
-
-    if (lines.length > 0) {
-      lines.push("");
-      lines.push(
-        '    throw new Error("Migration not implemented - uncomment and verify the operations above");',
-      );
-    }
-
-    return lines.join("\n");
-  }
-
-  /**
-   * Generate backwards() implementation hints based on detected changes
-   */
-  private _generateBackwardsHints(changes: Change[]): string {
-    if (changes.length === 0) {
-      return '    // Implement backward migration here (undo forwards)\n    throw new Error("Migration backwards not implemented");';
-    }
-
-    const lines: string[] = [];
-
-    // Reverse the order for backwards
-    const reversedChanges = [...changes].reverse();
-
-    for (const change of reversedChanges) {
-      switch (change.type) {
-        case "create_model":
-          lines.push(
-            `    // await schema.deprecateModel(${change.modelName}Model);`,
-          );
-          break;
-        case "delete_model":
-          lines.push(
-            `    // await schema.restoreModel("${change.modelName.toLowerCase()}");`,
-          );
-          break;
-        case "add_field":
-          lines.push(
-            `    // await schema.deprecateField(${change.modelName}Model, "${change.fieldName}");`,
-          );
-          break;
-        case "remove_field":
-          lines.push(
-            `    // await schema.restoreField(${change.modelName}Model, "${change.fieldName}");`,
-          );
-          break;
-        case "alter_field":
-          lines.push(
-            `    // await schema.alterField(${change.modelName}Model, "${change.fieldName}", new ${change.oldField.type}(${
-              JSON.stringify(change.oldField.options)
-            }));`,
-          );
-          break;
-        case "rename_field":
-          lines.push(
-            `    // await schema.renameField(${change.modelName}Model, "${change.newFieldName}", "${change.oldFieldName}");`,
-          );
-          break;
-        case "rename_model":
-          lines.push(
-            `    // await schema.renameModel(${change.newModelName}Model, "${change.oldModelName}");`,
-          );
-          break;
-        case "add_index":
-          lines.push(
-            `    // await schema.removeIndex(${change.modelName}Model, ${
-              JSON.stringify(change.fields)
-            });`,
-          );
-          break;
-        case "remove_index":
-          lines.push(
-            `    // await schema.addIndex(${change.modelName}Model, ${
-              JSON.stringify(change.fields)
-            });`,
-          );
-          break;
-      }
-    }
-
-    if (lines.length > 0) {
-      lines.push("");
-      lines.push(
-        '    throw new Error("Migration backwards not implemented - uncomment and verify the operations above");',
-      );
-    }
-
-    return lines.join("\n");
+    return generateMigrationFile({
+      appLabel,
+      migrationName,
+      dependencies,
+      changes: detectedChanges,
+      fromState,
+      toState,
+      isEmpty,
+    });
   }
 
   private async _getMigrationPath(
@@ -505,8 +512,9 @@ ${forwardsHints}
     // Try common directory structures
     const possibleDirs = [
       `${baseDir}/${appLabel}/migrations`,
-      `${baseDir}/migrations/${appLabel}`,
+      `${baseDir}/src/${appLabel}/migrations`,
       `${baseDir}/apps/${appLabel}/migrations`,
+      `${baseDir}/migrations/${appLabel}`,
     ];
 
     // Check which one exists
@@ -515,6 +523,23 @@ ${forwardsHints}
         const stat = await Deno.stat(dir);
         if (stat.isDirectory) {
           return `${dir}/${migrationName}.ts`;
+        }
+      } catch {
+        // Directory doesn't exist
+      }
+    }
+
+    // If no migrations/ directory exists yet, place it inside the matching app directory
+    const appDirs = [
+      `${baseDir}/${appLabel}`,
+      `${baseDir}/src/${appLabel}`,
+      `${baseDir}/apps/${appLabel}`,
+    ];
+    for (const appDir of appDirs) {
+      try {
+        const stat = await Deno.stat(appDir);
+        if (stat.isDirectory) {
+          return `${appDir}/migrations/${migrationName}.ts`;
         }
       } catch {
         // Directory doesn't exist

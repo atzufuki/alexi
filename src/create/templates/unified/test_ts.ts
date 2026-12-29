@@ -15,8 +15,8 @@ export function generatePostTestTs(name: string): string {
  */
 
 import { assertEquals, assertExists } from "jsr:@std/assert@1";
-import { reset } from "@alexi/db";
-import { DenoKVBackend } from "@alexi/db/backends/denokv";
+import { reset } from "@alexi/core/db";
+import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
 import { setup } from "@alexi/core";
 import { PostModel } from "@${name}/models.ts";
 

@@ -13,8 +13,8 @@ import type {
   CommandResult,
   IArgumentParser,
 } from "../types.ts";
-import { configure } from "../config.ts";
-import { getBackend, getBackendByName } from "@alexi/db";
+import { configure } from "../settings_utils.ts";
+import { getBackend, getBackendByName } from "../../db/mod.ts";
 
 // =============================================================================
 // FlushCommand Class

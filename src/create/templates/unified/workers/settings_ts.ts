@@ -20,7 +20,7 @@ export function generateWorkerSettingsTs(name: string): string {
  * @module ${name}/workers/${name}/settings
  */
 
-import { RestBackend } from "@alexi/db/backends/rest";
+import { RestBackend } from "@alexi/core/db/backends/rest";
 import { PostEndpoint } from "./endpoints.ts";
 import { urlpatterns } from "./urls.ts";
 

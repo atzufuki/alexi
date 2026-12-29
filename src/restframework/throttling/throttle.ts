@@ -7,6 +7,7 @@
  * @module @alexi/restframework/throttling/throttle
  */
 
+import { BaseCache, getCache, isCacheInitialized } from "@alexi/core/cache";
 import type { ViewSetContext } from "../viewsets/viewset.ts";
 
 export type { ViewSetContext } from "../viewsets/viewset.ts";
@@ -133,6 +134,36 @@ export function clearThrottleCache(): void {
   throttleCache.clear();
 }
 
+/**
+ * Optional global cache backend or `@alexi/core/cache` alias used by all
+ * throttle instances that do not define their own `cache` / `cacheAlias`.
+ */
+let _globalThrottleCache: BaseCache | string | null = null;
+
+/**
+ * Configure a global `@alexi/core/cache` backend (or cache alias string) for
+ * DRF throttle classes.
+ *
+ * Pass `null` to reset to the default resolution order (active `"default"`
+ * cache in `CACHES`, falling back to the built-in in-memory map).
+ *
+ * @param backendOrAlias - A `BaseCache` instance, a `CACHES` alias string
+ *   (e.g. `"throttles"`), or `null` to reset.
+ */
+export function setThrottleCache(
+  backendOrAlias: BaseCache | string | null,
+): void {
+  _globalThrottleCache = backendOrAlias;
+}
+
+/**
+ * Return the explicitly configured global throttle cache backend or alias, or
+ * `null` if none was set via {@link setThrottleCache}.
+ */
+export function getThrottleCache(): BaseCache | string | null {
+  return _globalThrottleCache;
+}
+
 // ============================================================================
 // Base Throttle
 // ============================================================================
@@ -165,6 +196,18 @@ export abstract class BaseThrottle {
   message = "Request was throttled.";
 
   /**
+   * Optional explicit `@alexi/core/cache` backend instance for storing
+   * throttle history (e.g. `DenoKVCache` for Deno Deploy).
+   */
+  cache?: BaseCache | null;
+
+  /**
+   * Optional cache alias in `@alexi/core/cache`'s `CACHES` registry
+   * (e.g. `"throttles"` or `"default"`).
+   */
+  cacheAlias?: string;
+
+  /**
    * The parsed rate (number of requests per duration)
    * Cached after first parse. `undefined` means not yet parsed.
    */
@@ -185,6 +228,35 @@ export abstract class BaseThrottle {
   abstract getCacheKey(context: ViewSetContext): string | null;
 
   /**
+   * Resolve the `@alexi/core/cache` backend to use for this throttle, or
+   * return `null` to use the built-in in-memory fallback map.
+   *
+   * Resolution order:
+   * 1. `this.cache` (explicit `BaseCache` instance on this throttle)
+   * 2. `this.cacheAlias` (named alias in `CACHES`)
+   * 3. Global override configured via {@link setThrottleCache}
+   * 4. Active `"default"` cache in `CACHES` (if explicitly configured)
+   * 5. `null` (built-in in-memory `Map` fallback)
+   */
+  getCache(): BaseCache | null {
+    if (this.cache instanceof BaseCache) {
+      return this.cache;
+    }
+    if (this.cacheAlias) {
+      return getCache(this.cacheAlias);
+    }
+    if (_globalThrottleCache !== null) {
+      return _globalThrottleCache instanceof BaseCache
+        ? _globalThrottleCache
+        : getCache(_globalThrottleCache);
+    }
+    if (isCacheInitialized("default")) {
+      return getCache("default");
+    }
+    return null;
+  }
+
+  /**
    * Get the parsed rate, caching the result
    */
   protected getParsedRate(): ParsedRate | null {
@@ -198,13 +270,17 @@ export abstract class BaseThrottle {
   /**
    * Check if the request is allowed
    *
-   * Returns true if the request should be allowed, false to throttle.
+   * Returns `true` if the request should be allowed, `false` to throttle.
    * Also updates the throttle history when allowed.
    *
+   * Returns a `Promise<boolean>` when backed by an `@alexi/core/cache`
+   * backend, or a synchronous `boolean` when using the built-in in-memory
+   * fallback map.
+   *
    * @param context - The ViewSet context
-   * @returns true if the request is allowed, false if throttled
+   * @returns `true` if the request is allowed, `false` if throttled
    */
-  allowRequest(context: ViewSetContext): boolean {
+  allowRequest(context: ViewSetContext): Promise<boolean> | boolean {
     const rate = this.getParsedRate();
     if (!rate) {
       return true; // No rate limit configured - allow all
@@ -213,6 +289,11 @@ export abstract class BaseThrottle {
     const cacheKey = this.getCacheKey(context);
     if (!cacheKey) {
       return true; // No cache key - allow (e.g., unauthenticated but UserRateThrottle)
+    }
+
+    const backend = this.getCache();
+    if (backend) {
+      return this._allowRequestWithCache(backend, cacheKey, rate);
     }
 
     const now = Date.now() / 1000;
@@ -235,6 +316,30 @@ export abstract class BaseThrottle {
     return true;
   }
 
+  private async _allowRequestWithCache(
+    backend: BaseCache,
+    cacheKey: string,
+    rate: ParsedRate,
+  ): Promise<boolean> {
+    const now = Date.now() / 1000;
+    const windowStart = now - rate.duration;
+    const stored = await backend.get<number[]>(cacheKey);
+    const history = Array.isArray(stored)
+      ? stored.filter((t) => typeof t === "number" && t > windowStart)
+      : [];
+
+    if (history.length >= rate.numRequests) {
+      this.message = `Request was throttled. Expected available in ${
+        Math.ceil(history[0] + rate.duration - now)
+      } seconds.`;
+      return false;
+    }
+
+    history.push(now);
+    await backend.set(cacheKey, history, rate.duration);
+    return true;
+  }
+
   /**
    * Calculate seconds until the next allowed request
    *
@@ -243,7 +348,7 @@ export abstract class BaseThrottle {
    * @param context - The ViewSet context
    * @returns Seconds until next allowed request, or null if not throttled
    */
-  waitTime(context: ViewSetContext): number | null {
+  waitTime(context: ViewSetContext): Promise<number | null> | number | null {
     const rate = this.getParsedRate();
     if (!rate) {
       return null;
@@ -252,6 +357,11 @@ export abstract class BaseThrottle {
     const cacheKey = this.getCacheKey(context);
     if (!cacheKey) {
       return null;
+    }
+
+    const backend = this.getCache();
+    if (backend) {
+      return this._waitTimeWithCache(backend, cacheKey, rate);
     }
 
     const now = Date.now() / 1000;
@@ -265,6 +375,25 @@ export abstract class BaseThrottle {
     }
 
     // Time until the oldest request in the window expires
+    return Math.ceil(recentHistory[0] + rate.duration - now);
+  }
+
+  private async _waitTimeWithCache(
+    backend: BaseCache,
+    cacheKey: string,
+    rate: ParsedRate,
+  ): Promise<number | null> {
+    const now = Date.now() / 1000;
+    const windowStart = now - rate.duration;
+    const stored = await backend.get<number[]>(cacheKey);
+    const recentHistory = Array.isArray(stored)
+      ? stored.filter((t) => typeof t === "number" && t > windowStart)
+      : [];
+
+    if (recentHistory.length < rate.numRequests) {
+      return null;
+    }
+
     return Math.ceil(recentHistory[0] + rate.duration - now);
   }
 }
@@ -282,19 +411,19 @@ export abstract class BaseThrottle {
  * @example
  * ```ts
  * class MyViewSet extends ModelViewSet {
- *   throttle_classes = [AnonRateThrottle];
- *   throttle_rates = { anon: "100/day" };
+ *   throttleClasses = [AnonRateThrottle];
+ *   throttleRates = { anon: "100/day" };
  * }
  * ```
  */
 export class AnonRateThrottle extends BaseThrottle {
   /**
-   * Throttle scope name - used to look up the rate in throttle_rates
+   * Throttle scope name - used to look up the rate in throttleRates
    */
   scope = "anon";
 
   /**
-   * Default rate (null = disabled unless set via throttle_rates)
+   * Default rate (null = disabled unless set via throttleRates)
    */
   protected _rate: string | null = null;
 
@@ -304,7 +433,7 @@ export class AnonRateThrottle extends BaseThrottle {
   }
 
   /**
-   * Set the rate (called by ViewSet when throttle_rates is configured)
+   * Set the rate (called by ViewSet when throttleRates is configured)
    */
   setRate(rate: string): void {
     this._rate = rate;
@@ -345,19 +474,19 @@ export class AnonRateThrottle extends BaseThrottle {
  * @example
  * ```ts
  * class MyViewSet extends ModelViewSet {
- *   throttle_classes = [UserRateThrottle];
- *   throttle_rates = { user: "1000/day" };
+ *   throttleClasses = [UserRateThrottle];
+ *   throttleRates = { user: "1000/day" };
  * }
  * ```
  */
 export class UserRateThrottle extends BaseThrottle {
   /**
-   * Throttle scope name - used to look up the rate in throttle_rates
+   * Throttle scope name - used to look up the rate in throttleRates
    */
   scope = "user";
 
   /**
-   * Default rate (null = disabled unless set via throttle_rates)
+   * Default rate (null = disabled unless set via throttleRates)
    */
   protected _rate: string | null = null;
 
@@ -367,7 +496,7 @@ export class UserRateThrottle extends BaseThrottle {
   }
 
   /**
-   * Set the rate (called by ViewSet when throttle_rates is configured)
+   * Set the rate (called by ViewSet when throttleRates is configured)
    */
   setRate(rate: string): void {
     this._rate = rate;
@@ -388,7 +517,7 @@ export class UserRateThrottle extends BaseThrottle {
  * Rate limit requests by a named scope
  *
  * Useful for applying different rate limits to different parts of the API.
- * Set the `scope` property to identify the rate in `throttle_rates`.
+ * Set the `scope` property to identify the rate in `throttleRates`.
  *
  * @example
  * ```ts
@@ -401,8 +530,8 @@ export class UserRateThrottle extends BaseThrottle {
  * }
  *
  * class MyViewSet extends ModelViewSet {
- *   throttle_classes = [BurstThrottle, SustainedThrottle];
- *   throttle_rates = {
+ *   throttleClasses = [BurstThrottle, SustainedThrottle];
+ *   throttleRates = {
  *     burst: "60/minute",
  *     sustained: "1000/day",
  *   };
@@ -411,12 +540,12 @@ export class UserRateThrottle extends BaseThrottle {
  */
 export class ScopedRateThrottle extends BaseThrottle {
   /**
-   * Throttle scope name - must match a key in throttle_rates
+   * Throttle scope name - must match a key in throttleRates
    */
   scope = "default";
 
   /**
-   * Default rate (null = disabled unless set via throttle_rates)
+   * Default rate (null = disabled unless set via throttleRates)
    */
   protected _rate: string | null = null;
 
@@ -426,7 +555,7 @@ export class ScopedRateThrottle extends BaseThrottle {
   }
 
   /**
-   * Set the rate (called by ViewSet when throttle_rates is configured)
+   * Set the rate (called by ViewSet when throttleRates is configured)
    */
   setRate(rate: string): void {
     this._rate = rate;

@@ -279,15 +279,57 @@ Deno.test({
 });
 
 Deno.test({
-  name: "startapp: models.ts imports from @alexi/db",
+  name: "startapp: models.ts imports from @alexi/core/db",
   async fn() {
     await withTempDir(async (dir) => {
       await runStartapp(dir, ["my-app"]);
 
       const modelsTs = await readFile(join(dir, "src/my-app/models.ts"));
 
-      assertMatch(modelsTs, /@alexi\/db/);
+      assertMatch(modelsTs, /@alexi\/core\/db/);
       assertMatch(modelsTs, /class ExampleModel extends Model/);
+    });
+  },
+  sanitizeResources: false,
+  sanitizeOps: false,
+});
+
+Deno.test({
+  name: "startapp: viewsets.ts uses camelCase serializerClass",
+  async fn() {
+    await withTempDir(async (dir) => {
+      await runStartapp(dir, ["my-app"]);
+
+      const viewsetsTs = await readFile(join(dir, "src/my-app/viewsets.ts"));
+
+      assertMatch(viewsetsTs, /serializerClass = ExampleSerializer/);
+      assertEquals(viewsetsTs.includes("serializer_class"), false);
+    });
+  },
+  sanitizeResources: false,
+  sanitizeOps: false,
+});
+
+Deno.test({
+  name: "startapp: 0001_init.ts is a valid Migration subclass",
+  async fn() {
+    await withTempDir(async (dir) => {
+      await runStartapp(dir, ["my-app"]);
+
+      const migrationTs = await readFile(
+        join(dir, "src/my-app/migrations/0001_init.ts"),
+      );
+
+      assertMatch(migrationTs, /@alexi\/core\/db\/migrations/);
+      assertMatch(
+        migrationTs,
+        /export default class Migration0001 extends Migration/,
+      );
+      assertMatch(
+        migrationTs,
+        /async forwards\(schema: MigrationSchemaEditor\)/,
+      );
+      assertMatch(migrationTs, /schema\.createModel\(ExampleModel\)/);
     });
   },
   sanitizeResources: false,

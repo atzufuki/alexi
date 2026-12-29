@@ -38,29 +38,62 @@ deno run -A manage.ts help test
 
 ### runserver
 
-Start the development server.
+Start the development server with Django-style backend auto-reload and browser
+live-reload.
 
 ```bash
-# Default (port 8000)
-deno run -A --unstable-kv manage.ts runserver
-
-# Custom port and host
-deno run -A --unstable-kv manage.ts runserver --port 3000 --host 127.0.0.1
-
-# With specific settings
+# Default (port 8000, auto-reload + browser live-reload enabled)
 deno run -A --unstable-kv manage.ts runserver --settings ./project/settings.ts
 
+# Custom port and host
+deno run -A --unstable-kv manage.ts runserver --settings ./project/settings.ts --port 3000 --host 127.0.0.1
+
+# Disable backend auto-reload, /hmr SSE, and browser live-reload injection
+deno run -A --unstable-kv manage.ts runserver --settings ./project/settings.ts --no-reload
+
 # Debug mode
-deno run -A --unstable-kv manage.ts runserver --debug
+deno run -A --unstable-kv manage.ts runserver --settings ./project/settings.ts --debug
 ```
 
-| Option           | Type      | Default                 | Description          |
-| ---------------- | --------- | ----------------------- | -------------------- |
-| `--port, -p`     | `number`  | `8000`                  | Port to listen on    |
-| `--host, -H`     | `string`  | `0.0.0.0`               | Host to bind to      |
-| `--settings, -s` | `string`  | `./project/settings.ts` | Settings module path |
-| `--no-reload`    | `boolean` | `false`                 | Disable auto-reload  |
-| `--debug`        | `boolean` | `false`                 | Enable debug mode    |
+| Option           | Type      | Default                 | Description                                                        |
+| ---------------- | --------- | ----------------------- | ------------------------------------------------------------------ |
+| `--port, -p`     | `number`  | `8000`                  | Port to listen on                                                  |
+| `--host, -H`     | `string`  | `0.0.0.0`               | Host to bind to                                                    |
+| `--settings, -s` | `string`  | `./project/settings.ts` | Settings module path                                               |
+| `--no-reload`    | `boolean` | `false`                 | Disable backend auto-reload, `/hmr` SSE, and live-reload injection |
+| `--debug`        | `boolean` | `false`                 | Enable CLI debug output                                            |
+
+#### Backend Auto-Reload & Browser Live-Reload (`/hmr`)
+
+By default (unless `--no-reload` is passed), `runserver` provides full-stack
+automatic reloading without external tools:
+
+- **Backend auto-reload (parent/child supervisor):** `runserver` supervises a
+  child Deno process (`ALEXI_RUNSERVER_CHILD=1`) and watches `src/`, `project/`,
+  and root `deno.json`/`deno.jsonc` (excluding `static/`, `dist/`, `.git/`, and
+  configured bundle output directories). When a backend `.ts`, `.tsx`, `.json`,
+  or `.jsonc` file changes, the child process is stopped gracefully (`SIGTERM`
+  with fallback timeout), the port is released, and a fresh process is spawned.
+  `SIGINT`/`SIGTERM` is forwarded cleanly to the child so stopping the server
+  leaves zero orphan processes.
+- **Built-in `/hmr` SSE endpoint:** Mounted automatically whenever `--no-reload`
+  is not set (works with or without `@alexi/bundler`). On connect it emits
+  `event: connected` with a server `bootId` (`{"bootId":"..."}`), and it
+  broadcasts `data: reload` whenever:
+  - a `.html` template or `.css` stylesheet changes (reloading templates in
+    place and refreshing open browser tabs without restarting Deno), or
+  - `@alexi/bundler` finishes rebuilding a frontend or Service Worker bundle.
+- **Automatic dev-only browser script injection:** Active **only** when
+  `DEBUG = true` and `--no-reload` is not set (never active when `DEBUG = false`
+  or in production `project/http.ts`). Prepends a dev middleware that injects a
+  minimal inline `<script>` before `</body>` on full `text/html` responses
+  (skipping `HX-Request: true` HTMX partials, `101`, `204`, `3xx`, JSON, binary,
+  and `text/event-stream` responses). The client connects to `/hmr`, reloads on
+  `reload` events or when a backend restart produces a new `bootId`, and calls
+  `registration.update()` first if a Service Worker is controlling the page.
+- **Opting out (`--no-reload`):** Runs the HTTP server directly in a single
+  process with no file watchers, no `/hmr` endpoint, and no HTML script
+  injection.
 
 ### test
 
@@ -153,6 +186,227 @@ deno run -A --unstable-kv manage.ts flush --database ./data/myapp.db
 
 > ⚠️ **Warning:** This action is irreversible. All data will be permanently
 > deleted.
+
+### check
+
+Run Alexi's Django-style system check framework to detect model, settings,
+database, storage, and (with `--deploy`) production security issues.
+
+```bash
+# Run all standard system checks
+deno run -A --unstable-kv manage.ts check --settings ./project/settings.ts
+
+# Include production deployment security checks
+deno run -A --unstable-kv manage.ts check --deploy --settings ./project/production.ts
+
+# Run only checks with specific tags
+deno run -A --unstable-kv manage.ts check --tag models --settings ./project/settings.ts
+deno run -A --unstable-kv manage.ts check --deploy --tag security --settings ./project/production.ts
+
+# List available check tags
+deno run -A manage.ts check --list-tags
+deno run -A manage.ts check --deploy --list-tags
+
+# Exit non-zero on warnings (useful in CI)
+deno run -A --unstable-kv manage.ts check --deploy --fail-level WARNING --settings ./project/production.ts
+```
+
+| Option           | Type      | Default   | Description                                                                              |
+| ---------------- | --------- | --------- | ---------------------------------------------------------------------------------------- |
+| `--settings, -s` | `string`  | -         | Settings module path                                                                     |
+| `--deploy`       | `boolean` | `false`   | Include production security checks (`Tags.security`)                                     |
+| `--tag, -t`      | `array`   | -         | Run only checks with the given tag(s) (repeatable or comma-separated)                    |
+| `--list-tags`    | `boolean` | `false`   | Print all available check tags and exit                                                  |
+| `--fail-level`   | `string`  | `"ERROR"` | Minimum severity causing non-zero exit (`CRITICAL`, `ERROR`, `WARNING`, `INFO`, `DEBUG`) |
+| `--database`     | `array`   | -         | Database alias(es) to pass to database checks                                            |
+
+#### Built-in System Checks
+
+- **Models (`models`):** duplicate `dbTable` names (`models.E028`), multiple
+  `primaryKey: true` fields (`models.E026`), nonexistent or `ManyToManyField`
+  references in `meta.ordering` (`models.E015`), `meta.indexes`
+  (`models.E012`/`E013`), and `meta.uniqueTogether` (`models.E012`/`E013`),
+  invalid `CharField.maxLength` (`fields.E121`), `ForeignKey` with
+  `OnDelete.SET_NULL` without `null: true` (`fields.E320`), and unresolved
+  string relation targets (`fields.E300`).
+- **Databases & Storages (`database`, `files`, `staticfiles`, `settings`):**
+  unconfigured `DATABASES` (`databases.W001`) or missing `default` alias
+  (`databases.W002`), unconfigured `STORAGES` (`files.W001`) or missing
+  `default` alias (`files.W002`), deprecated `DEFAULT_FILE_STORAGE`
+  (`files.W003`), and missing trailing slash on `STATIC_URL` / `MEDIA_URL`
+  (`staticfiles.W001` / `files.W004`).
+- **Deployment Security (`security`, `--deploy` only):** missing
+  `SecurityMiddleware` (`security.W001`), missing `CsrfViewMiddleware`
+  (`security.W003`), unset `SECURE_HSTS_SECONDS` (`security.W004`), unset
+  `SECURE_HSTS_INCLUDE_SUBDOMAINS` / `SECURE_HSTS_PRELOAD` (`security.W005` /
+  `security.W021`), disabled `SECURE_CONTENT_TYPE_NOSNIFF` (`security.W006`),
+  unset `SECURE_SSL_REDIRECT` (`security.W008`), missing or weak `SECRET_KEY`
+  (`security.W009`), unset `SESSION_COOKIE_SECURE` (`security.W012`),
+  `DEBUG === true` (`security.W018`), and empty or wildcard `ALLOWED_HOSTS`
+  (`security.W020` / `security.W025`).
+
+#### Registering Custom Checks & Silencing Warnings
+
+Register custom checks (for example, inside `AppConfig.ready()`) with
+`registerCheck(fn, ...tags)`:
+
+```ts
+import {
+  CheckError,
+  CheckWarning,
+  registerCheck,
+  Tags,
+} from "@alexi/core/management";
+
+registerCheck((context) => {
+  const errors = [];
+  if (!context.settings?.DEFAULT_FROM_EMAIL) {
+    errors.push(
+      new CheckWarning("DEFAULT_FROM_EMAIL is empty.", {
+        hint: "Set DEFAULT_FROM_EMAIL in project/settings.ts.",
+        obj: "settings.DEFAULT_FROM_EMAIL",
+        id: "myapp.W001",
+      }),
+    );
+  }
+  return errors;
+}, Tags.settings);
+
+// Deployment-only custom check (runs only with --deploy)
+registerCheck(
+  (context) => {
+    if (!context.settings?.CACHES) {
+      return [
+        new CheckError("Production requires a configured cache backend.", {
+          id: "myapp.E001",
+        }),
+      ];
+    }
+    return [];
+  },
+  Tags.caches,
+  { deploy: true },
+);
+```
+
+Known check IDs can be silenced in settings via `SILENCED_SYSTEM_CHECKS`:
+
+```ts
+// project/production.ts
+export const SILENCED_SYSTEM_CHECKS = ["security.W004", "security.W008"];
+```
+
+### dumpdata
+
+Serialize database records to deterministic Django-style JSON fixtures.
+
+```bash
+# Dump all models to stdout (compact JSON)
+deno run -A --unstable-kv manage.ts dumpdata --settings ./project/settings.ts
+
+# Pretty-print with 2-space indentation to a file
+deno run -A --unstable-kv manage.ts dumpdata --indent 2 --output fixtures/all.json --settings ./project/settings.ts
+
+# Dump a single app or app.Model
+deno run -A --unstable-kv manage.ts dumpdata blog --indent 2 --settings ./project/settings.ts
+deno run -A --unstable-kv manage.ts dumpdata blog.Author blog.Post --indent 2 --settings ./project/settings.ts
+
+# Exclude apps or models and serialize foreign keys via naturalKey()
+deno run -A --unstable-kv manage.ts dumpdata --exclude auth --exclude sessions --natural-foreign --indent 2 --settings ./project/settings.ts
+```
+
+| Option              | Type       | Default   | Description                                                         |
+| ------------------- | ---------- | --------- | ------------------------------------------------------------------- |
+| `[app[.Model] ...]` | positional | (all)     | Restrict dump to the specified app(s) or `app.Model` label(s)       |
+| `--settings, -s`    | `string`   | -         | Settings module path                                                |
+| `--database`        | `string`   | `default` | Named database backend from `DATABASES`                             |
+| `--indent`          | `number`   | -         | Pretty-print JSON with this many indentation spaces                 |
+| `--output, -o`      | `string`   | (stdout)  | Write JSON fixture output to a file path                            |
+| `--exclude, -e`     | `array`    | -         | Exclude app or `app.Model` label(s) (repeatable or comma-separated) |
+| `--natural-foreign` | `boolean`  | `false`   | Emit `naturalKey()` arrays for FK/O2O/M2M relations when supported  |
+| `--natural-primary` | `boolean`  | `false`   | Omit `pk` for models implementing `naturalKey()`                    |
+| `--pks`             | `array`    | -         | Dump only objects with these primary keys (single model only)       |
+
+Output is fully deterministic: models are ordered topologically by `ForeignKey`
+dependencies (tie-broken alphabetically), records are sorted by primary key, and
+field keys are sorted alphabetically.
+
+### loaddata
+
+Load one or more Django-style JSON fixture files into the database inside an
+`atomic()` transaction, automatically ordering models and self-referential
+records so `ForeignKey` targets exist before dependents are saved.
+
+```bash
+# Load a single fixture
+deno run -A --unstable-kv manage.ts loaddata fixtures/initial.json --settings ./project/settings.ts
+
+# Load multiple fixture files in one atomic transaction
+deno run -A --unstable-kv manage.ts loaddata fixtures/authors.json fixtures/posts.json --settings ./project/settings.ts
+
+# Filter by app or ignore fields removed from a model
+deno run -A --unstable-kv manage.ts loaddata fixtures/all.json --app blog --ignorenonexistent --settings ./project/settings.ts
+```
+
+| Option                    | Type       | Default   | Description                                                 |
+| ------------------------- | ---------- | --------- | ----------------------------------------------------------- |
+| `<fixture.json ...>`      | positional | required  | One or more JSON fixture file paths to load                 |
+| `--settings, -s`          | `string`   | -         | Settings module path                                        |
+| `--database`              | `string`   | `default` | Named database backend from `DATABASES`                     |
+| `--app`                   | `string`   | -         | Load only records belonging to the specified app label      |
+| `--exclude, -e`           | `array`    | -         | Skip records matching app or `app.Model` label(s)           |
+| `--ignorenonexistent, -i` | `boolean`  | `false`   | Ignore fixture fields that do not exist on the target model |
+
+Existing primary keys are updated in place (upsert semantics), and natural
+foreign keys emitted by `dumpdata --natural-foreign` are resolved automatically
+via the target model's `objects.getByNaturalKey()` (or `naturalKey()` lookup).
+
+### makemigrations
+
+Detect model schema changes against existing migrations and generate
+**immediately runnable, self-contained TypeScript migration files** with frozen
+snapshot models — just like Django's `makemigrations`.
+
+```bash
+# Detect model changes and generate a runnable migration for an app
+deno run -A --unstable-kv manage.ts makemigrations blog
+
+# Specify a custom migration name suffix
+deno run -A --unstable-kv manage.ts makemigrations blog --name add_slug_index
+
+# Create a clean empty migration skeleton for manual data or SQL migrations
+deno run -A --unstable-kv manage.ts makemigrations blog --empty
+
+# Check for unmigrated model changes (useful in CI)
+deno run -A --unstable-kv manage.ts makemigrations --check
+
+# Print the generated migration TypeScript without writing to disk
+deno run -A --unstable-kv manage.ts makemigrations blog --dry-run
+```
+
+| Option             | Type       | Default      | Description                                                    |
+| ------------------ | ---------- | ------------ | -------------------------------------------------------------- |
+| `[app]`            | positional | -            | App label to generate a migration for (optional for `--check`) |
+| `--name, -n`       | `string`   | (inferred)   | Custom migration name suffix (e.g. `add_email`)                |
+| `--empty`          | `boolean`  | `false`      | Generate an empty migration skeleton for manual operations     |
+| `--check`          | `boolean`  | `false`      | Exit non-zero if unmigrated model changes exist                |
+| `--dry-run`        | `boolean`  | `false`      | Print the generated migration without writing files            |
+| `--migrations-dir` | `string`   | `Deno.cwd()` | Root directory containing app migration folders                |
+
+Generated migrations automatically emit:
+
+- Only the exact `@alexi/core/db` imports actually used (zero unused imports)
+- Frozen snapshot `Model` subclasses with `static override meta` (`dbTable`,
+  `ordering`, `uniqueTogether`, `indexes`) and target models for `ForeignKey`
+  relations
+- Topologically ordered executable `forwards(schema: MigrationSchemaEditor)`
+  operations (`createModel`, `deprecateModel`, `addField`, `deprecateField`,
+  `alterField`, `createIndex`, `dropIndex`)
+- Automatic rollback via `MigrationExecutor` auto-reversal (`backwards()` is
+  omitted by default)
+
+See the [Database Migrations Guide](../db/migrations.md) for the full
+`makemigrations` → `migrate` → `migrate <app> zero` → `migrate --test` workflow.
 
 ---
 
@@ -335,11 +589,12 @@ The app must export these from its main module:
 
 ```ts
 // src/myapp/mod.ts
-import type { AppConfig } from "@alexi/types";
+import type { AppConfig } from "@alexi/core/apps";
 
 export const MyappConfig: AppConfig = {
   name: "myapp",
   verboseName: "My Application",
+  appPath: new URL("./", import.meta.url).href,
 };
 
 export * from "./commands/mod.ts";
@@ -370,7 +625,7 @@ await cli.execute(Deno.args);
 
 ```ts
 import {
-  alexi_management_commands,
+  alexiManagementCommands,
   getCliApplication,
 } from "@alexi/core/management";
 
@@ -382,7 +637,7 @@ await cli.execute(Deno.args);
 const manage = await getCliApplication({
   programName: "manage.ts",
   title: "Alexi Management Commands",
-  commands: alexi_management_commands,
+  commands: alexiManagementCommands,
 });
 await manage.execute(Deno.args);
 
@@ -450,7 +705,8 @@ import type {
   CommandResult,
   IArgumentParser,
 } from "@alexi/core/management";
-import { setup } from "@alexi/db";
+import { setup } from "@alexi/core";
+import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
 import { TaskModel, UserModel } from "../models.ts";
 
 export class SeedCommand extends BaseCommand {
@@ -495,7 +751,9 @@ export class SeedCommand extends BaseCommand {
     try {
       // Initialize database
       await setup({
-        database: { engine: "denokv", name: "myapp" },
+        DATABASES: {
+          default: new DenoKVBackend({ name: "myapp" }),
+        },
       });
 
       // Clear existing data if requested

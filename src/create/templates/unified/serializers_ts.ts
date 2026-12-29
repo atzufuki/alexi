@@ -23,7 +23,7 @@ import { PostModel } from "@${name}/models.ts";
  * Post serializer - handles serialization/deserialization of Post objects
  */
 export class PostSerializer extends ModelSerializer {
-  static override Meta = {
+  static override meta = {
     model: PostModel,
     fields: ["id", "title", "content", "cover", "published", "createdAt", "updatedAt"],
     readOnlyFields: ["id", "createdAt", "updatedAt"],
