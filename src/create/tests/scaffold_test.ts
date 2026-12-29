@@ -623,6 +623,26 @@ Deno.test({
           true,
           "0001_init.ts must implement forwards()",
         );
+        assertEquals(
+          migration.includes("../models.ts"),
+          false,
+          "0001_init.ts must define snapshot models instead of importing live ../models.ts",
+        );
+        assertEquals(
+          migration.includes("AbstractUser"),
+          false,
+          "0001_init.ts must be self-contained and not depend on live AbstractUser",
+        );
+        assertEquals(
+          migration.includes("class UserModel extends Model"),
+          true,
+          "0001_init.ts must define a UserModel snapshot extending Model",
+        );
+        assertEquals(
+          migration.includes("class PostModel extends Model"),
+          true,
+          "0001_init.ts must define a PostModel snapshot extending Model",
+        );
       },
     );
 
@@ -936,6 +956,116 @@ Deno.test({
         }
       }
     });
+
+    await t.step(
+      "makemigrations detects model change and writes 0002 into src/<app>/migrations",
+      async () => {
+        const runManage = async (args: string[]) => {
+          const cmd = new Deno.Command(Deno.execPath(), {
+            args: ["run", "-A", "--unstable-kv", "manage.ts", ...args],
+            cwd: project.path,
+            stdout: "piped",
+            stderr: "piped",
+          });
+          const out = await cmd.output();
+          return {
+            success: out.success,
+            stdout: new TextDecoder().decode(out.stdout),
+            stderr: new TextDecoder().decode(out.stderr),
+          };
+        };
+
+        // Baseline: fresh scaffolded 0001_init.ts matches models.ts (0 changes)
+        const checkBefore = await runManage(["makemigrations", "--check"]);
+        assertEquals(
+          checkBefore.success,
+          true,
+          `Expected 0 unmigrated changes on fresh scaffold.\nstdout: ${checkBefore.stdout}\nstderr: ${checkBefore.stderr}`,
+        );
+
+        // Modify src/<app>/models.ts by adding a new field to PostModel
+        const modelsPath = `${project.path}/src/${project.name}/models.ts`;
+        const originalModels = await Deno.readTextFile(modelsPath);
+        const updatedModels = originalModels.replace(
+          "  title = new CharField({ maxLength: 200 });",
+          "  title = new CharField({ maxLength: 200 });\n  summary = new CharField({ maxLength: 300, blank: true });",
+        );
+        assertEquals(
+          updatedModels !== originalModels,
+          true,
+          "Expected to add summary field to PostModel in models.ts",
+        );
+        await Deno.writeTextFile(modelsPath, updatedModels);
+
+        // Run makemigrations <app> without --migrations-dir (default discovery)
+        const genRes = await runManage(["makemigrations", project.name]);
+        assertEquals(
+          genRes.success,
+          true,
+          `makemigrations failed.\nstdout: ${genRes.stdout}\nstderr: ${genRes.stderr}`,
+        );
+
+        const migrationsDir = `${project.path}/src/${project.name}/migrations`;
+        const files: string[] = [];
+        for await (const entry of Deno.readDir(migrationsDir)) {
+          if (entry.isFile && entry.name.endsWith(".ts")) {
+            files.push(entry.name);
+          }
+        }
+        files.sort();
+        assertEquals(
+          files.length,
+          2,
+          `Expected 0001_init.ts and 0002_*.ts in ${migrationsDir}, got: ${files}`,
+        );
+        assertEquals(files[0], "0001_init.ts");
+        assertEquals(
+          files[1].startsWith("0002_"),
+          true,
+          `Expected second migration to start with 0002_, got: ${files[1]}`,
+        );
+
+        const mig2Content = await Deno.readTextFile(
+          `${migrationsDir}/${files[1]}`,
+        );
+        assertEquals(
+          mig2Content.includes('["0001_init"]'),
+          true,
+          "0002 migration must depend on 0001_init",
+        );
+        assertEquals(
+          mig2Content.includes(
+            'await schema.addField(PostModel, "summary", new CharField({ maxLength: 300, blank: true }));',
+          ),
+          true,
+          "0002 migration must add summary field to PostModel",
+        );
+        assertEquals(
+          mig2Content.includes("createModel(UserModel)"),
+          false,
+          "0002 migration must not recreate UserModel",
+        );
+        assertEquals(
+          mig2Content.includes("createModel(PostModel)"),
+          false,
+          "0002 migration must not recreate PostModel",
+        );
+
+        // Ensure no duplicate <project.name>/migrations dir was created at root
+        await assertPathNotFound(
+          `${project.path}/${project.name}`,
+          `makemigrations must NOT create root ${project.name}/migrations directory`,
+        );
+
+        // After generating 0002, --check reports 0 changes again
+        const checkAfter = await runManage(["makemigrations", "--check"]);
+        assertEquals(
+          checkAfter.success,
+          true,
+          `Expected 0 unmigrated changes after generating 0002.\nstdout: ${checkAfter.stdout}\nstderr: ${checkAfter.stderr}`,
+        );
+      },
+    );
 
     // ==========================================================================
     // Cleanup
