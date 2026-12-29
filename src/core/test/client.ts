@@ -843,26 +843,31 @@ export class TestClient {
       };
     }
 
-    if (useJwt) {
-      const now = Math.floor(Date.now() / 1000);
-      const { id, email, isAdmin, ...extra } = authUser;
-      const jwtPayload: Record<string, unknown> = {
-        ...extra,
-        userId: id,
-        ...(email !== undefined ? { email } : {}),
-        isAdmin: isAdmin === true,
-        tokenType: "access",
-        iat: now,
-        exp: now + 3600,
-      };
-      const token = await signJWT(jwtPayload, getSecretKey());
-      this._authHeader = `Bearer ${token}`;
-    }
-
     const hasAuthMiddleware = target instanceof Application &&
       target.middlewareInstances.some(
         (mw) => mw instanceof AuthenticationMiddleware,
       );
+
+    if (useJwt) {
+      const secretKey = getSecretKey();
+      const explicitlyRequestedJwt = mode === "jwt" || mode === "both" ||
+        hasAuthMiddleware;
+      if (secretKey || explicitlyRequestedJwt) {
+        const now = Math.floor(Date.now() / 1000);
+        const { id, email, isAdmin, ...extra } = authUser;
+        const jwtPayload: Record<string, unknown> = {
+          ...extra,
+          userId: id,
+          ...(email !== undefined ? { email } : {}),
+          isAdmin: isAdmin === true,
+          tokenType: "access",
+          iat: now,
+          exp: now + 3600,
+        };
+        const token = await signJWT(jwtPayload, secretKey);
+        this._authHeader = `Bearer ${token}`;
+      }
+    }
 
     // Populate RequestContext directly when AuthenticationMiddleware is not
     // handling it (or in non-session mode so modelInstance is also preserved).

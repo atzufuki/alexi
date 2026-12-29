@@ -246,6 +246,7 @@ export function getAdminUrls(
             request,
             params,
             adminSite: site,
+            backend,
             settings: resolveSettings(settingsOverride),
           }),
         { name: "admin:index" },

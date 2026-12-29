@@ -13,6 +13,8 @@ import { AdminSite } from "../site.ts";
 import { ModelAdmin } from "../model_admin.ts";
 import { renderDashboard } from "../views/dashboard_views.ts";
 import { verifyAdminToken } from "../views/auth_guard.ts";
+import { signJWT } from "../../auth/jwt.ts";
+import { configureSettings, resetSettings } from "../../conf.ts";
 import { AutoField, CharField, Manager, Model } from "../../db/mod.ts";
 
 // =============================================================================
@@ -42,10 +44,16 @@ class UserModel extends Model {
 }
 
 // =============================================================================
-// Helper: create an unsigned dev JWT (alg: none)
+// Helpers: signed & unsigned JWT fixtures
 // =============================================================================
 
-function makeDevToken(payload: Record<string, unknown>): string {
+const TEST_SECRET = "dashboard-test-secret-key";
+const TEST_SETTINGS = { SECRET_KEY: TEST_SECRET };
+
+function makeUnsignedToken(
+  payload: Record<string, unknown>,
+  header: Record<string, unknown> = { alg: "none", typ: "JWT" },
+): string {
   const encode = (obj: Record<string, unknown>) => {
     const json = JSON.stringify(obj);
     return btoa(json).replace(/\+/g, "-").replace(/\//g, "_").replace(
@@ -53,31 +61,37 @@ function makeDevToken(payload: Record<string, unknown>): string {
       "",
     );
   };
-  const header = encode({ alg: "none", typ: "JWT" });
-  const body = encode(payload);
-  return `${header}.${body}.`;
+  return `${encode(header)}.${encode(payload)}.`;
 }
 
-function makeValidToken(): string {
+async function makeValidToken(): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
-  return makeDevToken({
-    userId: 1,
-    email: "admin@example.com",
-    isAdmin: true,
-    iat: now,
-    exp: now + 900,
-  });
+  return await signJWT(
+    {
+      userId: 1,
+      email: "admin@example.com",
+      isAdmin: true,
+      tokenType: "access",
+      iat: now,
+      exp: now + 900,
+    },
+    TEST_SECRET,
+  );
 }
 
-function makeExpiredToken(): string {
+async function makeExpiredToken(): Promise<string> {
   const past = Math.floor(Date.now() / 1000) - 1000;
-  return makeDevToken({
-    userId: 1,
-    email: "admin@example.com",
-    isAdmin: true,
-    iat: past - 900,
-    exp: past,
-  });
+  return await signJWT(
+    {
+      userId: 1,
+      email: "admin@example.com",
+      isAdmin: true,
+      tokenType: "access",
+      iat: past - 900,
+      exp: past,
+    },
+    TEST_SECRET,
+  );
 }
 
 function makeRequest(
@@ -98,7 +112,7 @@ Deno.test({
     "verifyAdminToken: returns authenticated=false when no Authorization header",
   async fn() {
     const req = new Request("http://localhost/admin/");
-    const result = await verifyAdminToken(req);
+    const result = await verifyAdminToken(req, TEST_SETTINGS);
     assertEquals(result.authenticated, false);
   },
 });
@@ -109,7 +123,7 @@ Deno.test({
     const req = new Request("http://localhost/admin/", {
       headers: { Authorization: "Basic abc123" },
     });
-    const result = await verifyAdminToken(req);
+    const result = await verifyAdminToken(req, TEST_SETTINGS);
     assertEquals(result.authenticated, false);
   },
 });
@@ -117,48 +131,83 @@ Deno.test({
 Deno.test({
   name: "verifyAdminToken: returns authenticated=false for expired token",
   async fn() {
-    const req = makeRequest("/admin/", makeExpiredToken());
-    const result = await verifyAdminToken(req);
+    const req = makeRequest("/admin/", await makeExpiredToken());
+    const result = await verifyAdminToken(req, TEST_SETTINGS);
     assertEquals(result.authenticated, false);
   },
 });
 
 Deno.test({
   name:
-    "verifyAdminToken: returns authenticated=true for valid unsigned dev token (no SECRET_KEY)",
+    "verifyAdminToken: returns authenticated=true for valid signed HS256 token",
   async fn() {
-    // Remove SECRET_KEY from env if set (dev mode)
-    const originalKey = Deno.env.get("SECRET_KEY");
-    if (originalKey) Deno.env.delete("SECRET_KEY");
-
-    try {
-      const req = makeRequest("/admin/", makeValidToken());
-      const result = await verifyAdminToken(req);
-      assertEquals(result.authenticated, true);
-      assertEquals(result.email, "admin@example.com");
-      assertEquals(result.isAdmin, true);
-    } finally {
-      if (originalKey) Deno.env.set("SECRET_KEY", originalKey);
-    }
+    const req = makeRequest("/admin/", await makeValidToken());
+    const result = await verifyAdminToken(req, TEST_SETTINGS);
+    assertEquals(result.authenticated, true);
+    assertEquals(result.email, "admin@example.com");
+    assertEquals(result.isAdmin, true);
   },
 });
 
 Deno.test({
-  name: "verifyAdminToken: rejects unsigned token when SECRET_KEY is set",
+  name:
+    "verifyAdminToken: rejects unsigned (alg: none) and missing-alg tokens even when SECRET_KEY is unset and DEBUG=true",
   async fn() {
-    const original = Deno.env.get("SECRET_KEY");
-    Deno.env.set("SECRET_KEY", "supersecret");
+    const originalKey = Deno.env.get("SECRET_KEY");
+    if (originalKey !== undefined) Deno.env.delete("SECRET_KEY");
+
+    const now = Math.floor(Date.now() / 1000);
+    const unsignedPayload = {
+      userId: 1,
+      email: "admin@example.com",
+      isAdmin: true,
+      iat: now,
+      exp: now + 900,
+    };
+    const algNoneToken = makeUnsignedToken(unsignedPayload, {
+      alg: "none",
+      typ: "JWT",
+    });
+    const missingAlgToken = makeUnsignedToken(unsignedPayload, { typ: "JWT" });
 
     try {
-      const req = makeRequest("/admin/", makeValidToken());
-      const result = await verifyAdminToken(req);
-      assertEquals(result.authenticated, false);
+      // Unconfigured settings, no SECRET_KEY
+      resetSettings();
+      assertEquals(
+        (await verifyAdminToken(makeRequest("/admin/", algNoneToken)))
+          .authenticated,
+        false,
+      );
+      assertEquals(
+        (await verifyAdminToken(makeRequest("/admin/", missingAlgToken)))
+          .authenticated,
+        false,
+      );
+
+      // DEBUG=true with empty SECRET_KEY still fails closed
+      configureSettings({ DEBUG: true, SECRET_KEY: "" });
+      assertEquals(
+        (await verifyAdminToken(makeRequest("/admin/", algNoneToken)))
+          .authenticated,
+        false,
+      );
+      assertEquals(
+        (await verifyAdminToken(makeRequest("/admin/", missingAlgToken)))
+          .authenticated,
+        false,
+      );
+
+      // Also rejected when SECRET_KEY is set
+      assertEquals(
+        (await verifyAdminToken(
+          makeRequest("/admin/", algNoneToken),
+          TEST_SETTINGS,
+        )).authenticated,
+        false,
+      );
     } finally {
-      if (original !== undefined) {
-        Deno.env.set("SECRET_KEY", original);
-      } else {
-        Deno.env.delete("SECRET_KEY");
-      }
+      resetSettings();
+      if (originalKey !== undefined) Deno.env.set("SECRET_KEY", originalKey);
     }
   },
 });
@@ -180,6 +229,7 @@ Deno.test({
       request: req,
       params: {},
       adminSite: site,
+      settings: TEST_SETTINGS,
     });
     assertEquals(res.status, 302);
     assertEquals(res.headers.get("Location"), "/admin/login/");
@@ -196,6 +246,7 @@ Deno.test({
       request: req,
       params: {},
       adminSite: site,
+      settings: TEST_SETTINGS,
     });
     assertEquals(res.headers.get("HX-Redirect"), "/admin/login/");
   },
@@ -204,184 +255,136 @@ Deno.test({
 Deno.test({
   name: "renderDashboard: returns 200 HTML for authenticated request",
   async fn() {
-    const original = Deno.env.get("SECRET_KEY");
-    if (original) Deno.env.delete("SECRET_KEY");
-
-    try {
-      const site = makeSite();
-      const req = makeRequest("/admin/", makeValidToken());
-      const res = await renderDashboard({
-        request: req,
-        params: {},
-        adminSite: site,
-      });
-      assertEquals(res.status, 200);
-      assertEquals(
-        res.headers.get("Content-Type"),
-        "text/html; charset=utf-8",
-      );
-    } finally {
-      if (original) Deno.env.set("SECRET_KEY", original);
-    }
+    const site = makeSite();
+    const req = makeRequest("/admin/", await makeValidToken());
+    const res = await renderDashboard({
+      request: req,
+      params: {},
+      adminSite: site,
+      settings: TEST_SETTINGS,
+    });
+    assertEquals(res.status, 200);
+    assertEquals(
+      res.headers.get("Content-Type"),
+      "text/html; charset=utf-8",
+    );
   },
 });
 
 Deno.test({
   name: "renderDashboard: HTML contains site title",
   async fn() {
-    const original = Deno.env.get("SECRET_KEY");
-    if (original) Deno.env.delete("SECRET_KEY");
-
-    try {
-      const site = makeSite();
-      const req = makeRequest("/admin/", makeValidToken());
-      const res = await renderDashboard({
-        request: req,
-        params: {},
-        adminSite: site,
-      });
-      const html = await res.text();
-      assertStringIncludes(html, "Test Admin");
-    } finally {
-      if (original) Deno.env.set("SECRET_KEY", original);
-    }
+    const site = makeSite();
+    const req = makeRequest("/admin/", await makeValidToken());
+    const res = await renderDashboard({
+      request: req,
+      params: {},
+      adminSite: site,
+      settings: TEST_SETTINGS,
+    });
+    const html = await res.text();
+    assertStringIncludes(html, "Test Admin");
   },
 });
 
 Deno.test({
   name: "renderDashboard: HTML contains 'Site administration' heading",
   async fn() {
-    const original = Deno.env.get("SECRET_KEY");
-    if (original) Deno.env.delete("SECRET_KEY");
-
-    try {
-      const site = makeSite();
-      const req = makeRequest("/admin/", makeValidToken());
-      const res = await renderDashboard({
-        request: req,
-        params: {},
-        adminSite: site,
-      });
-      const html = await res.text();
-      assertStringIncludes(html, "Site administration");
-    } finally {
-      if (original) Deno.env.set("SECRET_KEY", original);
-    }
+    const site = makeSite();
+    const req = makeRequest("/admin/", await makeValidToken());
+    const res = await renderDashboard({
+      request: req,
+      params: {},
+      adminSite: site,
+      settings: TEST_SETTINGS,
+    });
+    const html = await res.text();
+    assertStringIncludes(html, "Site administration");
   },
 });
 
 Deno.test({
   name: "renderDashboard: HTML contains user email in header",
   async fn() {
-    const original = Deno.env.get("SECRET_KEY");
-    if (original) Deno.env.delete("SECRET_KEY");
-
-    try {
-      const site = makeSite();
-      const req = makeRequest("/admin/", makeValidToken());
-      const res = await renderDashboard({
-        request: req,
-        params: {},
-        adminSite: site,
-      });
-      const html = await res.text();
-      assertStringIncludes(html, "admin@example.com");
-    } finally {
-      if (original) Deno.env.set("SECRET_KEY", original);
-    }
+    const site = makeSite();
+    const req = makeRequest("/admin/", await makeValidToken());
+    const res = await renderDashboard({
+      request: req,
+      params: {},
+      adminSite: site,
+      settings: TEST_SETTINGS,
+    });
+    const html = await res.text();
+    assertStringIncludes(html, "admin@example.com");
   },
 });
 
 Deno.test({
   name: "renderDashboard: HTML contains registered model links",
   async fn() {
-    const original = Deno.env.get("SECRET_KEY");
-    if (original) Deno.env.delete("SECRET_KEY");
+    const site = makeSite();
+    site.register(ArticleModel, ModelAdmin);
+    site.register(UserModel, ModelAdmin);
 
-    try {
-      const site = makeSite();
-      site.register(ArticleModel, ModelAdmin);
-      site.register(UserModel, ModelAdmin);
-
-      const req = makeRequest("/admin/", makeValidToken());
-      const res = await renderDashboard({
-        request: req,
-        params: {},
-        adminSite: site,
-      });
-      const html = await res.text();
-      assertStringIncludes(html, "/admin/articlemodel/");
-      assertStringIncludes(html, "/admin/usermodel/");
-    } finally {
-      if (original) Deno.env.set("SECRET_KEY", original);
-    }
+    const req = makeRequest("/admin/", await makeValidToken());
+    const res = await renderDashboard({
+      request: req,
+      params: {},
+      adminSite: site,
+      settings: TEST_SETTINGS,
+    });
+    const html = await res.text();
+    assertStringIncludes(html, "/admin/articlemodel/");
+    assertStringIncludes(html, "/admin/usermodel/");
   },
 });
 
 Deno.test({
   name: "renderDashboard: HTML contains logout link",
   async fn() {
-    const original = Deno.env.get("SECRET_KEY");
-    if (original) Deno.env.delete("SECRET_KEY");
-
-    try {
-      const site = makeSite();
-      const req = makeRequest("/admin/", makeValidToken());
-      const res = await renderDashboard({
-        request: req,
-        params: {},
-        adminSite: site,
-      });
-      const html = await res.text();
-      assertStringIncludes(html, "/admin/logout/");
-    } finally {
-      if (original) Deno.env.set("SECRET_KEY", original);
-    }
+    const site = makeSite();
+    const req = makeRequest("/admin/", await makeValidToken());
+    const res = await renderDashboard({
+      request: req,
+      params: {},
+      adminSite: site,
+      settings: TEST_SETTINGS,
+    });
+    const html = await res.text();
+    assertStringIncludes(html, "/admin/logout/");
   },
 });
 
 Deno.test({
   name: "renderDashboard: HTML includes HTMX script tag",
   async fn() {
-    const original = Deno.env.get("SECRET_KEY");
-    if (original) Deno.env.delete("SECRET_KEY");
-
-    try {
-      const site = makeSite();
-      const req = makeRequest("/admin/", makeValidToken());
-      const res = await renderDashboard({
-        request: req,
-        params: {},
-        adminSite: site,
-      });
-      const html = await res.text();
-      assertStringIncludes(html, "/admin/static/js/htmx.min.js");
-      assertEquals(html.includes("unpkg.com"), false);
-      assertStringIncludes(html, "admin.js");
-    } finally {
-      if (original) Deno.env.set("SECRET_KEY", original);
-    }
+    const site = makeSite();
+    const req = makeRequest("/admin/", await makeValidToken());
+    const res = await renderDashboard({
+      request: req,
+      params: {},
+      adminSite: site,
+      settings: TEST_SETTINGS,
+    });
+    const html = await res.text();
+    assertStringIncludes(html, "/admin/static/js/htmx.min.js");
+    assertEquals(html.includes("unpkg.com"), false);
+    assertStringIncludes(html, "admin.js");
   },
 });
 
 Deno.test({
   name: "renderDashboard: shows 'No models registered' when site is empty",
   async fn() {
-    const original = Deno.env.get("SECRET_KEY");
-    if (original) Deno.env.delete("SECRET_KEY");
-
-    try {
-      const site = makeSite();
-      const req = makeRequest("/admin/", makeValidToken());
-      const res = await renderDashboard({
-        request: req,
-        params: {},
-        adminSite: site,
-      });
-      const html = await res.text();
-      assertStringIncludes(html, "No models registered");
-    } finally {
-      if (original) Deno.env.set("SECRET_KEY", original);
-    }
+    const site = makeSite();
+    const req = makeRequest("/admin/", await makeValidToken());
+    const res = await renderDashboard({
+      request: req,
+      params: {},
+      adminSite: site,
+      settings: TEST_SETTINGS,
+    });
+    const html = await res.text();
+    assertStringIncludes(html, "No models registered");
   },
 });

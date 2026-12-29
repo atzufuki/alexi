@@ -699,7 +699,7 @@ export async function renderChangeForm(
     : undefined;
 
   // --- Auth guard (requires valid @alexi/core/auth user + isAdmin === true) ---
-  const access = await requireAdminAuth(request, urlPrefix, settings);
+  const access = await requireAdminAuth(request, urlPrefix, settings, backend);
   if (!access.allowed) {
     return access.response;
   }
@@ -1183,7 +1183,7 @@ export async function renderInlineRow(
     ? settings.MEDIA_URL
     : undefined;
 
-  const access = await requireAdminAuth(request, urlPrefix, settings);
+  const access = await requireAdminAuth(request, urlPrefix, settings, backend);
   if (!access.allowed) {
     return access.response;
   }

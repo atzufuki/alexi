@@ -9,6 +9,7 @@
  */
 
 import type { AdminSite } from "../site.ts";
+import type { DatabaseBackend } from "../../db/mod.ts";
 import {
   buildNavItems,
   normalizeAdminPrefix,
@@ -24,7 +25,9 @@ export interface DashboardViewContext {
   request: Request;
   params: Record<string, string>;
   adminSite: AdminSite;
-  /** Optional settings — used for SECRET_KEY when verifying JWT */
+  /** Optional database backend — used for live AUTH_USER_MODEL checks */
+  backend?: DatabaseBackend;
+  /** Optional settings — used for SECRET_KEY and AUTH_USER_MODEL when verifying JWT */
   settings?: Record<string, unknown>;
 }
 
@@ -42,11 +45,11 @@ export interface DashboardViewContext {
 export async function renderDashboard(
   context: DashboardViewContext,
 ): Promise<Response> {
-  const { request, adminSite, settings } = context;
+  const { request, adminSite, backend, settings } = context;
   const urlPrefix = normalizeAdminPrefix(adminSite.urlPrefix);
 
-  // --- Auth guard (requires valid @alexi/core/auth user + isAdmin === true) ---
-  const access = await requireAdminAuth(request, urlPrefix, settings);
+  // --- Auth guard (requires valid @alexi/core/auth user + isActive + isAdmin === true) ---
+  const access = await requireAdminAuth(request, urlPrefix, settings, backend);
   if (!access.allowed) {
     return access.response;
   }

@@ -9,7 +9,8 @@
 
 import { reset } from "../../db/mod.ts";
 import { DenoKVBackend } from "../../db/backends/denokv/mod.ts";
-import { setup } from "../../mod.ts";
+import { configureSettings, resetSettings, setup } from "../../mod.ts";
+import { signJWT } from "../../auth/jwt.ts";
 import {
   AutoField,
   CharField,
@@ -103,6 +104,8 @@ export interface AdminE2EServer {
 // Start server
 // =============================================================================
 
+export const ADMIN_E2E_SECRET = "admin-e2e-test-secret-key";
+
 /**
  * Start an in-process admin server for E2E tests.
  *
@@ -111,10 +114,11 @@ export interface AdminE2EServer {
 export async function startAdminE2EServer(
   port = 9300,
 ): Promise<AdminE2EServer> {
-  // Setup database
+  // Setup database & signing secret
   const backend = new DenoKVBackend({ name: "admin_e2e", path: ":memory:" });
   await backend.connect();
   await setup({ DATABASES: { default: backend } });
+  configureSettings({ SECRET_KEY: ADMIN_E2E_SECRET });
 
   // Setup admin site
   const adminSite = new AdminSite({
@@ -125,7 +129,9 @@ export async function startAdminE2EServer(
   adminSite.register(PostModel, PostAdmin);
 
   // Build router
-  const router = new AdminRouter(adminSite, backend);
+  const router = new AdminRouter(adminSite, backend, {
+    SECRET_KEY: ADMIN_E2E_SECRET,
+  });
 
   // Start server
   const controller = new AbortController();
@@ -141,6 +147,7 @@ export async function startAdminE2EServer(
     async stop() {
       controller.abort();
       await server.finished;
+      resetSettings();
       await reset();
       await backend.disconnect();
     },
@@ -148,26 +155,20 @@ export async function startAdminE2EServer(
 }
 
 // =============================================================================
-// JWT helper (unsigned dev token — works when SECRET_KEY is not set)
+// JWT helper (signed HS256 token)
 // =============================================================================
 
-export function makeAdminToken(): string {
+export async function makeAdminToken(): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
-  const payload = {
-    userId: 1,
-    email: "admin@example.com",
-    isAdmin: true,
-    iat: now,
-    exp: now + 3600,
-  };
-  const encode = (obj: Record<string, unknown>) => {
-    const json = JSON.stringify(obj);
-    return btoa(json).replace(/\+/g, "-").replace(/\//g, "_").replace(
-      /=+$/,
-      "",
-    );
-  };
-  const header = encode({ alg: "none", typ: "JWT" });
-  const body = encode(payload);
-  return `${header}.${body}.`;
+  return await signJWT(
+    {
+      userId: 1,
+      email: "admin@example.com",
+      isAdmin: true,
+      tokenType: "access",
+      iat: now,
+      exp: now + 3600,
+    },
+    ADMIN_E2E_SECRET,
+  );
 }

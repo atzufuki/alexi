@@ -23,7 +23,10 @@ export type { ViewSetContext } from "../viewsets/viewset.ts";
 export type AuthenticatedUser = {
   id: number | string;
   email?: string;
+  isActive?: boolean;
   isAdmin?: boolean;
+  isStaff?: boolean;
+  isSuperuser?: boolean;
   [key: string]: unknown;
 };
 
@@ -144,6 +147,8 @@ export class JWTAuthentication extends BaseAuthentication {
       ) {
         return null;
       }
+
+      if (payload.isActive === false) return null;
 
       const userId = payload.userId ?? payload.sub;
       if (userId == null) return null;

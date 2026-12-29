@@ -79,9 +79,6 @@ describe("Admin Panel E2E Tests", {
   // ---------------------------------------------------------------------------
 
   beforeAll(async () => {
-    // Ensure no SECRET_KEY is set so unsigned tokens are accepted
-    Deno.env.delete("SECRET_KEY");
-
     console.log("[e2e:admin] Starting admin E2E test suite...");
     server = await startAdminE2EServer(PORT);
     console.log(`[e2e:admin] Server started on port ${PORT}`);
@@ -122,7 +119,7 @@ describe("Admin Panel E2E Tests", {
   // ---------------------------------------------------------------------------
 
   async function withAdminToken(p: Page): Promise<void> {
-    const token = makeAdminToken();
+    const token = await makeAdminToken();
     await p.context().addCookies([
       {
         name: "adminToken",

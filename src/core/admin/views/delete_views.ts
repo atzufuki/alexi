@@ -129,7 +129,7 @@ export async function renderDeleteConfirmation(
   const urlPrefix = normalizeAdminPrefix(adminSite.urlPrefix);
 
   // --- Auth guard (requires valid @alexi/core/auth user + isAdmin === true) ---
-  const access = await requireAdminAuth(request, urlPrefix, settings);
+  const access = await requireAdminAuth(request, urlPrefix, settings, backend);
   if (!access.allowed) {
     return access.response;
   }

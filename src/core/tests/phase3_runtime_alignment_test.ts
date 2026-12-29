@@ -719,21 +719,28 @@ Deno.test("Phase 3 RequestContext: unified WeakMap shared by core/http and auth;
     ],
   });
 
-  const { accessToken } = await createTokenPair(42, "orm@example.com", true);
-  const req = new Request("http://localhost/secret/", {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  setRequestContext(req, { traceId: "trace-123" });
+  const origSecret = Deno.env.get("SECRET_KEY");
+  Deno.env.set("SECRET_KEY", "phase3-runtime-alignment-secret");
+  try {
+    const { accessToken } = await createTokenPair(42, "orm@example.com", true);
+    const req = new Request("http://localhost/secret/", {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    setRequestContext(req, { traceId: "trace-123" });
 
-  const res = await app.handler(req);
-  assertEquals(res.status, 200);
-  // ORM instance was NOT clobbered by loginRequired / permissionRequired!
-  assertEquals(seenRequestUser, ormInstance);
-  assertInstanceOf(seenRequestUser, FakeOrmUser);
-  assertEquals(seenUserInstance, ormInstance);
-  // Unified WeakMap: core/http getRequestContext and auth getRequestUser return same user
-  assertEquals(seenCtxUser, seenGetRequestUser);
-  assertEquals(getRequestContext(req).traceId, "trace-123");
+    const res = await app.handler(req);
+    assertEquals(res.status, 200);
+    // ORM instance was NOT clobbered by loginRequired / permissionRequired!
+    assertEquals(seenRequestUser, ormInstance);
+    assertInstanceOf(seenRequestUser, FakeOrmUser);
+    assertEquals(seenUserInstance, ormInstance);
+    // Unified WeakMap: core/http getRequestContext and auth getRequestUser return same user
+    assertEquals(seenCtxUser, seenGetRequestUser);
+    assertEquals(getRequestContext(req).traceId, "trace-123");
+  } finally {
+    if (origSecret === undefined) Deno.env.delete("SECRET_KEY");
+    else Deno.env.set("SECRET_KEY", origSecret);
+  }
 });
 
 Deno.test("Phase 3 SecurityMiddleware: validates ALLOWED_HOSTS and applies security headers", async () => {

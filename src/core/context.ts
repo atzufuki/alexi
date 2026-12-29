@@ -38,8 +38,14 @@ export interface RequestContextUser {
   userId?: number | string;
   /** User email address. */
   email?: string;
+  /** Whether this user account is active. */
+  isActive?: boolean;
   /** Whether this user has staff/admin privileges. */
   isAdmin?: boolean;
+  /** Whether this user has staff privileges. */
+  isStaff?: boolean;
+  /** Whether this user has superuser privileges. */
+  isSuperuser?: boolean;
   /** Additional JWT claims or user attributes. */
   [key: string]: unknown;
 }
@@ -65,6 +71,19 @@ export interface RequestContext {
    * `fromJWT`) when `AuthenticationMiddleware` is configured with `userModel`.
    */
   userInstance?: unknown;
+
+  /**
+   * Whether `AuthenticationMiddleware` has already evaluated bearer/session
+   * authentication for this request.
+   */
+  authChecked?: boolean;
+
+  /**
+   * Whether `AuthenticationMiddleware` explicitly rejected the request's
+   * credentials (e.g. inactive/deleted ORM user or invalid bearer token) so
+   * downstream decorators and admin guards do not re-accept the raw token.
+   */
+  authRejected?: boolean;
 
   /**
    * The active per-request {@link Session} attached by `SessionMiddleware`.

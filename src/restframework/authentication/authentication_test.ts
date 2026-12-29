@@ -180,27 +180,26 @@ Deno.test({
 });
 
 // ============================================================================
-// JWTAuthentication: Unsigned tokens (no secretKey)
+// JWTAuthentication: Unsigned tokens are ALWAYS rejected
 // ============================================================================
 
+const TEST_SECRET = "drf-jwt-auth-test-secret";
+
 Deno.test({
-  name: "JWTAuthentication: authenticates valid unsigned JWT when no secret",
+  name: "JWTAuthentication: rejects unsigned JWT even when secretKey is empty",
   async fn() {
     const token = createUnsignedJWT({
       userId: 7,
       email: "user@test.com",
-      isAdmin: false,
+      isAdmin: true,
     });
 
     const auth = new JWTAuthentication();
-    auth.secretKey = ""; // Explicitly no secret
+    auth.secretKey = "";
     const context = createContext({ authorizationHeader: `Bearer ${token}` });
     const user = await auth.authenticate(context);
 
-    assertNotEquals(user, null);
-    assertEquals(user?.id, 7);
-    assertEquals(user?.email, "user@test.com");
-    assertEquals(user?.isAdmin, false);
+    assertEquals(user, null);
   },
 });
 
@@ -219,16 +218,19 @@ Deno.test({
 });
 
 Deno.test({
-  name: "JWTAuthentication: returns null for expired unsigned token",
+  name: "JWTAuthentication: returns null for expired signed token",
   async fn() {
     const pastTimestamp = Math.floor(Date.now() / 1000) - 3600; // 1 hour ago
-    const token = createUnsignedJWT({
-      userId: 1,
-      exp: pastTimestamp,
-    });
+    const token = await createSignedJWT(
+      {
+        userId: 1,
+        exp: pastTimestamp,
+      },
+      TEST_SECRET,
+    );
 
     const auth = new JWTAuthentication();
-    auth.secretKey = "";
+    auth.secretKey = TEST_SECRET;
     const context = createContext({ authorizationHeader: `Bearer ${token}` });
     const user = await auth.authenticate(context);
 
@@ -239,10 +241,13 @@ Deno.test({
 Deno.test({
   name: "JWTAuthentication: returns null for token without userId",
   async fn() {
-    const token = createUnsignedJWT({ email: "user@test.com" });
+    const token = await createSignedJWT(
+      { email: "user@test.com" },
+      TEST_SECRET,
+    );
 
     const auth = new JWTAuthentication();
-    auth.secretKey = "";
+    auth.secretKey = TEST_SECRET;
     const context = createContext({ authorizationHeader: `Bearer ${token}` });
     const user = await auth.authenticate(context);
 
@@ -253,10 +258,13 @@ Deno.test({
 Deno.test({
   name: "JWTAuthentication: supports sub claim as userId fallback",
   async fn() {
-    const token = createUnsignedJWT({ sub: "123", email: "user@test.com" });
+    const token = await createSignedJWT(
+      { sub: "123", email: "user@test.com" },
+      TEST_SECRET,
+    );
 
     const auth = new JWTAuthentication();
-    auth.secretKey = "";
+    auth.secretKey = TEST_SECRET;
     const context = createContext({ authorizationHeader: `Bearer ${token}` });
     const user = await auth.authenticate(context);
 
@@ -268,23 +276,32 @@ Deno.test({
 Deno.test({
   name: "JWTAuthentication: sets isAdmin correctly",
   async fn() {
-    const adminToken = createUnsignedJWT({
-      userId: 1,
-      email: "admin@test.com",
-      isAdmin: true,
-    });
-    const userToken = createUnsignedJWT({
-      userId: 2,
-      email: "user@test.com",
-      isAdmin: false,
-    });
-    const noAdminToken = createUnsignedJWT({
-      userId: 3,
-      email: "nofield@test.com",
-    });
+    const adminToken = await createSignedJWT(
+      {
+        userId: 1,
+        email: "admin@test.com",
+        isAdmin: true,
+      },
+      TEST_SECRET,
+    );
+    const userToken = await createSignedJWT(
+      {
+        userId: 2,
+        email: "user@test.com",
+        isAdmin: false,
+      },
+      TEST_SECRET,
+    );
+    const noAdminToken = await createSignedJWT(
+      {
+        userId: 3,
+        email: "nofield@test.com",
+      },
+      TEST_SECRET,
+    );
 
     const auth = new JWTAuthentication();
-    auth.secretKey = "";
+    auth.secretKey = TEST_SECRET;
 
     const adminContext = createContext({
       authorizationHeader: `Bearer ${adminToken}`,
@@ -373,14 +390,17 @@ Deno.test({
 Deno.test({
   name: "ViewSet.performAuthentication: populates context.user on success",
   async fn() {
-    const token = createUnsignedJWT({
-      userId: 99,
-      email: "viewset@test.com",
-      isAdmin: false,
-    });
+    const token = await createSignedJWT(
+      {
+        userId: 99,
+        email: "viewset@test.com",
+        isAdmin: false,
+      },
+      TEST_SECRET,
+    );
 
     class TestAuth extends JWTAuthentication {
-      override secretKey = "";
+      override secretKey = TEST_SECRET;
     }
 
     class TestViewSet extends ViewSet {
@@ -527,10 +547,13 @@ Deno.test({
 Deno.test({
   name: "asView: returns 200 when valid JWT provided with IsAuthenticated",
   async fn() {
-    const token = createUnsignedJWT({ userId: 1, email: "test@test.com" });
+    const token = await createSignedJWT(
+      { userId: 1, email: "test@test.com" },
+      TEST_SECRET,
+    );
 
     class TestAuth extends JWTAuthentication {
-      override secretKey = "";
+      override secretKey = TEST_SECRET;
     }
 
     const { IsAuthenticated } = await import("../permissions/permission.ts");
@@ -559,14 +582,17 @@ Deno.test({
 Deno.test({
   name: "asView: context.user available in action after authentication",
   async fn() {
-    const token = createUnsignedJWT({
-      userId: 42,
-      email: "me@test.com",
-      isAdmin: false,
-    });
+    const token = await createSignedJWT(
+      {
+        userId: 42,
+        email: "me@test.com",
+        isAdmin: false,
+      },
+      TEST_SECRET,
+    );
 
     class TestAuth extends JWTAuthentication {
-      override secretKey = "";
+      override secretKey = TEST_SECRET;
     }
 
     let capturedUserId: unknown = undefined;

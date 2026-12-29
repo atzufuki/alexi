@@ -18,8 +18,21 @@ import { assertEquals, assertStringIncludes } from "jsr:@std/assert@1";
 import { AutoField, CharField, Manager, Model, reset } from "../../db/mod.ts";
 import { FileField, ImageField } from "../../db/fields/mod.ts";
 import { DenoKVBackend } from "../../db/backends/denokv/mod.ts";
-import { setup } from "../../mod.ts";
-import { createTokenPair, signJWT } from "../../auth/jwt.ts";
+import {
+  Application,
+  configureSettings,
+  resetSettings,
+  setup,
+} from "../../mod.ts";
+import { include, path } from "../../urls/mod.ts";
+import {
+  AbstractUser,
+  AuthenticationMiddleware,
+  createTokenPair,
+  getRequestUser,
+  loginRequired,
+} from "../../auth/mod.ts";
+import { signJWT } from "../../auth/jwt.ts";
 import { AdminSite } from "../site.ts";
 import { ModelAdmin } from "../model_admin.ts";
 import { getDisplayValue, getFieldInfo } from "../introspection.ts";
@@ -588,4 +601,222 @@ Deno.test("getDisplayValue: HTML-escapes FileField and ImageField values and blo
   const jsUrlImg = getDisplayValue(imgInfo, "javascript:alert(1)");
   assertEquals(jsUrlImg.includes("<img "), false);
   assertEquals(jsUrlImg.includes("<a "), false);
+});
+
+// =============================================================================
+// 6. Live DB isActive / isAdmin revocation enforcement (#540)
+// =============================================================================
+
+class LiveAdminUser extends AbstractUser {
+  static objects = new Manager(LiveAdminUser);
+  static override meta = {
+    dbTable: "sec_live_admin_users",
+    verboseName: "Live Admin User",
+    verboseNamePlural: "Live Admin Users",
+  };
+}
+
+Deno.test("Live privilege revocation (#540): revoking isAdmin or isActive in DB immediately denies access on existing signed JWT (AuthenticationMiddleware + Admin)", async () => {
+  const backend = await makeBackend();
+  configureSettings({ SECRET_KEY: SECRET });
+  try {
+    const user = await LiveAdminUser.objects.create({
+      email: "live-admin@example.com",
+      password: "hash",
+      isAdmin: true,
+      isActive: true,
+    });
+    const userId = user.id.get()!;
+
+    // Issue a valid signed JWT while user is an active admin
+    const { accessToken } = await createTokenPair(
+      userId,
+      "live-admin@example.com",
+      true,
+      SECRET,
+    );
+
+    const site = new AdminSite({ title: "Live Admin", urlPrefix: "/admin" });
+    site.register(SecArticle, ModelAdmin);
+
+    const app = new Application({
+      urls: [
+        path("admin/", include(site.urls)),
+        path(
+          "api/me/",
+          loginRequired(async (req) => {
+            const u = getRequestUser(req)!;
+            return Response.json({
+              id: u.id,
+              isAdmin: u.isAdmin,
+              isActive: u.isActive,
+            });
+          }),
+        ),
+      ],
+      middleware: [
+        AuthenticationMiddleware.configure({ userModel: LiveAdminUser }),
+      ],
+    });
+
+    const authHeaders = { Authorization: `Bearer ${accessToken}` };
+
+    // 1. Active admin -> 200 on admin dashboard and protected API
+    const okDash = await app.handler(
+      new Request("http://localhost/admin/", { headers: authHeaders }),
+    );
+    assertEquals(okDash.status, 200);
+
+    // 2. Revoke isAdmin in DB -> same JWT immediately gets 403 on admin,
+    //    and getRequestUser(req).isAdmin reflects live false
+    await LiveAdminUser.objects.filter({ id: userId }).update({
+      isAdmin: false,
+    });
+
+    const revokedDash = await app.handler(
+      new Request("http://localhost/admin/", { headers: authHeaders }),
+    );
+    assertEquals(revokedDash.status, 403);
+
+    const meAfterRevoke = await app.handler(
+      new Request("http://localhost/api/me/", { headers: authHeaders }),
+    );
+    assertEquals(meAfterRevoke.status, 200);
+    assertEquals(await meAfterRevoke.json(), {
+      id: userId,
+      isAdmin: false,
+      isActive: true,
+    });
+
+    // 3. Restore isAdmin=true, deactivate user (isActive=false) -> same JWT
+    //    immediately denied everywhere (302 on admin, 401 on loginRequired)
+    await LiveAdminUser.objects.filter({ id: userId }).update({
+      isAdmin: true,
+      isActive: false,
+    });
+
+    const inactiveDash = await app.handler(
+      new Request("http://localhost/admin/", { headers: authHeaders }),
+    );
+    assertEquals(inactiveDash.status, 302);
+    assertEquals(inactiveDash.headers.get("Location"), "/admin/login/");
+
+    const inactiveApi = await app.handler(
+      new Request("http://localhost/api/me/", { headers: authHeaders }),
+    );
+    assertEquals(inactiveApi.status, 401);
+
+    // 4. Delete user from DB -> same JWT immediately denied
+    await LiveAdminUser.objects.filter({ id: userId }).delete();
+
+    const deletedDash = await app.handler(
+      new Request("http://localhost/admin/", { headers: authHeaders }),
+    );
+    assertEquals(deletedDash.status, 302);
+    assertEquals(deletedDash.headers.get("Location"), "/admin/login/");
+  } finally {
+    resetSettings();
+    await teardownBackend(backend);
+  }
+});
+
+Deno.test("Live privilege revocation (#540): adminToken cookie & verifyAdminToken enforce live isActive/isAdmin via AUTH_USER_MODEL", async () => {
+  const backend = await makeBackend();
+  try {
+    const user = await LiveAdminUser.objects.create({
+      email: "cookie-admin@example.com",
+      password: "hash",
+      isAdmin: true,
+      isActive: true,
+    });
+    const userId = user.id.get()!;
+
+    const { accessToken } = await createTokenPair(
+      userId,
+      "cookie-admin@example.com",
+      true,
+      SECRET,
+    );
+
+    const site = new AdminSite({ title: "Cookie Admin", urlPrefix: "/admin" });
+    site.register(SecArticle, ModelAdmin);
+    const settings = { SECRET_KEY: SECRET, AUTH_USER_MODEL: LiveAdminUser };
+
+    // 1. Active admin with adminToken cookie -> allowed
+    const okReq = new Request("http://localhost/admin/", {
+      headers: { Cookie: `adminToken=${accessToken}` },
+    });
+    const okGuard = await verifyAdminToken(okReq, settings, backend);
+    assertEquals(okGuard.authenticated, true);
+    assertEquals(okGuard.isAdmin, true);
+
+    const okDash = await renderDashboard({
+      request: new Request("http://localhost/admin/", {
+        headers: { Cookie: `adminToken=${accessToken}` },
+      }),
+      params: {},
+      adminSite: site,
+      backend,
+      settings,
+    });
+    assertEquals(okDash.status, 200);
+
+    // 2. Revoke isAdmin in DB -> same cookie immediately gets 403 Forbidden
+    await LiveAdminUser.objects.filter({ id: userId }).update({
+      isAdmin: false,
+    });
+
+    const revokedGuard = await verifyAdminToken(
+      new Request("http://localhost/admin/", {
+        headers: { Cookie: `adminToken=${accessToken}` },
+      }),
+      settings,
+      backend,
+    );
+    assertEquals(revokedGuard.authenticated, true);
+    assertEquals(revokedGuard.isAdmin, false);
+
+    const revokedDash = await renderDashboard({
+      request: new Request("http://localhost/admin/", {
+        headers: { Cookie: `adminToken=${accessToken}` },
+      }),
+      params: {},
+      adminSite: site,
+      backend,
+      settings,
+    });
+    assertEquals(revokedDash.status, 403);
+
+    // 3. Deactivate user (isActive=false) -> same cookie immediately gets 302 redirect
+    await LiveAdminUser.objects.filter({ id: userId }).update({
+      isAdmin: true,
+      isActive: false,
+    });
+
+    const inactiveGuard = await verifyAdminToken(
+      new Request("http://localhost/admin/", {
+        headers: { Cookie: `adminToken=${accessToken}` },
+      }),
+      settings,
+      backend,
+    );
+    assertEquals(inactiveGuard.authenticated, false);
+
+    const inactiveList = await renderChangeList(
+      {
+        request: new Request("http://localhost/admin/secarticle/", {
+          headers: { Cookie: `adminToken=${accessToken}` },
+        }),
+        params: {},
+        adminSite: site,
+        backend,
+        settings,
+      },
+      "secarticle",
+    );
+    assertEquals(inactiveList.status, 302);
+    assertEquals(inactiveList.headers.get("Location"), "/admin/login/");
+  } finally {
+    await teardownBackend(backend);
+  }
 });
