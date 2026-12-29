@@ -13,6 +13,7 @@ import {
   type AtomicOptions,
   bindTransaction,
   getActiveTransaction,
+  isStartingAtomicTransaction,
   registerOnCommit,
   resolveTransactionForBackend,
   runAtomic,
@@ -378,6 +379,19 @@ export abstract class DatabaseBackend {
       transaction,
       "database operation",
     );
+  }
+
+  /**
+   * Whether `atomic()` is currently invoking {@link beginTransaction} on this
+   * backend.
+   *
+   * Single-connection backends (such as SQLite) can check this synchronously at
+   * the start of `beginTransaction()` to distinguish `atomic()`-managed
+   * transactions (which isolate standalone operations) from direct manual
+   * `beginTransaction()` calls.
+   */
+  protected isStartingAtomicTransaction(): boolean {
+    return isStartingAtomicTransaction(this);
   }
 
   /**

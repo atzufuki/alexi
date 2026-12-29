@@ -151,6 +151,30 @@ const _activeTransactions = new WeakMap<Transaction, ActiveTransactionEntry>();
 // Tracks transaction-scoped backend proxies created via `bindTransaction()`.
 const _boundBackends = new WeakMap<DatabaseBackend, BoundBackendEntry>();
 
+// Tracks backends whose `beginTransaction()` is synchronously being invoked by
+// `runAtomic()`, allowing single-connection backends (such as SQLite) to
+// distinguish `atomic()`-managed transactions from direct manual calls.
+const _startingAtomicBackends = new WeakSet<DatabaseBackend>();
+
+/**
+ * Return `true` when `runAtomic()` is synchronously invoking
+ * `beginTransaction()` on `backend`.
+ *
+ * @internal
+ */
+export function isStartingAtomicTransaction(backend: DatabaseBackend): boolean {
+  return _startingAtomicBackends.has(unwrapTransactionBackend(backend));
+}
+
+function beginAtomicTransaction(root: DatabaseBackend): Promise<Transaction> {
+  _startingAtomicBackends.add(root);
+  try {
+    return root.beginTransaction();
+  } finally {
+    _startingAtomicBackends.delete(root);
+  }
+}
+
 function ensureAsyncStorage(): Promise<AsyncStorageLike<ContextMap> | null> {
   if (_txStorageInitialized) {
     return Promise.resolve(_nativeStorage);
@@ -566,7 +590,7 @@ export async function runAtomic<R>(
       return await executeNestedAtomic(existingCtx, fn, useSavepoint);
     }
 
-    const transaction = await root.beginTransaction();
+    const transaction = await beginAtomicTransaction(root);
     const ctx: TransactionContext = {
       transaction,
       savepointCounter: 0,
@@ -643,7 +667,7 @@ export async function runAtomic<R>(
   let ctx: TransactionContext;
   let result: R;
   try {
-    transaction = await root.beginTransaction();
+    transaction = await beginAtomicTransaction(root);
     ctx = {
       transaction,
       savepointCounter: 0,

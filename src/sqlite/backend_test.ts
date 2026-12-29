@@ -19,6 +19,7 @@ import {
   assertRejects,
 } from "jsr:@std/assert@1";
 import {
+  atomic,
   AutoField,
   BooleanField,
   CharField,
@@ -29,8 +30,11 @@ import {
   Model,
   OnDelete,
   TextField,
+  TransactionContextError,
 } from "@alexi/core/db";
+import type { Transaction } from "@alexi/core/db";
 import { registerBackend, reset } from "@alexi/core/db/setup";
+import { _setAsyncStorageLoaderForTesting } from "../core/db/transaction.ts";
 import { SQLiteBackend } from "./backend.ts";
 import { SQLiteSchemaEditor } from "./schema_editor.ts";
 import {
@@ -494,6 +498,534 @@ Deno.test({
         await backend.disconnect();
       }
     });
+
+    await t.step(
+      "atomic() with AsyncLocalStorage: standalone read/insert/update/delete/executeRaw wait until transaction finishes without deadlocking in-tx or nested savepoints (issue #561)",
+      async () => {
+        const backend = await createBackend();
+
+        try {
+          const seeded = await SqliteTestArticle.objects.create({
+            title: "Seeded",
+            views: 1,
+          });
+          const toUpdate = await SqliteTestArticle.objects.create({
+            title: "BeforeUpdate",
+            views: 2,
+          });
+          const toDelete = await SqliteTestArticle.objects.create({
+            title: "ToDelete",
+            views: 3,
+          });
+
+          let txEntered!: () => void;
+          const txStarted = new Promise<void>((r) => {
+            txEntered = r;
+          });
+          let releaseTx!: () => void;
+          const txGate = new Promise<void>((r) => {
+            releaseTx = r;
+          });
+
+          const txTask = backend.atomic(async () => {
+            await SqliteTestArticle.objects.create({
+              title: "TxUncommitted",
+              views: 100,
+            });
+
+            // Nested savepoint that rolls back must not deadlock or abort outer tx
+            await assertRejects(
+              async () => {
+                await backend.atomic(async () => {
+                  await SqliteTestArticle.objects.create({
+                    title: "TxInnerRolledBack",
+                    views: 101,
+                  });
+                  throw new Error("inner rollback");
+                });
+              },
+              Error,
+              "inner rollback",
+            );
+
+            // Nested savepoint that succeeds stays in outer tx until outer rollback
+            await backend.atomic(async () => {
+              await SqliteTestArticle.objects.create({
+                title: "TxInnerKept",
+                views: 102,
+              });
+            });
+
+            txEntered();
+            await txGate;
+
+            // After standalone operations are queued, in-tx operations must
+            // still execute immediately without deadlocking and see tx writes.
+            const inTxTitles = (
+              await SqliteTestArticle.objects.all().orderBy("id").fetch()
+            ).array().map((a) => a.title.get());
+            assertEquals(inTxTitles, [
+              "Seeded",
+              "BeforeUpdate",
+              "ToDelete",
+              "TxUncommitted",
+              "TxInnerKept",
+            ]);
+
+            const rawInTx = await backend.executeRaw<{ title: string }>(
+              'SELECT title FROM "test_articles" WHERE title = ?',
+              ["TxUncommitted"],
+            );
+            assertEquals(rawInTx.length, 1);
+
+            throw new Error("outer rollback");
+          });
+
+          await txStarted;
+
+          // Launch unrelated standalone operations concurrently outside txTask's ALS context
+          let readSettled = false;
+          let rawReadSettled = false;
+          let insertSettled = false;
+          let updateSettled = false;
+          let deleteSettled = false;
+          let bulkInsertSettled = false;
+
+          const standaloneRead = SqliteTestArticle.objects.all().orderBy("id")
+            .fetch().then((qs) => {
+              readSettled = true;
+              return qs.array().map((a) => a.title.get());
+            });
+
+          const standaloneRawRead = backend.executeRaw<{ title: string }>(
+            'SELECT title FROM "test_articles" ORDER BY id',
+          ).then((rows) => {
+            rawReadSettled = true;
+            return rows.map((r) => r.title);
+          });
+
+          const standaloneInsert = SqliteTestArticle.objects.create({
+            title: "StandaloneInserted",
+            views: 10,
+          }).then((a) => {
+            insertSettled = true;
+            return a;
+          });
+
+          const standaloneUpdate = SqliteTestArticle.objects
+            .filter({ id: toUpdate.id.get() })
+            .update({ title: "StandaloneUpdated" })
+            .then((n) => {
+              updateSettled = true;
+              return n;
+            });
+
+          const standaloneDelete = backend.deleteById(
+            "test_articles",
+            toDelete.id.get(),
+          ).then(() => {
+            deleteSettled = true;
+          });
+
+          const bulkArt = new SqliteTestArticle();
+          bulkArt.title.set("StandaloneBulk");
+          const standaloneBulkInsert = backend.bulkInsert([bulkArt]).then(
+            (rows) => {
+              bulkInsertSettled = true;
+              return rows;
+            },
+          );
+
+          // None of the standalone operations may execute while the active tx is open
+          await new Promise((r) => setTimeout(r, 15));
+          assertEquals(readSettled, false);
+          assertEquals(rawReadSettled, false);
+          assertEquals(insertSettled, false);
+          assertEquals(updateSettled, false);
+          assertEquals(deleteSettled, false);
+          assertEquals(bulkInsertSettled, false);
+
+          // Roll back the active transaction; queued standalone ops now run outside it
+          releaseTx();
+          await assertRejects(() => txTask, Error, "outer rollback");
+
+          const [readTitles, rawTitles, insertedRow, updatedCount] =
+            await Promise.all([
+              standaloneRead,
+              standaloneRawRead,
+              standaloneInsert,
+              standaloneUpdate,
+              standaloneDelete,
+              standaloneBulkInsert,
+            ]);
+
+          // 1. Standalone reads never observed uncommitted tx writes
+          assertEquals(readTitles, ["Seeded", "BeforeUpdate", "ToDelete"]);
+          assertEquals(rawTitles, ["Seeded", "BeforeUpdate", "ToDelete"]);
+          assertExists(insertedRow.id.get());
+          assertEquals(updatedCount, 1);
+
+          // 2. Standalone insert, update, delete, and bulkInsert survived tx rollback
+          const finalTitles = (
+            await SqliteTestArticle.objects.all().orderBy("id").fetch()
+          ).array().map((a) => a.title.get()).sort();
+          assertEquals(
+            finalTitles,
+            [
+              seeded.title.get(),
+              "StandaloneBulk",
+              "StandaloneInserted",
+              "StandaloneUpdated",
+            ].sort(),
+          );
+        } finally {
+          await teardownBackend(backend);
+        }
+      },
+    );
+
+    await t.step(
+      "atomic() without AsyncLocalStorage: standalone operations wait outside active tx while explicit tx / withTransaction(tx) / nested savepoints run without deadlocking (issue #561)",
+      async () => {
+        const backend = await createBackend();
+        _setAsyncStorageLoaderForTesting(() => Promise.resolve(null));
+
+        try {
+          const seeded = await SqliteTestArticle.objects.create({
+            title: "Seeded",
+            views: 1,
+          });
+          const toUpdate = await SqliteTestArticle.objects.create({
+            title: "BeforeUpdate",
+            views: 2,
+          });
+          const toDelete = await SqliteTestArticle.objects.create({
+            title: "ToDelete",
+            views: 3,
+          });
+
+          let txEntered!: () => void;
+          const txStarted = new Promise<void>((r) => {
+            txEntered = r;
+          });
+          let releaseTx!: () => void;
+          const txGate = new Promise<void>((r) => {
+            releaseTx = r;
+          });
+          let capturedTx!: Transaction;
+
+          const txTask = backend.atomic(async (tx) => {
+            capturedTx = tx;
+            const txDb = backend.withTransaction(tx);
+
+            await SqliteTestArticle.objects.using(txDb).create({
+              title: "TxUncommitted",
+              views: 100,
+            });
+
+            // Explicit nested savepoint via txDb.atomic() that rolls back
+            await assertRejects(
+              async () => {
+                await txDb.atomic(async (innerTx) => {
+                  await SqliteTestArticle.objects
+                    .using(backend, { transaction: innerTx })
+                    .create({ title: "TxInnerRolledBack", views: 101 });
+                  throw new Error("inner rollback no-als");
+                });
+              },
+              Error,
+              "inner rollback no-als",
+            );
+
+            // Explicit nested savepoint via atomic(..., { transaction: tx }) that succeeds
+            await atomic(
+              async (innerTx) => {
+                const innerBulk = new SqliteTestArticle();
+                innerBulk.title.set("TxInnerBulk");
+                await backend.bulkInsert([innerBulk], { transaction: innerTx });
+              },
+              { transaction: tx },
+            );
+
+            txEntered();
+            await txGate;
+
+            // Explicit tx operations must still execute immediately while standalone ops are queued
+            const rawInTx = await backend.executeRaw<{ title: string }>(
+              'SELECT title FROM "test_articles" ORDER BY id',
+              [],
+              { transaction: tx },
+            );
+            assertEquals(rawInTx.map((r) => r.title), [
+              "Seeded",
+              "BeforeUpdate",
+              "ToDelete",
+              "TxUncommitted",
+              "TxInnerBulk",
+            ]);
+
+            throw new Error("outer rollback no-als");
+          });
+
+          await txStarted;
+
+          // Unlinked concurrent atomic() without ALS still fails closed
+          await assertRejects(
+            () => backend.atomic(async () => {}),
+            TransactionContextError,
+          );
+
+          // Concurrent standalone operations on unbound backend must wait until tx finishes
+          let readSettled = false;
+          let rawReadSettled = false;
+          let insertSettled = false;
+          let updateSettled = false;
+          let deleteSettled = false;
+          let bulkInsertSettled = false;
+
+          const standaloneRead = SqliteTestArticle.objects.all().orderBy("id")
+            .fetch().then((qs) => {
+              readSettled = true;
+              return qs.array().map((a) => a.title.get());
+            });
+
+          const standaloneRawRead = backend.executeRaw<{ title: string }>(
+            'SELECT title FROM "test_articles" ORDER BY id',
+          ).then((rows) => {
+            rawReadSettled = true;
+            return rows.map((r) => r.title);
+          });
+
+          const standaloneInsert = SqliteTestArticle.objects.create({
+            title: "StandaloneInserted",
+            views: 10,
+          }).then((a) => {
+            insertSettled = true;
+            return a;
+          });
+
+          toUpdate.title.set("StandaloneUpdated");
+          const standaloneUpdate = backend.update(toUpdate).then(() => {
+            updateSettled = true;
+          });
+
+          const standaloneDelete = backend.delete(toDelete).then(() => {
+            deleteSettled = true;
+          });
+
+          const bulkArt = new SqliteTestArticle();
+          bulkArt.title.set("StandaloneBulk");
+          const standaloneBulkInsert = backend.bulkInsert([bulkArt]).then(
+            (rows) => {
+              bulkInsertSettled = true;
+              return rows;
+            },
+          );
+
+          await new Promise((r) => setTimeout(r, 15));
+          assertEquals(readSettled, false);
+          assertEquals(rawReadSettled, false);
+          assertEquals(insertSettled, false);
+          assertEquals(updateSettled, false);
+          assertEquals(deleteSettled, false);
+          assertEquals(bulkInsertSettled, false);
+
+          releaseTx();
+          await assertRejects(() => txTask, Error, "outer rollback no-als");
+
+          const [readTitles, rawTitles, insertedRow] = await Promise.all([
+            standaloneRead,
+            standaloneRawRead,
+            standaloneInsert,
+            standaloneUpdate,
+            standaloneDelete,
+            standaloneBulkInsert,
+          ]);
+
+          // 1. Standalone reads never observed uncommitted writes
+          assertEquals(readTitles, ["Seeded", "BeforeUpdate", "ToDelete"]);
+          assertEquals(rawTitles, ["Seeded", "BeforeUpdate", "ToDelete"]);
+          assertExists(insertedRow.id.get());
+
+          // 2. Standalone insert, update, delete, and bulkInsert survived rollback
+          const finalTitles = (
+            await SqliteTestArticle.objects.all().orderBy("id").fetch()
+          ).array().map((a) => a.title.get()).sort();
+          assertEquals(
+            finalTitles,
+            [
+              seeded.title.get(),
+              "StandaloneBulk",
+              "StandaloneInserted",
+              "StandaloneUpdated",
+            ].sort(),
+          );
+
+          // 3. Stale explicit transaction handle fails closed immediately
+          await assertRejects(
+            () =>
+              backend.executeRaw("SELECT 1", [], { transaction: capturedTx }),
+            TransactionContextError,
+          );
+        } finally {
+          _setAsyncStorageLoaderForTesting(null);
+          await teardownBackend(backend);
+        }
+      },
+    );
+
+    await t.step(
+      "atomic() with AsyncLocalStorage: concurrent transactions queue cleanly instead of failing with nested BEGIN (issue #561)",
+      async () => {
+        const backend = await createBackend();
+
+        try {
+          let txAEntered!: () => void;
+          const txAStarted = new Promise<void>((r) => {
+            txAEntered = r;
+          });
+          let releaseTxA!: () => void;
+          const txAGate = new Promise<void>((r) => {
+            releaseTxA = r;
+          });
+          let txBStarted = false;
+
+          const txA = backend.atomic(async () => {
+            await SqliteTestArticle.objects.create({ title: "FromTxA" });
+            txAEntered();
+            await txAGate;
+            throw new Error("rollback A");
+          });
+
+          await txAStarted;
+
+          const txB = backend.atomic(async () => {
+            txBStarted = true;
+            // Must not see uncommitted row from rolled-back txA
+            const seen = (await SqliteTestArticle.objects.all().fetch())
+              .array().map((a) => a.title.get());
+            assertEquals(seen, []);
+            await SqliteTestArticle.objects.create({ title: "FromTxB" });
+            return "ok-B";
+          });
+
+          await new Promise((r) => setTimeout(r, 15));
+          assertEquals(txBStarted, false);
+
+          releaseTxA();
+          await assertRejects(() => txA, Error, "rollback A");
+          assertEquals(await txB, "ok-B");
+
+          const finalTitles = (await SqliteTestArticle.objects.all().fetch())
+            .array().map((a) => a.title.get());
+          assertEquals(finalTitles, ["FromTxB"]);
+        } finally {
+          await teardownBackend(backend);
+        }
+      },
+    );
+
+    await t.step(
+      "copyForTest() preserves independent connection locking from original backend (issue #561)",
+      async () => {
+        const tmpDir = await Deno.makeTempDir();
+        const dbPath = `${tmpDir}/lock_isolation.db`;
+        const original = new SQLiteBackend({ path: dbPath });
+        await original.connect();
+        await original.executeRaw(`
+          CREATE TABLE IF NOT EXISTS "test_articles" (
+            "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+            "title" TEXT NOT NULL,
+            "content" TEXT,
+            "views" INTEGER DEFAULT 0,
+            "published" INTEGER DEFAULT 0,
+            "createdAt" TEXT
+          )
+        `);
+        const copy = await original.copyForTest();
+
+        try {
+          let origEntered!: () => void;
+          const origStarted = new Promise<void>((r) => {
+            origEntered = r;
+          });
+          let releaseOrig!: () => void;
+          const origGate = new Promise<void>((r) => {
+            releaseOrig = r;
+          });
+
+          const origTx = original.atomic(async () => {
+            await original.executeRaw(
+              'INSERT INTO "test_articles" ("title") VALUES (?)',
+              ["OrigUncommitted"],
+            );
+            origEntered();
+            await origGate;
+            throw new Error("rollback orig");
+          });
+
+          await origStarted;
+
+          // Operations and transactions on `copy` must complete immediately
+          // even while `original` holds an open atomic() transaction.
+          await copy.atomic(async () => {
+            await copy.executeRaw(
+              'INSERT INTO "test_articles" ("title") VALUES (?)',
+              ["CopyCommitted"],
+            );
+          });
+          const copyRows = await copy.executeRaw<{ title: string }>(
+            'SELECT title FROM "test_articles"',
+          );
+          assertEquals(copyRows.map((r) => r.title), ["CopyCommitted"]);
+
+          releaseOrig();
+          await assertRejects(() => origTx, Error, "rollback orig");
+
+          const origRows = await original.executeRaw<{ title: string }>(
+            'SELECT title FROM "test_articles"',
+          );
+          assertEquals(origRows, []);
+        } finally {
+          await copy.destroyTestCopy();
+          await original.disconnect();
+          await Deno.remove(tmpDir, { recursive: true });
+        }
+      },
+    );
+
+    await t.step(
+      "disconnect() rejects queued standalone waiters instead of hanging (issue #561)",
+      async () => {
+        const backend = await createBackend();
+
+        let txEntered!: () => void;
+        const txStarted = new Promise<void>((r) => {
+          txEntered = r;
+        });
+        let releaseTx!: () => void;
+        const txGate = new Promise<void>((r) => {
+          releaseTx = r;
+        });
+
+        const txTask = backend.atomic(async () => {
+          txEntered();
+          await txGate;
+        });
+
+        await txStarted;
+
+        const queuedRead = backend.executeRaw("SELECT 1");
+
+        await backend.disconnect();
+        await assertRejects(() => queuedRead, Error, "disconnected");
+
+        releaseTx();
+        // Commit fails because underlying db was closed, and txTask settles cleanly
+        await txTask.catch(() => {});
+        await reset();
+      },
+    );
 
     // ============================================================================
     // Schema Editor Tests
