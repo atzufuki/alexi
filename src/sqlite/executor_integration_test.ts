@@ -2203,3 +2203,183 @@ Deno.test({
     }
   },
 });
+
+Deno.test({
+  name:
+    "SQLite (fix #559): rebuild inside open transaction checks tables matching _cf_% / sqlite_% SQL wildcards and excludes only literal prefixes",
+  async fn() {
+    const backend = new SQLiteBackend({ path: ":memory:" });
+    await backend.connect();
+
+    const db = (backend as unknown as {
+      db: {
+        exec: (sql: string) => void;
+        prepare: (sql: string) => {
+          all: () => Array<Record<string, unknown>>;
+        };
+      };
+    }).db;
+
+    try {
+      const editor = backend.getMigrationSchemaEditor();
+      const cases: Array<{
+        action: "CASCADE" | "SET NULL" | "SET DEFAULT";
+        childTable: string;
+      }> = [
+        { action: "CASCADE", childTable: "acf_items" },
+        { action: "SET NULL", childTable: "xcf_orders" },
+        { action: "SET DEFAULT", childTable: "sqlitex_links" },
+      ];
+
+      for (const { action, childTable } of cases) {
+        const parentTable = `parent_wc_559_${childTable}`;
+        db.exec(
+          `CREATE TABLE "${parentTable}" (
+            "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+            "slug" VARCHAR(60) NOT NULL UNIQUE
+          )`,
+        );
+        db.exec(
+          `CREATE TABLE "${childTable}" (
+            "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+            "parent_id" INTEGER DEFAULT 1 REFERENCES "${parentTable}"("id") ON DELETE ${action}
+          )`,
+        );
+        db.exec(
+          `INSERT INTO "${parentTable}" ("id", "slug") VALUES (1, 'acme')`,
+        );
+        db.exec(`INSERT INTO "${childTable}" ("parent_id") VALUES (1)`);
+
+        db.exec("BEGIN");
+        try {
+          await assertRejects(
+            () =>
+              editor.alterFieldWithDeprecation!(
+                parentTable,
+                "slug",
+                "_deprecated_0002_slug",
+                new CharField({ maxLength: 120, unique: true }),
+              ),
+            Error,
+            `ON DELETE ${action}`,
+          );
+        } finally {
+          db.exec("ROLLBACK");
+        }
+
+        const rows = db.prepare(`SELECT "parent_id" FROM "${childTable}"`)
+          .all();
+        assertEquals(rows.length, 1);
+        assertEquals(rows[0].parent_id, 1);
+        assertEquals(
+          await backend.tableExists(`_alexi_rebuild_${parentTable}`),
+          false,
+        );
+      }
+
+      // Literal _cf_ prefixed internal table must remain excluded
+      db.exec(
+        `CREATE TABLE "parent_cf_lit_559" (
+          "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+          "slug" VARCHAR(60) NOT NULL UNIQUE
+        )`,
+      );
+      db.exec(
+        `CREATE TABLE "_cf_internal_559" (
+          "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+          "parent_id" INTEGER REFERENCES "parent_cf_lit_559"("id") ON DELETE CASCADE
+        )`,
+      );
+      db.exec("BEGIN");
+      try {
+        await editor.alterFieldWithDeprecation!(
+          "parent_cf_lit_559",
+          "slug",
+          "_deprecated_0002_slug",
+          new CharField({ maxLength: 120, unique: true }),
+        );
+        db.exec("COMMIT");
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+      assertEquals(await backend.tableExists("parent_cf_lit_559"), true);
+    } finally {
+      await backend.disconnect();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "SQLite (fix #559): self-referencing table rebuild inside open transaction fails closed for CASCADE, SET NULL, and SET DEFAULT",
+  async fn() {
+    const backend = new SQLiteBackend({ path: ":memory:" });
+    await backend.connect();
+
+    const db = (backend as unknown as {
+      db: {
+        exec: (sql: string) => void;
+        prepare: (sql: string) => {
+          all: () => Array<Record<string, unknown>>;
+        };
+      };
+    }).db;
+
+    try {
+      const editor = backend.getMigrationSchemaEditor();
+      const actions: Array<"CASCADE" | "SET NULL" | "SET DEFAULT"> = [
+        "CASCADE",
+        "SET NULL",
+        "SET DEFAULT",
+      ];
+
+      for (const [idx, action] of actions.entries()) {
+        const tableName = `self_ref_559_${idx}`;
+        db.exec(
+          `CREATE TABLE "${tableName}" (
+            "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+            "label" VARCHAR(60) NOT NULL UNIQUE,
+            "parent_id" INTEGER DEFAULT 1 REFERENCES "${tableName}"("id") ON DELETE ${action}
+          )`,
+        );
+        db.exec(
+          `INSERT INTO "${tableName}" ("id", "label", "parent_id") VALUES (1, 'root', NULL)`,
+        );
+        db.exec(
+          `INSERT INTO "${tableName}" ("id", "label", "parent_id") VALUES (2, 'child', 1)`,
+        );
+
+        db.exec("BEGIN");
+        try {
+          await assertRejects(
+            () =>
+              editor.alterFieldWithDeprecation!(
+                tableName,
+                "label",
+                "_deprecated_0002_label",
+                new CharField({ maxLength: 120, unique: true }),
+              ),
+            Error,
+            `ON DELETE ${action}`,
+          );
+        } finally {
+          db.exec("ROLLBACK");
+        }
+
+        const rows = db.prepare(
+          `SELECT "id", "label", "parent_id" FROM "${tableName}" ORDER BY "id"`,
+        ).all();
+        assertEquals(rows.length, 2);
+        assertEquals(rows[1].label, "child");
+        assertEquals(rows[1].parent_id, 1);
+        assertEquals(
+          await backend.tableExists(`_alexi_rebuild_${tableName}`),
+          false,
+        );
+      }
+    } finally {
+      await backend.disconnect();
+    }
+  },
+});
