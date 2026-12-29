@@ -118,6 +118,19 @@ export class Session {
       return this._data;
     }
 
+    if (this._store.loadWithKey) {
+      const loaded = await this._store.loadWithKey(this._sessionKey);
+      if (loaded === null) {
+        // Invalid, unknown, or expired session key — treat as fresh empty session
+        this._sessionKey = null;
+        this._data = {};
+      } else {
+        this._sessionKey = loaded.sessionKey;
+        this._data = { ...loaded.data };
+      }
+      return this._data;
+    }
+
     const loaded = await this._store.load(this._sessionKey);
     if (loaded === null) {
       // Invalid, unknown, or expired session key — treat as fresh empty session

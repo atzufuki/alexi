@@ -49,6 +49,7 @@ import {
   SessionsConfig,
   SignedCookieSessionBackend,
 } from "./mod.ts";
+import { signJsonPayload } from "./signing.ts";
 import {
   APIView,
   IsAuthenticated,
@@ -198,6 +199,157 @@ Deno.test("SignedCookieSessionBackend: throws ImproperlyConfigured without SECRE
     if (prevEnv !== undefined) Deno.env.set("SECRET_KEY", prevEnv);
     resetSettings();
   }
+});
+
+Deno.test("SignedCookieSessionBackend: repeated saves keep cookie size constant and preserve cycleKey/flush", async () => {
+  const backend = new SignedCookieSessionBackend({ secretKey: TEST_SECRET });
+
+  // 1. Repeated direct backend.save(previousToken, ...) calls keep size constant
+  const initialToken = await backend.save("sid-stable", { count: 0 }, 3600);
+  const initialLength = initialToken.length;
+  let token = initialToken;
+  for (let i = 1; i <= 25; i++) {
+    const data = await backend.load(token);
+    assertEquals(data, { count: i - 1 });
+    token = await backend.save(token, { count: i }, 3600);
+    assert(
+      token.length < 4096,
+      `Cookie exceeded 4 KB on save #${i}: ${token.length} bytes`,
+    );
+    assert(
+      Math.abs(token.length - initialLength) <= 8,
+      `Cookie size drifted on save #${i}: ${token.length} vs ${initialLength}`,
+    );
+  }
+  assertEquals(await backend.load(token), { count: 25 });
+
+  // 2. Repeated SessionMiddleware round-trips keep cookie size constant and
+  // keep session.sessionKey separate from the signed cookie token
+  const app = new Application({
+    middleware: [sessionMiddleware({ store: backend, cookieAge: 3600 })],
+    urls: [
+      path("inc/", async (req) => {
+        const s = getSession(req)!;
+        const nextCount = (s.get<number>("count") ?? 0) + 1;
+        s.set("count", nextCount);
+        return Response.json({
+          count: nextCount,
+          key: s.sessionKey,
+        });
+      }),
+      path("rotate/", async (req) => {
+        const s = getSession(req)!;
+        const beforeKey = s.sessionKey;
+        await s.cycleKey();
+        return Response.json({
+          beforeKey,
+          afterKey: s.sessionKey,
+          count: s.get("count"),
+        });
+      }),
+      path("flush/", async (req) => {
+        const s = getSession(req)!;
+        await s.flush();
+        return new Response("flushed");
+      }),
+      path("read/", async (req) => {
+        return Response.json({ count: getSession(req)!.get("count") ?? null });
+      }),
+    ],
+  });
+
+  let cookie = "";
+  let firstCookieLen = 0;
+  let stableSessionKey: string | null = null;
+  for (let i = 1; i <= 25; i++) {
+    const req = new Request("http://localhost/inc/", {
+      headers: cookie ? { Cookie: `sessionid=${cookie}` } : {},
+    });
+    const res = await app.handler(req);
+    const body = await res.json();
+    assertEquals(body.count, i);
+
+    const nextCookie = extractCookieValue(res)!;
+    assert(nextCookie && nextCookie.includes("."));
+    if (i === 1) {
+      firstCookieLen = nextCookie.length;
+    } else {
+      if (i === 2) {
+        stableSessionKey = body.key;
+      } else {
+        assertEquals(body.key, stableSessionKey);
+      }
+      assert(
+        body.key !== null && !body.key.includes("."),
+        `Expected logical sessionKey, got token: ${body.key}`,
+      );
+      assert(
+        Math.abs(nextCookie.length - firstCookieLen) <= 8,
+        `Middleware cookie drifted on save #${i}: ${nextCookie.length} vs ${firstCookieLen}`,
+      );
+      assert(nextCookie.length < 4096);
+    }
+    cookie = nextCookie;
+  }
+
+  // 3. cycleKey() rotates both logical sessionKey and signed cookie value
+  // while preserving data and keeping cookie length constant
+  const cookieBeforeRotate = cookie;
+  const rRotate = await app.handler(
+    new Request("http://localhost/rotate/", {
+      headers: { Cookie: `sessionid=${cookieBeforeRotate}` },
+    }),
+  );
+  const rotateBody = await rRotate.json();
+  assertEquals(rotateBody.count, 25);
+  assertNotEquals(rotateBody.afterKey, rotateBody.beforeKey);
+  assert(!rotateBody.afterKey.includes("."));
+  const cookieAfterRotate = extractCookieValue(rRotate)!;
+  assertNotEquals(cookieAfterRotate, cookieBeforeRotate);
+  assertEquals(cookieAfterRotate.length, cookieBeforeRotate.length);
+
+  // 4. flush() expires the cookie via Max-Age=0
+  const rFlush = await app.handler(
+    new Request("http://localhost/flush/", {
+      headers: { Cookie: `sessionid=${cookieAfterRotate}` },
+    }),
+  );
+  assertStringIncludes(extractSetCookie(rFlush)!, "Max-Age=0");
+  const rAfterFlush = await app.handler(new Request("http://localhost/read/"));
+  assertEquals(await rAfterFlush.json(), { count: null });
+
+  // 5. Legacy bloated cookie (signed token nested inside `k`) recovers on next save
+  const bloatedLegacyToken = await signJsonPayload(
+    {
+      d: { legacy: true },
+      e: Date.now() + 60_000,
+      k: `${"a".repeat(200)}.${"b".repeat(43)}`,
+    },
+    TEST_SECRET,
+    "alexi.sessions.signed_cookie",
+  );
+  assert(bloatedLegacyToken.length > 300);
+  const legacySession = new Session({
+    store: backend,
+    sessionKey: bloatedLegacyToken,
+  });
+  await legacySession.load();
+  assertEquals(legacySession.get("legacy"), true);
+  assert(legacySession.sessionKey !== null);
+  assert(!legacySession.sessionKey!.includes("."));
+  const repairedCookie = await legacySession.save();
+  assert(repairedCookie.length < bloatedLegacyToken.length);
+  assertEquals(await backend.load(repairedCookie), { legacy: true });
+
+  // 6. Tampered or oversized key passed directly to save() is never embedded
+  const tamperedToken = `${cookieAfterRotate}tampered`;
+  const fromTampered = await backend.save(tamperedToken, { safe: 1 }, 60);
+  assert(fromTampered.length < 250);
+  assertEquals(await backend.load(fromTampered), { safe: 1 });
+
+  const fromOversized = await backend.save("x".repeat(500), { safe: 2 }, 60);
+  assert(fromOversized.length < 250);
+  assertEquals(await backend.load(fromOversized), { safe: 2 });
 });
 
 // =============================================================================
