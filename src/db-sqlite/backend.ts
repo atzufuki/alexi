@@ -39,9 +39,9 @@ import {
 } from "@alexi/core/db";
 import type { SQLiteConfig } from "./types.ts";
 import {
-  fromSQLiteValue,
+  prepareSQLiteData,
+  processSQLiteRow,
   SQLiteQueryBuilder,
-  toSQLiteValue,
 } from "./query_builder.ts";
 import { SQLiteSchemaEditor } from "./schema_editor.ts";
 import type { IBackendSchemaEditor } from "@alexi/core/db/migrations";
@@ -343,58 +343,7 @@ export class SQLiteBackend extends DatabaseBackend {
     model: new () => T,
     selectRelatedModels?: Map<string, new () => Model>,
   ): Record<string, unknown> {
-    const instance = new model();
-    const fields = instance.getFields();
-    const colToFieldType = new Map<string, string>();
-    for (const [key, field] of Object.entries(fields)) {
-      const fType = field?.constructor?.name;
-      if (fType) {
-        colToFieldType.set(key, fType);
-        colToFieldType.set(field.getColumnName(), fType);
-      }
-    }
-
-    const processed: Record<string, unknown> = {};
-    const relatedData: Record<string, Record<string, unknown>> = {};
-    const relatedFieldTypes = new Map<string, Map<string, string>>();
-
-    for (const [key, value] of Object.entries(row)) {
-      if (key.startsWith("___sr___")) {
-        const rest = key.slice("___sr___".length);
-        const sepIdx = rest.indexOf("___col___");
-        if (sepIdx !== -1) {
-          const path = rest.slice(0, sepIdx);
-          const col = rest.slice(sepIdx + "___col___".length);
-          let typeMap = relatedFieldTypes.get(path);
-          if (!typeMap) {
-            typeMap = new Map();
-            const relModel = selectRelatedModels?.get(path);
-            if (relModel) {
-              const relInst = new relModel();
-              for (const [rk, rf] of Object.entries(relInst.getFields())) {
-                const rt = rf?.constructor?.name;
-                if (rt) {
-                  typeMap.set(rk, rt);
-                  typeMap.set(rf.getColumnName(), rt);
-                }
-              }
-            }
-            relatedFieldTypes.set(path, typeMap);
-          }
-          if (!relatedData[path]) relatedData[path] = {};
-          relatedData[path][col] = fromSQLiteValue(value, typeMap.get(col));
-          continue;
-        }
-      }
-
-      processed[key] = fromSQLiteValue(value, colToFieldType.get(key));
-    }
-
-    if (Object.keys(relatedData).length > 0) {
-      processed.__selectRelated = relatedData;
-    }
-
-    return processed;
+    return processSQLiteRow(row, model, selectRelatedModels);
   }
 
   // ============================================================================
@@ -590,11 +539,7 @@ export class SQLiteBackend extends DatabaseBackend {
    * Prepare model data for SQLite storage (type coercion).
    */
   private prepareData(data: Record<string, unknown>): Record<string, unknown> {
-    const prepared: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(data)) {
-      prepared[key] = toSQLiteValue(value);
-    }
-    return prepared;
+    return prepareSQLiteData(data);
   }
 
   // ============================================================================

@@ -20,6 +20,7 @@
     "./db/setup": "./db/setup.ts",
     "./db/migrations": "./db/migrations/mod.ts",
     "./db/migrations/schema": "./db/migrations/schema/mod.ts",
+    "./db/dialects/sqlite": "./db/dialects/sqlite/mod.ts",
     "./db/backends/denokv": "./db/backends/denokv/mod.ts",
     "./db/backends/indexeddb": "./db/backends/indexeddb/mod.ts",
     "./db/backends/rest": "./db/backends/rest/mod.ts",

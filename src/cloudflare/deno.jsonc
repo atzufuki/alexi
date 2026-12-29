@@ -1,0 +1,13 @@
+{
+  "name": "@alexi/cloudflare",
+  "version": "0.53.6",
+  "license": "MIT",
+  "exports": {
+    ".": "./mod.ts",
+    "./d1": "./d1/mod.ts",
+    "./d1/schema": "./d1/migration_schema_editor.ts"
+  },
+  "imports": {
+    "@alexi/core": "jsr:@alexi/core@0.53.6"
+  }
+}

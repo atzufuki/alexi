@@ -425,6 +425,11 @@
           "npm:esbuild@0.24"
         ]
       },
+      "src/cloudflare": {
+        "dependencies": [
+          "jsr:@alexi/core@0.53.6"
+        ]
+      },
       "src/core": {
         "dependencies": [
           "jsr:@std/path@1"

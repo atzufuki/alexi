@@ -32,10 +32,11 @@ function isDenoKVBackend(
 }
 
 /**
- * Check if backend is a SQLite backend
+ * Check if backend uses the SQLite SQL dialect (SQLite or Cloudflare D1)
  */
 function isSQLiteBackend(backend: DatabaseBackend): boolean {
-  return backend.config?.engine === "sqlite";
+  const engine = backend.config?.engine;
+  return engine === "sqlite" || engine === "d1";
 }
 
 /**

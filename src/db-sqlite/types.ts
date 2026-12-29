@@ -8,6 +8,11 @@
 
 import type { DatabaseConfig } from "@alexi/core/db";
 
+export {
+  FIELD_TYPE_MAP,
+  LOOKUP_OPERATORS,
+} from "@alexi/core/db/dialects/sqlite";
+
 /**
  * SQLite-specific configuration.
  *
@@ -55,63 +60,3 @@ export interface SQLiteConfig extends Omit<DatabaseConfig, "engine" | "name"> {
    */
   debug?: boolean;
 }
-
-/**
- * Map Alexi field types to SQLite column type affinities.
- *
- * SQLite uses a dynamic type system with five storage classes:
- * NULL, INTEGER, REAL, TEXT, BLOB. These affinities guide type coercion.
- */
-export const FIELD_TYPE_MAP: Record<string, string> = {
-  AutoField: "INTEGER PRIMARY KEY AUTOINCREMENT",
-  BigAutoField: "INTEGER PRIMARY KEY AUTOINCREMENT",
-  CharField: "TEXT",
-  TextField: "TEXT",
-  IntegerField: "INTEGER",
-  BigIntegerField: "INTEGER",
-  SmallIntegerField: "INTEGER",
-  PositiveIntegerField: "INTEGER CHECK ({column} >= 0)",
-  PositiveBigIntegerField: "INTEGER CHECK ({column} >= 0)",
-  PositiveSmallIntegerField: "INTEGER CHECK ({column} >= 0)",
-  FloatField: "REAL",
-  DecimalField: "TEXT", // stored as string to preserve precision
-  BooleanField: "INTEGER", // 0 = false, 1 = true
-  DateField: "TEXT", // ISO 8601: YYYY-MM-DD
-  DateTimeField: "TEXT", // ISO 8601: YYYY-MM-DDTHH:MM:SS.sssZ
-  TimeField: "TEXT", // HH:MM:SS
-  DurationField: "INTEGER", // milliseconds
-  UUIDField: "TEXT",
-  JSONField: "TEXT", // JSON-serialized string
-  BinaryField: "BLOB",
-  FileField: "TEXT", // stores file path or URL
-  ImageField: "TEXT", // stores file path or URL
-  ForeignKey: "INTEGER",
-  OneToOneField: "INTEGER UNIQUE",
-};
-
-/**
- * SQL lookup operators for SQLite WHERE clauses.
- *
- * SQLite does not support `ILIKE` natively; case-insensitive comparisons
- * use `LOWER(column) = LOWER(value)` or `LIKE` with
- * `PRAGMA case_sensitive_like = OFF` (default).
- */
-export const LOOKUP_OPERATORS: Record<string, string> = {
-  exact: "= ?",
-  iexact: "LIKE ? COLLATE NOCASE",
-  contains: "LIKE ?",
-  icontains: "LIKE ? COLLATE NOCASE",
-  startswith: "LIKE ?",
-  istartswith: "LIKE ? COLLATE NOCASE",
-  endswith: "LIKE ?",
-  iendswith: "LIKE ? COLLATE NOCASE",
-  gt: "> ?",
-  gte: ">= ?",
-  lt: "< ?",
-  lte: "<= ?",
-  in: "IN (?)",
-  range: "BETWEEN ? AND ?",
-  isnull: "IS NULL",
-  regex: "REGEXP ?",
-  iregex: "REGEXP ?", // custom REGEXP function needed
-};

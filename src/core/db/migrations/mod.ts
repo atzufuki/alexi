@@ -70,6 +70,8 @@ export type {
 } from "./recorders/interfaces.ts";
 export { PostgresMigrationRecorder } from "./recorders/postgres_migration.ts";
 export { PostgresDeprecationRecorder } from "./recorders/postgres_deprecation.ts";
+export { SQLiteMigrationRecorder } from "./recorders/sqlite_migration.ts";
+export { SQLiteDeprecationRecorder } from "./recorders/sqlite_deprecation.ts";
 export { DenoKVMigrationRecorder } from "./recorders/denokv_migration.ts";
 export { DenoKVDeprecationRecorder } from "./recorders/denokv_deprecation.ts";
 export { IndexedDBMigrationRecorder } from "./recorders/indexeddb_migration.ts";
