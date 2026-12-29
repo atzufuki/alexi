@@ -821,6 +821,17 @@ export abstract class BaseSQLiteSchemaEditor
   }
 
   /**
+   * Verify foreign key integrity before committing a migration transaction
+   * when {@link beginMigration} suspended `PRAGMA foreign_keys`.
+   */
+  async checkConstraints(): Promise<void> {
+    if (this._dryRun) return;
+    if (this._foreignKeysDisabledByMigration) {
+      await this._assertForeignKeysValid();
+    }
+  }
+
+  /**
    * Restore `PRAGMA foreign_keys = ON` after a migration transaction finishes.
    */
   async endMigration(_succeeded: boolean): Promise<void> {
@@ -1221,7 +1232,7 @@ export abstract class BaseSQLiteSchemaEditor
 
     if (this._foreignKeysDisabledByMigration) {
       await fn();
-      await this._assertForeignKeysValid();
+      await this._assertForeignKeysValid("after table rebuild");
       return;
     }
 
@@ -1253,7 +1264,7 @@ export abstract class BaseSQLiteSchemaEditor
     try {
       await fn();
       if (disabledHere) {
-        await this._assertForeignKeysValid();
+        await this._assertForeignKeysValid("after table rebuild");
       }
     } finally {
       if (disabledHere) {
@@ -1266,7 +1277,7 @@ export abstract class BaseSQLiteSchemaEditor
     }
   }
 
-  private async _assertForeignKeysValid(): Promise<void> {
+  private async _assertForeignKeysValid(context?: string): Promise<void> {
     const violations = await this.queryRows<{
       table: string;
       rowid: number;
@@ -1274,8 +1285,9 @@ export abstract class BaseSQLiteSchemaEditor
     }>("PRAGMA foreign_key_check");
     if (violations.length > 0) {
       const first = violations[0];
+      const suffix = context ? ` ${context}` : "";
       throw new Error(
-        `FOREIGN KEY constraint failed after table rebuild (table "${first.table}", rowid ${first.rowid}, parent "${first.parent}")`,
+        `FOREIGN KEY constraint failed${suffix} (table "${first.table}", rowid ${first.rowid}, parent "${first.parent}")`,
       );
     }
   }

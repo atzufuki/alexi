@@ -525,13 +525,14 @@ Deno.test("MigrationSchemaEditor: records alterUniqueTogether op", async () => {
 });
 
 Deno.test(
-  "MigrationSchemaEditor.autoReverse: reverses alterUniqueTogether back to previousUniqueTogether",
+  "MigrationSchemaEditor.autoReverse: reverses alterUniqueTogether back to previousUniqueTogether and preserves fieldColumns",
   async () => {
     const fwdEditor = makeEditor("0002_unique_together");
     await fwdEditor.alterUniqueTogether(
       ArticleModel,
       [["title", "id"]],
-      [["title"]],
+      [["oldAuthor", "title"]],
+      { fieldColumns: { oldAuthor: "oldAuthor_id" } },
     );
     const log = fwdEditor.getOperationLog();
 
@@ -542,8 +543,11 @@ Deno.test(
     assertEquals(bwdLog.length, 1);
     assertEquals(bwdLog[0].type, "alterUniqueTogether");
     if (bwdLog[0].type === "alterUniqueTogether") {
-      assertEquals(bwdLog[0].uniqueTogether, [["title"]]);
+      assertEquals(bwdLog[0].uniqueTogether, [["oldAuthor", "title"]]);
       assertEquals(bwdLog[0].previousUniqueTogether, [["title", "id"]]);
+      assertEquals(bwdLog[0].options, {
+        fieldColumns: { oldAuthor: "oldAuthor_id" },
+      });
     }
   },
 );

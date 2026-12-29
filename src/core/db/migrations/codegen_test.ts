@@ -713,3 +713,60 @@ Deno.test("codegen: rename_field and rename_model emit explicit throw new Error 
   // Even with multiple unimplemented operations, must pass strict deno check & deno lint (no unreachable code!)
   await assertDenoCheckPasses(code, "0002_renames");
 });
+
+Deno.test("codegen: alter_unique_together emits fieldColumns for removed ForeignKey and dbColumn fields", async () => {
+  class Author extends Model {
+    static override meta: ModelMeta = { dbTable: "authors" };
+    id = new AutoField({ primaryKey: true });
+    name = new CharField({ maxLength: 100 });
+  }
+
+  class ArticleV1 extends Model {
+    static override meta: ModelMeta = {
+      dbTable: "articles",
+      uniqueTogether: [["oldAuthor", "legacyCode"]],
+    };
+    id = new AutoField({ primaryKey: true });
+    oldAuthor = new ForeignKey<Author>(Author, { onDelete: OnDelete.CASCADE });
+    legacyCode = new CharField({ maxLength: 50, dbColumn: "legacy_code_col" });
+    slug = new CharField({ maxLength: 150 });
+  }
+  Object.defineProperty(ArticleV1, "name", { value: "Article" });
+
+  class ArticleV2 extends Model {
+    static override meta: ModelMeta = {
+      dbTable: "articles",
+      uniqueTogether: [["newAuthor", "slug"]],
+    };
+    id = new AutoField({ primaryKey: true });
+    newAuthor = new ForeignKey<Author>(Author, { onDelete: OnDelete.CASCADE });
+    slug = new CharField({ maxLength: 150 });
+  }
+  Object.defineProperty(ArticleV2, "name", { value: "Article" });
+
+  const fromState = ProjectState.fromModels(
+    new Map<string, Array<new () => Model>>([["blog", [Author, ArticleV1]]]),
+  );
+  const toState = ProjectState.fromModels(
+    new Map<string, Array<new () => Model>>([["blog", [Author, ArticleV2]]]),
+  );
+  const comparator = new StateComparator({ detectRenames: false });
+  const changes = comparator.compare(fromState, toState);
+
+  const code = generateMigrationFile({
+    appLabel: "blog",
+    migrationName: "0002_replace_fk_in_unique_together",
+    dependencies: ["0001_initial"],
+    changes,
+    fromState,
+    toState,
+    createdAt: "2026-01-06T00:00:00.000Z",
+  });
+
+  assertStringIncludes(
+    code,
+    'await schema.alterUniqueTogether(Article, [["newAuthor","slug"]], [["oldAuthor","legacyCode"]], { fieldColumns: {"oldAuthor":"oldAuthor_id","legacyCode":"legacy_code_col"} });',
+  );
+
+  await assertDenoCheckPasses(code, "0002_replace_fk_in_unique_together");
+});

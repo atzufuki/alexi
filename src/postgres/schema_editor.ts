@@ -988,14 +988,73 @@ export class PostgresSchemaEditor
     const bwdTempName = `_bwd_${columnName}`;
 
     // Preserve values for rows inserted after the forward migration ran
-    // (their deprecated slot is NULL while columnName holds the live value).
-    await this.execute(
-      `UPDATE ${this.qualifiedTable(tableName)} SET ${
-        this.quote(deprecatedName)
-      } = ${this.quote(columnName)} WHERE ${
-        this.quote(deprecatedName)
-      } IS NULL`,
-    );
+    // (their deprecated slot is NULL while columnName holds a non-NULL value).
+    // Guard against parse/bind-time type mismatch errors (e.g. INTEGER -> VARCHAR)
+    // by checking whether any rows actually need backfilling first, and casting
+    // explicitly when the two column types differ.
+    if (!this._dryRun) {
+      const checkResult = await this._pool.query(
+        `SELECT EXISTS (
+          SELECT 1 FROM ${this.qualifiedTable(tableName)}
+          WHERE ${this.quote(deprecatedName)} IS NULL
+            AND ${this.quote(columnName)} IS NOT NULL
+        ) AS needs_backfill`,
+      );
+      const needsBackfill = Boolean(checkResult.rows[0]?.needs_backfill);
+
+      if (needsBackfill) {
+        const typeResult = await this._pool.query(
+          `SELECT a.attname AS name, format_type(a.atttypid, a.atttypmod) AS formatted_type
+           FROM pg_attribute a
+           JOIN pg_class t ON t.oid = a.attrelid
+           JOIN pg_namespace n ON n.oid = t.relnamespace
+           WHERE n.nspname = $1
+             AND t.relname = $2
+             AND a.attname IN ($3, $4)
+             AND a.attnum > 0
+             AND NOT a.attisdropped`,
+          [this._schema, tableName, deprecatedName, columnName],
+        );
+
+        const typesByName = new Map<string, string>();
+        for (
+          const row of typeResult.rows as Array<{
+            name?: string;
+            formatted_type?: string;
+          }>
+        ) {
+          if (row.name && row.formatted_type) {
+            typesByName.set(row.name, row.formatted_type);
+          }
+        }
+
+        const depType = typesByName.get(deprecatedName);
+        const colType = typesByName.get(columnName);
+        const valueExpr = depType && colType && depType !== colType
+          ? `CAST(${this.quote(columnName)} AS ${depType})`
+          : this.quote(columnName);
+
+        try {
+          await this.execute(
+            `UPDATE ${this.qualifiedTable(tableName)} SET ${
+              this.quote(deprecatedName)
+            } = ${valueExpr} WHERE ${this.quote(deprecatedName)} IS NULL AND ${
+              this.quote(columnName)
+            } IS NOT NULL`,
+          );
+        } catch (err) {
+          const detail = err instanceof Error ? err.message : String(err);
+          throw new Error(
+            `Cannot rollback alterField on "${tableName}"."${columnName}": ` +
+              `failed to backfill post-migration rows from ${
+                colType ?? "current column"
+              } into ${
+                depType ?? "deprecated column"
+              } ("${deprecatedName}"): ${detail}`,
+          );
+        }
+      }
+    }
 
     await this.renameColumn(tableName, columnName, bwdTempName);
     await this.execute(

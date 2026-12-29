@@ -67,6 +67,7 @@ export type ForwardsOp =
     model: typeof Model;
     uniqueTogether: string[][];
     previousUniqueTogether?: string[][];
+    options?: AlterUniqueTogetherOptions;
   }
   | { type: "executeSQL"; sql: string; params?: unknown[] }
   | { type: "runDataMigration"; tableName: string };
@@ -101,6 +102,18 @@ export interface AlterFieldOptions {
   transform?: (oldValue: unknown) => unknown;
   /** Whether to preserve null values (default: true) */
   preserveNulls?: boolean;
+}
+
+/**
+ * Options for {@link MigrationSchemaEditor.alterUniqueTogether}.
+ */
+export interface AlterUniqueTogetherOptions {
+  /**
+   * Explicit mapping from field name to database column name for fields that
+   * are no longer present on the target snapshot `model` (for example, a
+   * removed `ForeignKey` or a removed field with a custom `dbColumn`).
+   */
+  fieldColumns?: Record<string, string>;
 }
 
 /**
@@ -207,6 +220,13 @@ export interface IBackendSchemaEditor {
    * rebuilds do not fire `ON DELETE CASCADE`).
    */
   beginMigration?(): Promise<void>;
+
+  /**
+   * Optional lifecycle hook invoked before committing a migration transaction
+   * to verify deferred or suspended constraints (e.g. SQLite
+   * `PRAGMA foreign_key_check`).
+   */
+  checkConstraints?(): Promise<void>;
 
   /**
    * Optional lifecycle hook invoked after a migration transaction finishes
@@ -736,6 +756,7 @@ export class MigrationSchemaEditor {
     model: typeof Model,
     uniqueTogether: string[][],
     previousUniqueTogether: string[][] = [],
+    options?: AlterUniqueTogetherOptions,
   ): Promise<void> {
     const tableName = this._getTableName(model);
 
@@ -744,18 +765,56 @@ export class MigrationSchemaEditor {
     if (!this._recordOnly) {
       // deno-lint-ignore no-explicit-any
       const instance = new (model as any)() as Record<string, unknown>;
-      const resolveTuple = (tuple: string[]): string[] =>
-        tuple.map((fieldName) => {
-          const field = instance[fieldName] as AnyField | undefined;
-          return field ? this._resolveColumnName(fieldName, field) : fieldName;
-        });
+      const resolvedColumnCache = new Map<string, string>();
+      const resolveFieldColumn = async (fieldName: string): Promise<string> => {
+        const cached = resolvedColumnCache.get(fieldName);
+        if (cached !== undefined) {
+          return cached;
+        }
 
-      const resolvedNew = uniqueTogether
-        .filter((t) => t.length > 0)
-        .map(resolveTuple);
-      const resolvedOld = previousUniqueTogether
-        .filter((t) => t.length > 0)
-        .map(resolveTuple);
+        const field = instance[fieldName] as AnyField | undefined;
+        let resolved: string;
+        if (field) {
+          resolved = this._resolveColumnName(fieldName, field);
+        } else if (options?.fieldColumns?.[fieldName]) {
+          resolved = options.fieldColumns[fieldName];
+        } else if (
+          await this._backendEditor.columnExists(tableName, fieldName)
+        ) {
+          resolved = fieldName;
+        } else if (
+          !fieldName.endsWith("_id") &&
+          await this._backendEditor.columnExists(tableName, `${fieldName}_id`)
+        ) {
+          resolved = `${fieldName}_id`;
+        } else {
+          resolved = fieldName;
+        }
+
+        resolvedColumnCache.set(fieldName, resolved);
+        return resolved;
+      };
+
+      const resolveTuple = async (tuple: string[]): Promise<string[]> => {
+        const cols: string[] = [];
+        for (const fieldName of tuple) {
+          cols.push(await resolveFieldColumn(fieldName));
+        }
+        return cols;
+      };
+
+      const resolvedNew: string[][] = [];
+      for (const tuple of uniqueTogether) {
+        if (tuple.length > 0) {
+          resolvedNew.push(await resolveTuple(tuple));
+        }
+      }
+      const resolvedOld: string[][] = [];
+      for (const tuple of previousUniqueTogether) {
+        if (tuple.length > 0) {
+          resolvedOld.push(await resolveTuple(tuple));
+        }
+      }
 
       if (typeof this._backendEditor.alterUniqueTogether === "function") {
         await this._backendEditor.alterUniqueTogether(
@@ -792,6 +851,7 @@ export class MigrationSchemaEditor {
       model,
       uniqueTogether,
       previousUniqueTogether,
+      ...(options ? { options } : {}),
     });
   }
 
@@ -1079,6 +1139,7 @@ export class MigrationSchemaEditor {
             op.model,
             op.previousUniqueTogether ?? [],
             op.uniqueTogether,
+            op.options,
           );
           break;
 
@@ -1112,6 +1173,18 @@ export class MigrationSchemaEditor {
       typeof this._backendEditor.beginMigration === "function"
     ) {
       await this._backendEditor.beginMigration();
+    }
+  }
+
+  /**
+   * Verify any deferred or suspended constraints before a migration commits.
+   */
+  async checkConstraints(): Promise<void> {
+    if (
+      !this._recordOnly &&
+      typeof this._backendEditor.checkConstraints === "function"
+    ) {
+      await this._backendEditor.checkConstraints();
     }
   }
 

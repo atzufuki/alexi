@@ -232,6 +232,8 @@ export function generateMigrationFile(
     const { lines, imports, unimplemented } = serializeChangeOperation(
       change,
       availableModelNames,
+      fromState,
+      toState,
     );
     for (const sym of imports) {
       dbImports.add(sym);
@@ -1140,9 +1142,41 @@ function needsExplicitFieldForDeprecate(field: FieldState): boolean {
   );
 }
 
+function resolveFieldStateColumnName(
+  fieldName: string,
+  field: FieldState,
+): string {
+  const dbColumn = field.options?.dbColumn;
+  if (typeof dbColumn === "string" && dbColumn.length > 0) {
+    return dbColumn;
+  }
+  if (field.type === "ForeignKey" || field.type === "OneToOneField") {
+    return `${fieldName}_id`;
+  }
+  return fieldName;
+}
+
+function resolveModelStateFromProject(
+  state: ProjectState | undefined,
+  appLabel: string,
+  modelName: string,
+): ModelState | undefined {
+  if (!state) return undefined;
+  const exact = state.getModel(`${appLabel}.${modelName}`);
+  if (exact) return exact;
+  for (const m of state.getModels().values()) {
+    if (m.name === modelName) {
+      return m;
+    }
+  }
+  return undefined;
+}
+
 function serializeChangeOperation(
   change: Change,
   availableModelNames: ReadonlySet<string>,
+  fromState?: ProjectState,
+  toState?: ProjectState,
 ): { lines: string[]; imports: string[]; unimplemented?: string } {
   const imports: string[] = [];
   const lines: string[] = [];
@@ -1269,11 +1303,53 @@ function serializeChangeOperation(
     }
 
     case "alter_unique_together": {
-      lines.push(
-        `    await schema.alterUniqueTogether(${change.modelName}, ${
-          JSON.stringify(change.newUniqueTogether)
-        }, ${JSON.stringify(change.oldUniqueTogether)});`,
+      const targetModel = resolveModelStateFromProject(
+        toState,
+        change.appLabel,
+        change.modelName,
       );
+      const priorModel = resolveModelStateFromProject(
+        fromState,
+        change.appLabel,
+        change.modelName,
+      );
+
+      const fieldColumns: Record<string, string> = {};
+      if (priorModel) {
+        const referencedFields = new Set<string>();
+        for (const tuple of change.oldUniqueTogether) {
+          for (const f of tuple) referencedFields.add(f);
+        }
+        for (const tuple of change.newUniqueTogether) {
+          for (const f of tuple) referencedFields.add(f);
+        }
+
+        for (const fieldName of referencedFields) {
+          if (targetModel?.fields.has(fieldName)) continue;
+          const priorField = priorModel.fields.get(fieldName);
+          if (!priorField) continue;
+          const colName = resolveFieldStateColumnName(fieldName, priorField);
+          if (colName !== fieldName) {
+            fieldColumns[fieldName] = colName;
+          }
+        }
+      }
+
+      const fieldColumnEntries = Object.entries(fieldColumns);
+      if (fieldColumnEntries.length > 0) {
+        const optsLiteral = `{ fieldColumns: ${JSON.stringify(fieldColumns)} }`;
+        lines.push(
+          `    await schema.alterUniqueTogether(${change.modelName}, ${
+            JSON.stringify(change.newUniqueTogether)
+          }, ${JSON.stringify(change.oldUniqueTogether)}, ${optsLiteral});`,
+        );
+      } else {
+        lines.push(
+          `    await schema.alterUniqueTogether(${change.modelName}, ${
+            JSON.stringify(change.newUniqueTogether)
+          }, ${JSON.stringify(change.oldUniqueTogether)});`,
+        );
+      }
       break;
     }
   }

@@ -7,7 +7,11 @@
  * @module
  */
 
-import type { Migration, MigrationOptions } from "./migration.ts";
+import {
+  DataMigration,
+  type Migration,
+  type MigrationOptions,
+} from "./migration.ts";
 import type { LoadedMigration, MigrationLoader } from "./loader.ts";
 import {
   type IBackendSchemaEditor,
@@ -407,6 +411,10 @@ export class MigrationExecutor {
         const runWork = async (): Promise<void> => {
           await migration.forwards(schemaEditor);
 
+          // Verify any deferred/suspended constraints (e.g. SQLite FK check)
+          // before committing or recording the migration as applied.
+          await schemaEditor.checkConstraints();
+
           // Record deprecations
           const deprecations = schemaEditor.getDeprecations();
           if (deprecations.length > 0) {
@@ -417,7 +425,10 @@ export class MigrationExecutor {
           await this._recorder.recordApplied(fullName, loaded.appLabel);
         };
 
-        await schemaEditor.beginMigration();
+        const suspendConstraints = !(migration instanceof DataMigration);
+        if (suspendConstraints) {
+          await schemaEditor.beginMigration();
+        }
         let succeeded = false;
         try {
           if (useTx) {
@@ -431,7 +442,9 @@ export class MigrationExecutor {
           }
           succeeded = true;
         } finally {
-          await schemaEditor.endMigration(succeeded);
+          if (suspendConstraints) {
+            await schemaEditor.endMigration(succeeded);
+          }
         }
       }
 
@@ -531,6 +544,10 @@ export class MigrationExecutor {
             await schemaEditor.autoReverse(log);
           }
 
+          // Verify any deferred/suspended constraints (e.g. SQLite FK check)
+          // before committing or recording the migration as unapplied.
+          await schemaEditor.checkConstraints();
+
           // Record deprecations produced by backwards() / autoReverse()
           const deprecations = schemaEditor.getDeprecations();
           if (deprecations.length > 0) {
@@ -541,7 +558,10 @@ export class MigrationExecutor {
           await this._recorder.recordUnapplied(fullName);
         };
 
-        await schemaEditor.beginMigration();
+        const suspendConstraints = !(migration instanceof DataMigration);
+        if (suspendConstraints) {
+          await schemaEditor.beginMigration();
+        }
         let succeeded = false;
         try {
           if (useTx) {
@@ -553,7 +573,9 @@ export class MigrationExecutor {
           }
           succeeded = true;
         } finally {
-          await schemaEditor.endMigration(succeeded);
+          if (suspendConstraints) {
+            await schemaEditor.endMigration(succeeded);
+          }
         }
       }
 

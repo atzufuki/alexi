@@ -1589,6 +1589,18 @@ Deno.test({
       }
     }
 
+    class Mig0004RemoveUT extends Migration {
+      name = "myapp.0004_remove_ut";
+      override dependencies = ["myapp.0003_change_ut"];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.alterUniqueTogether(
+          Membership542,
+          [],
+          [["tenant", "email"]],
+        );
+      }
+    }
+
     const backend = new SQLiteBackend({ path: ":memory:" });
     await backend.connect();
 
@@ -1596,6 +1608,7 @@ Deno.test({
       new Mig0001(),
       new Mig0002AddUT(),
       new Mig0003ChangeUT(),
+      new Mig0004RemoveUT(),
     );
     const executor = silentExecutor(new MigrationExecutor(backend, loader));
 
@@ -1627,11 +1640,15 @@ Deno.test({
       });
 
       // Apply 0003: switch uniqueTogether from (tenant, username) -> (tenant, email)
-      const r3 = await executor.migrate({ verbosity: 0 });
+      const r3 = await executor.migrate({
+        to: "myapp.0003_change_ut",
+        verbosity: 0,
+      });
+      assertEquals(r3.length, 1);
       assertEquals(r3[0].success, true, r3[0].error);
 
       // Now duplicate (tenant, username) with different email is allowed!
-      await Membership542.objects.using(backend).create({
+      const dupUsername = await Membership542.objects.using(backend).create({
         tenant: "acme",
         username: "alice",
         email: "alice2@acme.com",
@@ -1647,8 +1664,286 @@ Deno.test({
           }),
         Error,
       );
+
+      // Apply 0004: remove uniqueTogether completely
+      const r4 = await executor.migrate({ verbosity: 0 });
+      assertEquals(r4.length, 1);
+      assertEquals(r4[0].success, true, r4[0].error);
+
+      // Duplicate (tenant, email) is now allowed after constraint removal!
+      const dupEmail = await Membership542.objects.using(backend).create({
+        tenant: "acme",
+        username: "bob",
+        email: "alice@acme.com",
+      });
+      assertExists(dupEmail.id.get());
+
+      // Clean up the duplicate (tenant, email) row before rolling back 0004 -> 0003
+      await dupEmail.delete();
+
+      // Auto-reverse 0004 -> 0003: restores UNIQUE(tenant, email)
+      const bwd4 = await executor.migrate({
+        to: "myapp.0003_change_ut",
+        verbosity: 0,
+      });
+      assertEquals(bwd4.length, 1);
+      assertEquals(bwd4[0].direction, "backward");
+      assertEquals(bwd4[0].success, true, bwd4[0].error);
+
+      // UNIQUE(tenant, email) must be enforced again after auto-reversing 0004
+      await assertRejects(
+        () =>
+          Membership542.objects.using(backend).create({
+            tenant: "acme",
+            username: "charlie",
+            email: "alice@acme.com",
+          }),
+        Error,
+      );
+
+      // Clean up the duplicate (tenant, username) row before rolling back 0003 -> 0002
+      await dupUsername.delete();
+
+      // Auto-reverse 0003 -> 0002: restores UNIQUE(tenant, username) and removes UNIQUE(tenant, email)
+      const bwd3 = await executor.migrate({
+        to: "myapp.0002_add_ut",
+        verbosity: 0,
+      });
+      assertEquals(bwd3.length, 1);
+      assertEquals(bwd3[0].direction, "backward");
+      assertEquals(bwd3[0].success, true, bwd3[0].error);
+
+      // Duplicate (tenant, username) must be rejected again
+      await assertRejects(
+        () =>
+          Membership542.objects.using(backend).create({
+            tenant: "acme",
+            username: "alice",
+            email: "alice3@acme.com",
+          }),
+        Error,
+      );
+      // Duplicate (tenant, email) with different username is allowed again
+      await Membership542.objects.using(backend).create({
+        tenant: "acme",
+        username: "dave",
+        email: "alice@acme.com",
+      });
+
+      // Auto-reverse 0002 -> 0001: removes UNIQUE(tenant, username)
+      const bwd2 = await executor.migrate({
+        to: "myapp.0001_init",
+        verbosity: 0,
+      });
+      assertEquals(bwd2.length, 1);
+      assertEquals(bwd2[0].direction, "backward");
+      assertEquals(bwd2[0].success, true, bwd2[0].error);
+
+      // Duplicate (tenant, username) is now allowed again after full rollback
+      const dupAfterRollback = await Membership542.objects.using(backend)
+        .create({
+          tenant: "acme",
+          username: "alice",
+          email: "alice4@acme.com",
+        });
+      assertExists(dupAfterRollback.id.get());
     } finally {
       await backend.disconnect();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "SQLite (PR #547 review): non-rebuild, DataMigration, and post-rebuild FK violations fail, roll back, and keep PRAGMA foreign_keys ON",
+  async fn() {
+    class ParentFK extends Model {
+      id = new AutoField({ primaryKey: true });
+      name = new CharField({ maxLength: 100 });
+
+      static objects = new Manager(ParentFK);
+      static override meta = { dbTable: "parents_fk_guard" };
+    }
+
+    class ChildFK extends Model {
+      id = new AutoField({ primaryKey: true });
+      label = new CharField({ maxLength: 100 });
+      parent = new ForeignKey<ParentFK>(ParentFK, {
+        onDelete: OnDelete.CASCADE,
+      });
+
+      static objects = new Manager(ChildFK);
+      static override meta = { dbTable: "children_fk_guard" };
+    }
+
+    class Mig0001Init extends Migration {
+      name = "fkapp.0001_init";
+      override dependencies = [];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.createModel(ParentFK);
+        await schema.createModel(ChildFK);
+      }
+    }
+
+    class Mig0002RawSqlBadFk extends Migration {
+      name = "fkapp.0002_raw_sql_bad_fk";
+      override dependencies = ["fkapp.0001_init"];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.executeSQL(
+          `INSERT INTO "children_fk_guard" ("label", "parent_id") VALUES ('orphan', 9999)`,
+        );
+      }
+    }
+
+    class Mig0002DataBadFk extends DataMigration {
+      readonly name = "fkapp.0002_data_bad_fk";
+      override dependencies = ["fkapp.0001_init"];
+      override async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.executeSQL(
+          `INSERT INTO "children_fk_guard" ("label", "parent_id") VALUES ('orphan_data', 9999)`,
+        );
+      }
+    }
+
+    class Mig0002RebuildThenBadFk extends Migration {
+      name = "fkapp.0002_rebuild_then_bad_fk";
+      override dependencies = ["fkapp.0001_init"];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.alterField(
+          ParentFK,
+          "name",
+          new CharField({ maxLength: 200 }),
+        );
+        await schema.executeSQL(
+          `INSERT INTO "children_fk_guard" ("label", "parent_id") VALUES ('post_rebuild_orphan', 9999)`,
+        );
+      }
+    }
+
+    // Case 1: Non-rebuild Migration with executeSQL violating FK must fail & roll back
+    {
+      const backend = new SQLiteBackend({ path: ":memory:" });
+      await backend.connect();
+      try {
+        const loader = new MigrationLoader();
+        loader.register(new Mig0001Init(), "fkapp");
+        loader.register(new Mig0002RawSqlBadFk(), "fkapp");
+        const executor = new MigrationExecutor(backend, loader);
+
+        const r1 = await executor.migrate({
+          to: "fkapp.0001_init",
+          verbosity: 0,
+        });
+        assertEquals(r1[0].success, true, r1[0].error);
+
+        const r2 = await executor.migrate({ verbosity: 0 });
+        assertEquals(r2.length, 1);
+        assertEquals(
+          r2[0].success,
+          false,
+          "Non-rebuild migration violating FK must fail",
+        );
+
+        const db = (backend as unknown as {
+          db: {
+            prepare: (sql: string) => {
+              all: () => Array<Record<string, unknown>>;
+            };
+          };
+        }).db;
+        const rows = db.prepare(`SELECT * FROM "children_fk_guard"`).all();
+        assertEquals(rows.length, 0, "Failed migration must roll back insert");
+        const fkRows = db.prepare("PRAGMA foreign_keys").all();
+        assertEquals(
+          fkRows[0]?.foreign_keys,
+          1,
+          "PRAGMA foreign_keys must remain ON after failed migration",
+        );
+      } finally {
+        await backend.disconnect();
+      }
+    }
+
+    // Case 2: DataMigration violating FK must fail & roll back with FK enforcement active
+    {
+      const backend = new SQLiteBackend({ path: ":memory:" });
+      await backend.connect();
+      try {
+        const loader = new MigrationLoader();
+        loader.register(new Mig0001Init(), "fkapp");
+        loader.register(new Mig0002DataBadFk(), "fkapp");
+        const executor = new MigrationExecutor(backend, loader);
+
+        await executor.migrate({ to: "fkapp.0001_init", verbosity: 0 });
+
+        const r2 = await executor.migrate({ verbosity: 0 });
+        assertEquals(r2.length, 1);
+        assertEquals(
+          r2[0].success,
+          false,
+          "DataMigration violating FK must fail",
+        );
+
+        const db = (backend as unknown as {
+          db: {
+            prepare: (sql: string) => {
+              all: () => Array<Record<string, unknown>>;
+            };
+          };
+        }).db;
+        const rows = db.prepare(`SELECT * FROM "children_fk_guard"`).all();
+        assertEquals(rows.length, 0);
+        const fkRows = db.prepare("PRAGMA foreign_keys").all();
+        assertEquals(fkRows[0]?.foreign_keys, 1);
+      } finally {
+        await backend.disconnect();
+      }
+    }
+
+    // Case 3: Post-rebuild statement violating FK must fail & roll back both rebuild and insert
+    {
+      const backend = new SQLiteBackend({ path: ":memory:" });
+      await backend.connect();
+      try {
+        const loader = new MigrationLoader();
+        loader.register(new Mig0001Init(), "fkapp");
+        loader.register(new Mig0002RebuildThenBadFk(), "fkapp");
+        const executor = new MigrationExecutor(backend, loader);
+
+        await executor.migrate({ to: "fkapp.0001_init", verbosity: 0 });
+        await ParentFK.objects.using(backend).create({ name: "Parent 1" });
+
+        const r2 = await executor.migrate({ verbosity: 0 });
+        assertEquals(r2.length, 1);
+        assertEquals(
+          r2[0].success,
+          false,
+          "Post-rebuild statement violating FK must fail",
+        );
+
+        const db = (backend as unknown as {
+          db: {
+            prepare: (sql: string) => {
+              all: () => Array<Record<string, unknown>>;
+            };
+          };
+        }).db;
+        const childRows = db.prepare(`SELECT * FROM "children_fk_guard"`).all();
+        assertEquals(childRows.length, 0);
+        const parentCols = db.prepare(`PRAGMA table_info("parents_fk_guard")`)
+          .all();
+        assertEquals(
+          parentCols.some((c) =>
+            typeof c.name === "string" && c.name.startsWith("_deprecated_")
+          ),
+          false,
+          "Table rebuild must also be rolled back when post-rebuild FK check fails",
+        );
+        const fkRows = db.prepare("PRAGMA foreign_keys").all();
+        assertEquals(fkRows[0]?.foreign_keys, 1);
+      } finally {
+        await backend.disconnect();
+      }
     }
   },
 });
