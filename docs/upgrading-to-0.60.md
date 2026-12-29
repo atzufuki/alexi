@@ -78,8 +78,8 @@ opt-in packages your project actually uses.
 
     // Opt-in packages — include only what your project uses:
     "@alexi/restframework": "jsr:@alexi/restframework@^0.60.0", // REST APIs & OpenAPI 3.1
-    "@alexi/db-postgres": "jsr:@alexi/db-postgres@^0.60.0", // PostgreSQL driver (npm:pg)
-    "@alexi/db-sqlite": "jsr:@alexi/db-sqlite@^0.60.0", // SQLite native FFI driver
+    "@alexi/postgres": "jsr:@alexi/postgres@^0.60.0", // PostgreSQL driver (npm:pg)
+    "@alexi/sqlite": "jsr:@alexi/sqlite@^0.60.0", // SQLite native FFI driver
     "@alexi/bundler": "jsr:@alexi/bundler@^0.60.0" // esbuild client/SW bundling
   },
   "compilerOptions": {
@@ -126,9 +126,9 @@ with **unversioned** JSR specifiers:
 > once you remove `"links"` after publication.
 
 Deno resolves workspace members (`@alexi/core`, `@alexi/restframework`,
-`@alexi/db-postgres`, `@alexi/db-sqlite`, `@alexi/bundler`) directly from your
-local `../alexi` checkout (you can also link individual package directories such
-as `"../alexi/src/core"`). Remove `"links"` once you switch to the published JSR
+`@alexi/postgres`, `@alexi/sqlite`, `@alexi/bundler`) directly from your local
+`../alexi` checkout (you can also link individual package directories such as
+`"../alexi/src/core"`). Remove `"links"` once you switch to the published JSR
 release.
 
 ---
@@ -188,8 +188,8 @@ below.
 
 | 0.53.x Import                                                               | 0.60.0 Import                                | Notes                                                                                                                                       |
 | --------------------------------------------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@alexi/db/backends/postgres`                                               | `@alexi/db-postgres`                         | `PostgresBackend`, `PostgresSchemaEditor`; schema editor also at `@alexi/db-postgres/schema`                                                |
-| `@alexi/db/backends/sqlite`                                                 | `@alexi/db-sqlite`                           | `SQLiteBackend`, `SQLiteSchemaEditor`; schema editor also at `@alexi/db-sqlite/schema` (requires `--unstable-ffi`)                          |
+| `@alexi/db/backends/postgres`                                               | `@alexi/postgres`                            | `PostgresBackend`, `PostgresSchemaEditor`; schema editor also at `@alexi/postgres/schema`                                                   |
+| `@alexi/db/backends/sqlite`                                                 | `@alexi/sqlite`                              | `SQLiteBackend`, `SQLiteSchemaEditor`; schema editor also at `@alexi/sqlite/schema` (requires `--unstable-ffi`)                             |
 | `@alexi/staticfiles` (`BundleCommand`, `RunServerCommand`, `buildSWBundle`) | `@alexi/bundler` / `@alexi/bundler/commands` | Add `BundlerConfig` to `INSTALLED_APPS` if your project bundles frontend/SW assets                                                          |
 | `@alexi/restframework`                                                      | `@alexi/restframework`                       | Unchanged root; added subpaths `/views`, `/exceptions`, `/status`, `/parsers`, `/schema`                                                    |
 | `@alexi/webui`                                                              | _(removed)_                                  | Replaced by Deno 2.9+ `deno desktop` — see [Native Desktop Migration](#8-native-desktop-migration-alexiwebui--alexicapacitor--deno-desktop) |

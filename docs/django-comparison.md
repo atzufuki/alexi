@@ -20,7 +20,7 @@ and features unique to each ecosystem.
 
 ## Core Feature Parity
 
-### ORM & Database (`@alexi/core/db`, `@alexi/db-postgres`, `@alexi/db-sqlite`)
+### ORM & Database (`@alexi/core/db`, `@alexi/postgres`, `@alexi/sqlite`)
 
 | Feature                             | Django | Alexi | Notes                                                                                                   |
 | ----------------------------------- | ------ | ----- | ------------------------------------------------------------------------------------------------------- |
@@ -47,8 +47,8 @@ and features unique to each ecosystem.
 
 | Backend    | Django | Alexi | Package                             |
 | ---------- | ------ | ----- | ----------------------------------- |
-| PostgreSQL | ✅     | ✅    | `@alexi/db-postgres` (`npm:pg`)     |
-| SQLite     | ✅     | ✅    | `@alexi/db-sqlite` (`@db/sqlite`)   |
+| PostgreSQL | ✅     | ✅    | `@alexi/postgres` (`npm:pg`)        |
+| SQLite     | ✅     | ✅    | `@alexi/sqlite` (`@db/sqlite`)      |
 | DenoKV     | ❌     | ✅    | `@alexi/core/db/backends/denokv`    |
 | IndexedDB  | ❌     | ✅    | `@alexi/core/db/backends/indexeddb` |
 | REST API   | ❌     | ✅    | `@alexi/core/db/backends/rest`      |

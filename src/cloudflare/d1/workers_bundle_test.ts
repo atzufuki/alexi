@@ -219,9 +219,9 @@ Deno.test("Workers bundle check: @alexi/core/db + @alexi/cloudflare/d1 bundles c
       "DenoKVBackend must not be pulled into Cloudflare Workers bundle",
     );
     assertEquals(
-      inputs.some((p) => p.includes("db-sqlite")),
+      inputs.some((p) => p.replaceAll("\\", "/").includes("src/sqlite/")),
       false,
-      "src/db-sqlite must not be pulled into Cloudflare Workers bundle",
+      "src/sqlite must not be pulled into Cloudflare Workers bundle",
     );
   } finally {
     await Deno.remove(entryPath).catch(() => {});

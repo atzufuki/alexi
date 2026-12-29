@@ -21,7 +21,7 @@
  *    `testMode: true` (`migrate --test` forward → backward → forward reversibility),
  *    confirming a completely clean round-trip!
  *
- * @module @alexi/db-sqlite/makemigrations_e2e_test
+ * @module @alexi/sqlite/makemigrations_e2e_test
  */
 
 import {

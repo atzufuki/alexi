@@ -52,8 +52,8 @@ packages total):
 | -------------------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **`@alexi/core`**          | `django` (core + `contrib.*`) | Pure TS (`@std/path` only). Subpaths: `/conf`, `/apps`, `/exceptions`, `/signals`, `/http`, `/urls`, `/middleware`, `/management` (`check`, `dumpdata`, `loaddata`, `startapp`, ...), `/db` (ORM, migrations, DenoKV/IndexedDB/REST), `/views` (CBVs, DTL, SSE & WebSockets), `/forms`, `/mail`, `/storage`, `/cache`, `/auth`, `/sessions`, `/messages`, `/admin` (with `TabularInline` & `StackedInline`), `/staticfiles`, `/test` (`TestClient`) |
 | **`@alexi/restframework`** | `djangorestframework`         | `APIView`, `GenericAPIView`, `GenericViewSet`, `ModelViewSet`, `ReadOnlyModelViewSet`, `Serializer`, `ModelSerializer`, `SimpleRouter`/`DefaultRouter`, OpenAPI 3.1 (`SchemaGenerator`, `OpenAPIView`, `SwaggerUIView`, `ScalarDocsView`), auth, permissions, throttling, pagination, filters, versioning, parsers, renderers                                                                                                                       |
-| **`@alexi/db-postgres`**   | `psycopg`                     | PostgreSQL ORM backend & migration schema editor (`npm:pg`)                                                                                                                                                                                                                                                                                                                                                                                         |
-| **`@alexi/db-sqlite`**     | SQLite driver                 | SQLite ORM backend & migration schema editor (`@db/sqlite`)                                                                                                                                                                                                                                                                                                                                                                                         |
+| **`@alexi/postgres`**      | `psycopg`                     | PostgreSQL ORM backend & migration schema editor (`npm:pg`)                                                                                                                                                                                                                                                                                                                                                                                         |
+| **`@alexi/sqlite`**        | SQLite driver                 | SQLite ORM backend & migration schema editor (`@db/sqlite`)                                                                                                                                                                                                                                                                                                                                                                                         |
 | **`@alexi/cloudflare`**    | Cloud platform adapters       | Pure-TS Cloudflare Workers adapters (starting with D1 ORM backend & async schema editor via `@alexi/cloudflare/d1`)                                                                                                                                                                                                                                                                                                                                 |
 | **`@alexi/bundler`**       | `django-vite` / bundler       | `esbuild` client & Service Worker bundling (`ASSETFILES_DIRS`, `bundle` command)                                                                                                                                                                                                                                                                                                                                                                    |
 | **`@alexi/create`**        | `django-admin startproject`   | Full-stack project scaffolding CLI                                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -75,8 +75,8 @@ deno add jsr:@alexi/core jsr:@alexi/restframework
 Optional native database drivers and bundler:
 
 ```bash
-deno add jsr:@alexi/db-postgres   # PostgreSQL
-deno add jsr:@alexi/db-sqlite     # SQLite
+deno add jsr:@alexi/postgres   # PostgreSQL
+deno add jsr:@alexi/sqlite     # SQLite
 deno add jsr:@alexi/bundler       # Client / Service Worker esbuild bundling
 ```
 
@@ -360,7 +360,7 @@ deno run -A --unstable-kv manage.ts bundle --settings ./project/settings.ts
 
 - Deno 2.0+ (Deno 2.9+ for native desktop packaging with `deno desktop`)
 - `--unstable-kv` flag when using the DenoKV backend
-- `--unstable-ffi` flag only when using `@alexi/db-sqlite`
+- `--unstable-ffi` flag only when using `@alexi/sqlite`
 
 ## Documentation
 

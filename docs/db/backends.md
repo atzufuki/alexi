@@ -8,8 +8,8 @@ REST APIs.
 
 | Backend           | Package / Import                    | Use Case                                    | Environment                    |
 | ----------------- | ----------------------------------- | ------------------------------------------- | ------------------------------ |
-| **PostgreSQL**    | `@alexi/db-postgres`                | Production relational SQL (`npm:pg`)        | Deno server                    |
-| **SQLite**        | `@alexi/db-sqlite`                  | Embedded local SQL (`@db/sqlite` FFI)       | Deno server (`--unstable-ffi`) |
+| **PostgreSQL**    | `@alexi/postgres`                   | Production relational SQL (`npm:pg`)        | Deno server                    |
+| **SQLite**        | `@alexi/sqlite`                     | Embedded local SQL (`@db/sqlite` FFI)       | Deno server (`--unstable-ffi`) |
 | **Cloudflare D1** | `@alexi/cloudflare/d1`              | Edge SQLite on Cloudflare Workers (pure TS) | Cloudflare Workers             |
 | **DenoKV**        | `@alexi/core/db/backends/denokv`    | Zero-config KV / Deno Deploy                | Deno server (`--unstable-kv`)  |
 | **IndexedDB**     | `@alexi/core/db/backends/indexeddb` | Offline-first browser storage               | Browser / SW                   |
@@ -32,8 +32,8 @@ For standalone scripts or tests, call `setup({ DATABASES })` from `@alexi/core`:
 // project/settings.ts (or standalone script)
 import { setup } from "@alexi/core";
 import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
-import { PostgresBackend } from "@alexi/db-postgres";
-import { SQLiteBackend } from "@alexi/db-sqlite";
+import { PostgresBackend } from "@alexi/postgres";
+import { SQLiteBackend } from "@alexi/sqlite";
 
 export const DATABASES = {
   // Choose the backend that fits your deployment:
@@ -106,14 +106,14 @@ const todos = await TodoModel.objects.using(backend).all().fetch();
 await remote.using("cache").save();
 ```
 
-## PostgreSQL Backend (`@alexi/db-postgres`)
+## PostgreSQL Backend (`@alexi/postgres`)
 
 Production relational SQL backend powered by `npm:pg`, with full transaction /
 savepoint support (`atomic()`), compiled `F()` and `Q()` SQL queries, and schema
 migrations (`PostgresSchemaEditor` / `PostgresMigrationSchemaEditor`).
 
 ```typescript
-import { PostgresBackend } from "@alexi/db-postgres";
+import { PostgresBackend } from "@alexi/postgres";
 
 const backend = new PostgresBackend({
   host: "localhost",
@@ -126,7 +126,7 @@ const backend = new PostgresBackend({
 });
 ```
 
-## SQLite Backend (`@alexi/db-sqlite`)
+## SQLite Backend (`@alexi/sqlite`)
 
 Embedded relational SQL backend using `@db/sqlite` FFI bindings. Ideal for local
 development, CI pipelines, single-file deployments, and desktop apps.
@@ -134,7 +134,7 @@ development, CI pipelines, single-file deployments, and desktop apps.
 > **Requires:** `--unstable-ffi`
 
 ```typescript
-import { SQLiteBackend } from "@alexi/db-sqlite";
+import { SQLiteBackend } from "@alexi/sqlite";
 
 const backend = new SQLiteBackend({
   path: "./data/app.db", // Use ":memory:" for ephemeral in-memory tests
@@ -378,8 +378,8 @@ and transactions (`beginTransaction`, `atomic`, `onCommit`).
 ## Best Practices
 
 1. **Pass pre-constructed instances in `DATABASES`** — Allows `esbuild` in
-   `@alexi/bundler` to tree-shake server drivers (`@alexi/db-postgres`,
-   `@alexi/db-sqlite`) out of browser/SW bundles.
+   `@alexi/bundler` to tree-shake server drivers (`@alexi/postgres`,
+   `@alexi/sqlite`) out of browser/SW bundles.
 2. **Use named backends** — Configure aliases (`default`, `cache`, `api`) in
    `DATABASES` and switch cleanly with `.using(alias)`.
 3. **Handle offline gracefully** — Fall back to IndexedDB cache when

@@ -4,7 +4,7 @@
  * Verifies:
  * - `@alexi/core/deno.jsonc` imports ONLY `@std/path` (zero FFI/npm/esbuild deps)
  * - `@alexi/core/deno.jsonc` exports all required v2 subpaths
- * - Separate opt-in packages (`db-postgres`, `db-sqlite`, `bundler`,
+ * - Separate opt-in packages (`postgres`, `sqlite`, `bundler`,
  *   `restframework`) depend strictly downward on `@alexi/core`
  * - New core modules (`./apps`, `./exceptions`, `./signals`, `./http`)
  * - Mail settings work via internal module store (no `globalThis.__alexiMailSettings`)
@@ -112,8 +112,8 @@ Deno.test("Phase 2: @alexi/core/deno.jsonc imports ONLY @std/path (zero FFI/npm/
 
 Deno.test("Phase 2: extracted packages depend strictly downward on @alexi/core", async () => {
   const packages = [
-    { dir: "db-postgres", name: "@alexi/db-postgres" },
-    { dir: "db-sqlite", name: "@alexi/db-sqlite" },
+    { dir: "postgres", name: "@alexi/postgres" },
+    { dir: "sqlite", name: "@alexi/sqlite" },
     { dir: "bundler", name: "@alexi/bundler" },
     { dir: "restframework", name: "@alexi/restframework" },
   ];

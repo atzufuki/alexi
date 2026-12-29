@@ -2,7 +2,7 @@
  * Pure-TypeScript Abstract SQLite Schema Editor
  *
  * Shared SQLite DDL generator and base class for both synchronous
- * (`@alexi/db-sqlite`) and asynchronous (`@alexi/cloudflare/d1`) SQLite
+ * (`@alexi/sqlite`) and asynchronous (`@alexi/cloudflare/d1`) SQLite
  * schema editors.
  *
  * Supports both direct `SchemaEditor` DDL operations and `IBackendSchemaEditor`

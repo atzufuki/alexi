@@ -465,7 +465,7 @@ Configure pre-constructed backend instances with `setup()` from `@alexi/core`
 
 ```typescript
 import { setup } from "@alexi/core";
-import { SQLiteBackend } from "@alexi/db-sqlite";
+import { SQLiteBackend } from "@alexi/sqlite";
 import { IndexedDBBackend } from "@alexi/core/db/backends/indexeddb";
 import { RestBackend } from "@alexi/core/db/backends/rest";
 

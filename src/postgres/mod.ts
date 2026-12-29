@@ -1,10 +1,10 @@
 /**
- * PostgreSQL Backend package for Alexi ORM (`@alexi/db-postgres`).
+ * PostgreSQL Backend package for Alexi ORM (`@alexi/postgres`).
  *
  * Provides the PostgreSQL database backend, query builder, schema editor,
  * and migration schema editor powered by `npm:pg`.
  *
- * @module @alexi/db-postgres
+ * @module @alexi/postgres
  */
 
 export { PostgresBackend } from "./backend.ts";

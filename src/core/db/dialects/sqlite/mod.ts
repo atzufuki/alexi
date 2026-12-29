@@ -2,7 +2,7 @@
  * Pure-TypeScript SQLite Dialect Utilities (`@alexi/core/db/dialects/sqlite`)
  *
  * Provides the SQLite query builder, value converters, type/operator maps, and
- * abstract DDL schema editor shared by native SQLite (`@alexi/db-sqlite`) and
+ * abstract DDL schema editor shared by native SQLite (`@alexi/sqlite`) and
  * Cloudflare D1 (`@alexi/cloudflare/d1`) with zero FFI or runtime-specific
  * dependencies.
  *
