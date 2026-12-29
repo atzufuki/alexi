@@ -417,14 +417,21 @@ export class MigrationExecutor {
           await this._recorder.recordApplied(fullName, loaded.appLabel);
         };
 
-        if (useTx) {
-          // Ensure tracking tables exist outside the migration transaction so
-          // a rollback does not drop the tracking table itself.
-          await this._recorder.ensureTable();
-          await this._deprecationRecorder.ensureTable();
-          await this._backend.atomic(runWork);
-        } else {
-          await runWork();
+        await schemaEditor.beginMigration();
+        let succeeded = false;
+        try {
+          if (useTx) {
+            // Ensure tracking tables exist outside the migration transaction so
+            // a rollback does not drop the tracking table itself.
+            await this._recorder.ensureTable();
+            await this._deprecationRecorder.ensureTable();
+            await this._backend.atomic(runWork);
+          } else {
+            await runWork();
+          }
+          succeeded = true;
+        } finally {
+          await schemaEditor.endMigration(succeeded);
         }
       }
 
@@ -534,12 +541,19 @@ export class MigrationExecutor {
           await this._recorder.recordUnapplied(fullName);
         };
 
-        if (useTx) {
-          await this._recorder.ensureTable();
-          await this._deprecationRecorder.ensureTable();
-          await this._backend.atomic(runWork);
-        } else {
-          await runWork();
+        await schemaEditor.beginMigration();
+        let succeeded = false;
+        try {
+          if (useTx) {
+            await this._recorder.ensureTable();
+            await this._deprecationRecorder.ensureTable();
+            await this._backend.atomic(runWork);
+          } else {
+            await runWork();
+          }
+          succeeded = true;
+        } finally {
+          await schemaEditor.endMigration(succeeded);
         }
       }
 

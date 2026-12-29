@@ -713,6 +713,22 @@ export async function buildProjectStateFromMigrations(
           }
           break;
         }
+        case "alterUniqueTogether": {
+          const fullName = _resolveModelKeyInState(
+            state,
+            appLabel,
+            op.model,
+          );
+          if (fullName) {
+            const existing = state.getModel(fullName)!;
+            const updated = new ModelState({
+              ...existing.toJSON(),
+              uniqueTogether: op.uniqueTogether,
+            });
+            state = state.withAddedModel(updated);
+          }
+          break;
+        }
       }
     }
   }

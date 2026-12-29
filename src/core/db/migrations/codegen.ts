@@ -227,8 +227,9 @@ export function generateMigrationFile(
 
   // Serialize forwards() operation statements
   const forwardsLines: string[] = [];
+  const unimplementedOps: string[] = [];
   for (const change of orderedChanges) {
-    const { lines, imports } = serializeChangeOperation(
+    const { lines, imports, unimplemented } = serializeChangeOperation(
       change,
       availableModelNames,
     );
@@ -236,6 +237,22 @@ export function generateMigrationFile(
       dbImports.add(sym);
     }
     forwardsLines.push(...lines);
+    if (unimplemented) {
+      unimplementedOps.push(unimplemented);
+    }
+  }
+
+  if (unimplementedOps.length > 0) {
+    const referencesSchema = forwardsLines.some((line) =>
+      line.includes("schema.")
+    );
+    if (!referencesSchema) {
+      forwardsLines.push("    void schema;");
+    }
+    const errMsg = `Unimplemented migration operation(s): ${
+      unimplementedOps.join("; ")
+    }. Replace this error with explicit migration operations before applying.`;
+    forwardsLines.push(`    throw new Error(${JSON.stringify(errMsg)});`);
   }
 
   // Build file sections
@@ -321,10 +338,11 @@ export function generateMigrationFile(
  * 2. `add_field` — columns added before indexes reference them
  * 3. `alter_field`
  * 4. `add_index` — after models and columns exist
- * 5. `remove_index` — before indexed columns or tables are removed
- * 6. `remove_field`
- * 7. `delete_model` — reverse topological order (referencing before referenced)
- * 8. Other changes (`rename_model`, `rename_field`, `alter_unique_together`)
+ * 5. `alter_unique_together` — after added columns exist and before removed columns are dropped
+ * 6. `remove_index` — before indexed columns or tables are removed
+ * 7. `remove_field`
+ * 8. `delete_model` — reverse topological order (referencing before referenced)
+ * 9. Other changes (`rename_model`, `rename_field`)
  */
 export function orderChangesTopologically(
   changes: Change[],
@@ -335,6 +353,7 @@ export function orderChangesTopologically(
   const addFields: Change[] = [];
   const alterFields: Change[] = [];
   const addIndexes: Change[] = [];
+  const alterUniqueTogethers: Change[] = [];
   const removeIndexes: Change[] = [];
   const removeFields: Change[] = [];
   const deleteModels: DeleteModelChange[] = [];
@@ -353,6 +372,9 @@ export function orderChangesTopologically(
         break;
       case "add_index":
         addIndexes.push(change);
+        break;
+      case "alter_unique_together":
+        alterUniqueTogethers.push(change);
         break;
       case "remove_index":
         removeIndexes.push(change);
@@ -385,6 +407,7 @@ export function orderChangesTopologically(
     ...addFields,
     ...alterFields,
     ...addIndexes,
+    ...alterUniqueTogethers,
     ...removeIndexes,
     ...removeFields,
     ...orderedDeletes,
@@ -1120,9 +1143,10 @@ function needsExplicitFieldForDeprecate(field: FieldState): boolean {
 function serializeChangeOperation(
   change: Change,
   availableModelNames: ReadonlySet<string>,
-): { lines: string[]; imports: string[] } {
+): { lines: string[]; imports: string[]; unimplemented?: string } {
   const imports: string[] = [];
   const lines: string[] = [];
+  let unimplemented: string | undefined;
 
   switch (change.type) {
     case "create_model":
@@ -1230,6 +1254,8 @@ function serializeChangeOperation(
       lines.push(
         `    // TODO: Rename field ${change.modelName}.${change.oldFieldName} → ${change.newFieldName} (use executeSQL or addField + copy + deprecateField)`,
       );
+      unimplemented =
+        `rename field ${change.modelName}.${change.oldFieldName} -> ${change.newFieldName}`;
       break;
     }
 
@@ -1237,20 +1263,22 @@ function serializeChangeOperation(
       lines.push(
         `    // TODO: Rename model ${change.oldModelName} → ${change.newModelName}`,
       );
+      unimplemented =
+        `rename model ${change.oldModelName} -> ${change.newModelName}`;
       break;
     }
 
     case "alter_unique_together": {
       lines.push(
-        `    // TODO: Update uniqueTogether constraint on ${change.modelName} to ${
+        `    await schema.alterUniqueTogether(${change.modelName}, ${
           JSON.stringify(change.newUniqueTogether)
-        }`,
+        }, ${JSON.stringify(change.oldUniqueTogether)});`,
       );
       break;
     }
   }
 
-  return { lines, imports };
+  return { lines, imports, unimplemented };
 }
 
 // ============================================================================

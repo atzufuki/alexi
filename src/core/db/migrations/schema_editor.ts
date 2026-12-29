@@ -62,6 +62,12 @@ export type ForwardsOp =
     resolvedIndexName?: string;
   }
   | { type: "dropIndex"; model: typeof Model; indexName: string }
+  | {
+    type: "alterUniqueTogether";
+    model: typeof Model;
+    uniqueTogether: string[][];
+    previousUniqueTogether?: string[][];
+  }
   | { type: "executeSQL"; sql: string; params?: unknown[] }
   | { type: "runDataMigration"; tableName: string };
 
@@ -194,6 +200,53 @@ export interface IBackendSchemaEditor {
     onDelete?: string,
   ): Promise<void>;
   dropConstraint(tableName: string, constraintName: string): Promise<void>;
+
+  /**
+   * Optional lifecycle hook invoked before a migration transaction starts
+   * (e.g. SQLite disables `PRAGMA foreign_keys` outside `BEGIN` so table
+   * rebuilds do not fire `ON DELETE CASCADE`).
+   */
+  beginMigration?(): Promise<void>;
+
+  /**
+   * Optional lifecycle hook invoked after a migration transaction finishes
+   * (e.g. SQLite restores `PRAGMA foreign_keys`).
+   */
+  endMigration?(succeeded: boolean): Promise<void>;
+
+  /**
+   * Optional backend-native `alterField` implementation that preserves the
+   * deprecation model while keeping `NOT NULL` / `UNIQUE` constraints on the
+   * altered column and relaxing blocking constraints on the deprecated column.
+   */
+  alterFieldWithDeprecation?(
+    tableName: string,
+    columnName: string,
+    deprecatedName: string,
+    newField: AnyField,
+    transform?: string,
+  ): Promise<void>;
+
+  /**
+   * Optional backend-native reversal for {@link alterFieldWithDeprecation}
+   * ensuring the deprecated column does not keep blocking constraints after
+   * rollback.
+   */
+  reverseAlterFieldWithDeprecation?(
+    tableName: string,
+    columnName: string,
+    deprecatedName: string,
+  ): Promise<void>;
+
+  /**
+   * Optional backend-native `uniqueTogether` update accepting resolved
+   * database column name tuples.
+   */
+  alterUniqueTogether?(
+    tableName: string,
+    oldUniqueTogether: string[][],
+    newUniqueTogether: string[][],
+  ): Promise<void>;
 
   // Utility
   executeRaw(sql: string, params?: unknown[]): Promise<void>;
@@ -577,71 +630,85 @@ export class MigrationSchemaEditor {
     options?: AlterFieldOptions,
   ): Promise<void> {
     const tableName = this._getTableName(model);
-    const tempName = `_temp_${fieldName}`;
+    const columnName = this._resolveColumnName(fieldName, newField);
+    const deprecatedName = this._getDeprecatedName(columnName);
 
     this._log(`Altering field ${fieldName} on ${model.name}...`);
 
     if (!this._recordOnly) {
-      // Step 1: Add new column with temporary name.
-      // SQLite and PostgreSQL reject `ADD COLUMN ... NOT NULL` without a
-      // default on populated tables (and SQLite rejects `ADD COLUMN ... UNIQUE`).
-      // Stage the temporary column as nullable/non-unique before copying data.
-      this._logVerbose(`  Step 1: Adding temp column ${tempName}`);
-      const needsNullableStaging = (!newField.options?.null &&
-        !(typeof newField.hasDefault === "function" &&
-          newField.hasDefault())) ||
-        Boolean(newField.options?.unique);
-      const tempField =
-        needsNullableStaging && typeof newField.clone === "function"
-          ? newField.clone({ null: true, unique: false })
-          : newField;
-      await this._backendEditor.addColumn(tableName, tempName, tempField);
-
-      // Step 2: Copy data from old column to new column
-      this._logVerbose(`  Step 2: Copying data ${fieldName} → ${tempName}`);
       const transform = options?.transform
         ? this._buildTransformExpression(options.transform)
         : undefined;
-      await this._backendEditor.copyColumnData(
-        tableName,
-        fieldName,
-        tempName,
-        transform,
-      );
 
-      // Step 3: Deprecate old column
-      this._logVerbose(`  Step 3: Deprecating old column ${fieldName}`);
-      const deprecatedName = this._getDeprecatedName(fieldName);
-      // If a stale deprecated column from a prior rollback cycle exists,
-      // drop it before renaming so repeated rollback/re-apply cycles succeed.
-      const staleExists = await this._backendEditor.columnExists(
-        tableName,
-        deprecatedName,
-      );
-      if (staleExists) {
-        this._logVerbose(
-          `  Dropping stale deprecated column ${deprecatedName} from prior rollback`,
+      if (
+        typeof this._backendEditor.alterFieldWithDeprecation === "function"
+      ) {
+        await this._backendEditor.alterFieldWithDeprecation(
+          tableName,
+          columnName,
+          deprecatedName,
+          newField,
+          transform,
         );
-        await this._backendEditor.dropColumn(tableName, deprecatedName);
+      } else {
+        // Generic fallback for schemaless / NoSQL backends (DenoKV, IndexedDB)
+        const tempName = `_temp_${columnName}`;
+
+        // Step 1: Add new column with temporary name.
+        // Stage the temporary column as nullable/non-unique before copying data.
+        this._logVerbose(`  Step 1: Adding temp column ${tempName}`);
+        const needsNullableStaging = (!newField.options?.null &&
+          !(typeof newField.hasDefault === "function" &&
+            newField.hasDefault())) ||
+          Boolean(newField.options?.unique);
+        const tempField =
+          needsNullableStaging && typeof newField.clone === "function"
+            ? newField.clone({ null: true, unique: false })
+            : newField;
+        await this._backendEditor.addColumn(tableName, tempName, tempField);
+
+        // Step 2: Copy data from old column to new column
+        this._logVerbose(`  Step 2: Copying data ${columnName} → ${tempName}`);
+        await this._backendEditor.copyColumnData(
+          tableName,
+          columnName,
+          tempName,
+          transform,
+        );
+
+        // Step 3: Deprecate old column
+        this._logVerbose(`  Step 3: Deprecating old column ${columnName}`);
+        // If a stale deprecated column from a prior rollback cycle exists,
+        // drop it before renaming so repeated rollback/re-apply cycles succeed.
+        const staleExists = await this._backendEditor.columnExists(
+          tableName,
+          deprecatedName,
+        );
+        if (staleExists) {
+          this._logVerbose(
+            `  Dropping stale deprecated column ${deprecatedName} from prior rollback`,
+          );
+          await this._backendEditor.dropColumn(tableName, deprecatedName);
+        }
+        await this._backendEditor.renameColumn(
+          tableName,
+          columnName,
+          deprecatedName,
+        );
+
+        // Step 4: Rename temp column to original name
+        this._logVerbose(`  Step 4: Renaming ${tempName} → ${columnName}`);
+        await this._backendEditor.renameColumn(tableName, tempName, columnName);
       }
-      await this._backendEditor.renameColumn(
-        tableName,
-        fieldName,
-        deprecatedName,
-      );
 
       this._deprecations.push({
         type: "field",
-        originalName: fieldName,
+        originalName: columnName,
         deprecatedName,
         migrationName: this._migrationName,
         tableName,
         deprecatedAt: new Date(),
       });
-
-      // Step 4: Rename temp column to original name
-      this._logVerbose(`  Step 4: Renaming ${tempName} → ${fieldName}`);
-      await this._backendEditor.renameColumn(tableName, tempName, fieldName);
     }
 
     this._operationLog.push({
@@ -650,6 +717,81 @@ export class MigrationSchemaEditor {
       fieldName,
       newField,
       options,
+    });
+  }
+
+  /**
+   * Update the `uniqueTogether` constraints on a model's table.
+   *
+   * Resolves field names to database column names (including `ForeignKey`
+   * `_id` suffixes and custom `dbColumn` options) before delegating to the
+   * backend schema editor.
+   *
+   * @param model - Model class (snapshot model)
+   * @param uniqueTogether - Target `uniqueTogether` field-name tuples
+   * @param previousUniqueTogether - Prior `uniqueTogether` tuples (used for
+   *   removing old constraints and for automatic rollback via `autoReverse()`)
+   */
+  async alterUniqueTogether(
+    model: typeof Model,
+    uniqueTogether: string[][],
+    previousUniqueTogether: string[][] = [],
+  ): Promise<void> {
+    const tableName = this._getTableName(model);
+
+    this._log(`Altering uniqueTogether on ${model.name}...`);
+
+    if (!this._recordOnly) {
+      // deno-lint-ignore no-explicit-any
+      const instance = new (model as any)() as Record<string, unknown>;
+      const resolveTuple = (tuple: string[]): string[] =>
+        tuple.map((fieldName) => {
+          const field = instance[fieldName] as AnyField | undefined;
+          return field ? this._resolveColumnName(fieldName, field) : fieldName;
+        });
+
+      const resolvedNew = uniqueTogether
+        .filter((t) => t.length > 0)
+        .map(resolveTuple);
+      const resolvedOld = previousUniqueTogether
+        .filter((t) => t.length > 0)
+        .map(resolveTuple);
+
+      if (typeof this._backendEditor.alterUniqueTogether === "function") {
+        await this._backendEditor.alterUniqueTogether(
+          tableName,
+          resolvedOld,
+          resolvedNew,
+        );
+      } else {
+        // Generic fallback using unique indexes (DenoKV, IndexedDB, DryRun)
+        const keyOf = (cols: string[]): string => [...cols].sort().join(",");
+        const oldMap = new Map(resolvedOld.map((cols) => [keyOf(cols), cols]));
+        const newMap = new Map(resolvedNew.map((cols) => [keyOf(cols), cols]));
+
+        for (const [key, cols] of oldMap) {
+          if (!newMap.has(key)) {
+            await this._backendEditor.dropIndex(
+              `idx_${tableName}_${cols.join("_")}_uniq`,
+            );
+          }
+        }
+        for (const [key, cols] of newMap) {
+          if (!oldMap.has(key)) {
+            await this._backendEditor.createIndex(tableName, cols, {
+              name: `idx_${tableName}_${cols.join("_")}_uniq`,
+              unique: true,
+            });
+          }
+        }
+      }
+    }
+
+    this._operationLog.push({
+      type: "alterUniqueTogether",
+      model,
+      uniqueTogether,
+      previousUniqueTogether,
     });
   }
 
@@ -888,45 +1030,57 @@ export class MigrationSchemaEditor {
           break;
 
         case "alterField": {
-          // forwards() did:
-          //   addColumn(_temp_X, newField)
-          //   copyData X → _temp_X
-          //   renameColumn X → _deprecated_<mig>_X   (original is now deprecated)
-          //   renameColumn _temp_X → X               (new column is now X)
-          //
-          // backwards() must:
-          //   1. Rename current X → another temp slot (so the name is free)
-          //   2. Rename _deprecated_<mig>_X → X      (restore original)
-          //   3. Deprecate the new-type column under a distinguishable name
-          //
-          // We use _bwd_<X> as the temp slot.
+          // forwards() preserved the old column values under _deprecated_<mig>_<col>
+          // and installed the altered column under <col>.
+          // backwards() swaps them back while ensuring the deprecated slot does
+          // not keep blocking constraints.
           const tableName = this._getTableName(op.model);
-          const deprecatedName = this._getDeprecatedName(op.fieldName);
-          const bwdTempName = `_bwd_${op.fieldName}`;
+          const columnName = this._resolveColumnName(op.fieldName, op.newField);
+          const deprecatedName = this._getDeprecatedName(columnName);
 
-          // Step 1: park the current (new-type) column aside
           if (!this._recordOnly) {
-            await this._backendEditor.renameColumn(
-              tableName,
-              op.fieldName,
-              bwdTempName,
-            );
-            // Step 2: restore the original column from its deprecated slot
-            await this._backendEditor.renameColumn(
-              tableName,
-              deprecatedName,
-              op.fieldName,
-            );
-            // Step 3: rename the parked new-type column to the deprecated slot
-            //         (keeps the data accessible, frees _bwd_ name)
-            await this._backendEditor.renameColumn(
-              tableName,
-              bwdTempName,
-              deprecatedName,
-            );
+            if (
+              typeof this._backendEditor.reverseAlterFieldWithDeprecation ===
+                "function"
+            ) {
+              await this._backendEditor.reverseAlterFieldWithDeprecation(
+                tableName,
+                columnName,
+                deprecatedName,
+              );
+            } else {
+              const bwdTempName = `_bwd_${columnName}`;
+              // Step 1: park the current (new-type) column aside
+              await this._backendEditor.renameColumn(
+                tableName,
+                columnName,
+                bwdTempName,
+              );
+              // Step 2: restore the original column from its deprecated slot
+              await this._backendEditor.renameColumn(
+                tableName,
+                deprecatedName,
+                columnName,
+              );
+              // Step 3: rename the parked new-type column to the deprecated slot
+              //         (keeps the data accessible, frees _bwd_ name)
+              await this._backendEditor.renameColumn(
+                tableName,
+                bwdTempName,
+                deprecatedName,
+              );
+            }
           }
           break;
         }
+
+        case "alterUniqueTogether":
+          await this.alterUniqueTogether(
+            op.model,
+            op.previousUniqueTogether ?? [],
+            op.uniqueTogether,
+          );
+          break;
 
         case "createIndex":
           if (op.resolvedIndexName) {
@@ -946,6 +1100,30 @@ export class MigrationSchemaEditor {
           // Should never reach here due to the guards above, but satisfies exhaustiveness.
           break;
       }
+    }
+  }
+
+  /**
+   * Prepare the underlying backend editor before a migration transaction starts.
+   */
+  async beginMigration(): Promise<void> {
+    if (
+      !this._recordOnly &&
+      typeof this._backendEditor.beginMigration === "function"
+    ) {
+      await this._backendEditor.beginMigration();
+    }
+  }
+
+  /**
+   * Finalize the underlying backend editor after a migration transaction ends.
+   */
+  async endMigration(succeeded: boolean): Promise<void> {
+    if (
+      !this._recordOnly &&
+      typeof this._backendEditor.endMigration === "function"
+    ) {
+      await this._backendEditor.endMigration(succeeded);
     }
   }
 

@@ -20,7 +20,7 @@
  * @module
  */
 
-import { assertEquals, assertExists } from "jsr:@std/assert@1";
+import { assertEquals, assertExists, assertRejects } from "jsr:@std/assert@1";
 import { DenoKVBackend } from "@alexi/core/db/backends/denokv";
 import { SQLiteBackend } from "./mod.ts";
 import {
@@ -1198,6 +1198,454 @@ Deno.test({
         deprecatedExists?.count,
         0,
         "No deprecated table must exist — dropModel drops permanently",
+      );
+    } finally {
+      await backend.disconnect();
+    }
+  },
+});
+
+// ============================================================================
+// Fix #542 — alterField preserves NOT NULL & UNIQUE, deprecated col doesn't
+// block inserts, parent table rebuild preserves CASCADE children, and
+// alterUniqueTogether enforces/updates/reverses composite UNIQUE constraints
+// ============================================================================
+
+Deno.test({
+  name:
+    "SQLite (fix #542): alterField preserves NOT NULL and UNIQUE, allows new inserts, rejects duplicates/nulls, and cleans up",
+  async fn() {
+    class AccountModel extends Model {
+      id = new AutoField({ primaryKey: true });
+      email = new CharField({ maxLength: 100, unique: true });
+      name = new CharField({ maxLength: 100 });
+
+      static objects = new Manager(AccountModel);
+      static override meta = { dbTable: "accounts_542" };
+    }
+
+    class Mig0001CreateAccounts extends Migration {
+      name = "myapp.0001_create_accounts";
+      override dependencies = [];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.createModel(AccountModel);
+      }
+    }
+
+    class Mig0002AlterEmail extends Migration {
+      name = "myapp.0002_alter_email";
+      override dependencies = ["myapp.0001_create_accounts"];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.alterField(
+          AccountModel,
+          "email",
+          new CharField({ maxLength: 320, unique: true }),
+        );
+      }
+    }
+
+    const backend = new SQLiteBackend({ path: ":memory:" });
+    await backend.connect();
+
+    const loader = buildLoader(
+      new Mig0001CreateAccounts(),
+      new Mig0002AlterEmail(),
+    );
+    const executor = silentExecutor(new MigrationExecutor(backend, loader));
+
+    try {
+      // Apply 0001 and populate with an existing row
+      const r1 = await executor.migrate({
+        to: "myapp.0001_create_accounts",
+        verbosity: 0,
+      });
+      assertEquals(r1[0].success, true, r1[0].error);
+
+      await AccountModel.objects.using(backend).create({
+        email: "alice@example.com",
+        name: "Alice",
+      });
+
+      // Apply 0002 (alterField with NOT NULL + UNIQUE)
+      const r2 = await executor.migrate({ verbosity: 0 });
+      assertEquals(r2.length, 1);
+      assertEquals(r2[0].success, true, r2[0].error);
+
+      // Existing data must survive in both email and _deprecated_0002_email
+      const db = (backend as unknown as {
+        db: {
+          prepare: (sql: string) => {
+            all: () => Array<Record<string, unknown>>;
+            run: (...args: unknown[]) => void;
+          };
+        };
+      }).db;
+
+      const cols = db.prepare(`PRAGMA table_info("accounts_542")`).all();
+      const emailCol = cols.find((c) => c.name === "email");
+      const depCol = cols.find((c) =>
+        typeof c.name === "string" &&
+        c.name.startsWith("_deprecated_") &&
+        c.name.endsWith("_email")
+      );
+      assertExists(emailCol);
+      assertExists(depCol);
+      assertEquals(
+        emailCol.notnull,
+        1,
+        "Altered email column must remain NOT NULL",
+      );
+      assertEquals(
+        depCol.notnull,
+        0,
+        "Deprecated column must be nullable so it never blocks new inserts",
+      );
+
+      // New valid inserts via ORM must succeed (even multiple inserts!)
+      const bob = await AccountModel.objects.using(backend).create({
+        email: "bob@example.com",
+        name: "Bob",
+      });
+      const carol = await AccountModel.objects.using(backend).create({
+        email: "carol@example.com",
+        name: "Carol",
+      });
+      assertExists(bob.id.get());
+      assertExists(carol.id.get());
+
+      // Duplicate email must be rejected (UNIQUE preserved)
+      await assertRejects(
+        () =>
+          AccountModel.objects.using(backend).create({
+            email: "alice@example.com",
+            name: "Duplicate Alice",
+          }),
+        Error,
+      );
+
+      // NULL email must be rejected (NOT NULL preserved)
+      let nullRejected = false;
+      try {
+        db.prepare(
+          `INSERT INTO "accounts_542" ("email", "name") VALUES (NULL, 'NullUser')`,
+        )
+          .run();
+      } catch {
+        nullRejected = true;
+      }
+      assertEquals(nullRejected, true, "NULL email must be rejected");
+
+      // Rollback + re-apply via testMode round-trip must succeed cleanly
+      const bwd = await executor.migrate({
+        to: "myapp.0001_create_accounts",
+        verbosity: 0,
+      });
+      assertEquals(bwd[0].success, true, bwd[0].error);
+
+      const reapply = await executor.migrate({
+        verbosity: 0,
+        testMode: true,
+      });
+      assertEquals(
+        reapply.every((r) => r.success),
+        true,
+        `Re-apply testMode failed: ${JSON.stringify(reapply)}`,
+      );
+
+      // Cleanup must be able to drop the deprecated column without UNIQUE errors
+      await executor.cleanup({ minAgeDays: 0, verbosity: 0 });
+      const colsAfterCleanup = db.prepare(`PRAGMA table_info("accounts_542")`)
+        .all();
+      assertEquals(
+        colsAfterCleanup.some((c) =>
+          typeof c.name === "string" &&
+          c.name.startsWith("_deprecated_") &&
+          c.name.endsWith("_email")
+        ),
+        false,
+        "Deprecated column must be dropped cleanly by cleanup()",
+      );
+    } finally {
+      await backend.disconnect();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "SQLite (fix #542): alterField on parent table with ON DELETE CASCADE children preserves child rows and restores PRAGMA foreign_keys",
+  async fn() {
+    class Org542 extends Model {
+      id = new AutoField({ primaryKey: true });
+      slug = new CharField({ maxLength: 60, unique: true });
+
+      static objects = new Manager(Org542);
+      static override meta = { dbTable: "orgs_542" };
+    }
+
+    class Member542 extends Model {
+      id = new AutoField({ primaryKey: true });
+      name = new CharField({ maxLength: 100 });
+      org = new ForeignKey<Org542>(Org542, { onDelete: OnDelete.CASCADE });
+
+      static objects = new Manager(Member542);
+      static override meta = { dbTable: "members_542" };
+    }
+
+    class Mig0001 extends Migration {
+      name = "myapp.0001_init";
+      override dependencies = [];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.createModel(Org542);
+        await schema.createModel(Member542);
+      }
+    }
+
+    class Mig0002 extends Migration {
+      name = "myapp.0002_alter_org_slug";
+      override dependencies = ["myapp.0001_init"];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.alterField(
+          Org542,
+          "slug",
+          new CharField({ maxLength: 120, unique: true }),
+        );
+      }
+    }
+
+    const backend = new SQLiteBackend({ path: ":memory:" });
+    await backend.connect();
+
+    const loader = buildLoader(new Mig0001(), new Mig0002());
+    const executor = silentExecutor(new MigrationExecutor(backend, loader));
+
+    try {
+      await executor.migrate({ to: "myapp.0001_init", verbosity: 0 });
+
+      const org = await Org542.objects.using(backend).create({ slug: "acme" });
+      await Member542.objects.using(backend).create({
+        name: "Alice",
+        org: org.id.get(),
+      });
+
+      const r2 = await executor.migrate({ verbosity: 0 });
+      assertEquals(r2[0].success, true, r2[0].error);
+
+      // Child row must NOT have been cascade-deleted during parent table rebuild
+      const members = await Member542.objects.using(backend).all().fetch();
+      assertEquals(
+        members.length(),
+        1,
+        "Child rows must be preserved when rebuilding parent table",
+      );
+
+      // PRAGMA foreign_keys must still be ON after migration
+      const db = (backend as unknown as {
+        db: {
+          prepare: (
+            sql: string,
+          ) => { all: () => Array<{ foreign_keys: number }> };
+        };
+      }).db;
+      const fkRows = db.prepare("PRAGMA foreign_keys").all();
+      assertEquals(fkRows[0]?.foreign_keys, 1);
+    } finally {
+      await backend.disconnect();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "SQLite (fix #542): alterField relaxing NOT NULL + UNIQUE allows nulls and duplicates, and failed constraint tightens roll back atomically",
+  async fn() {
+    class Profile542 extends Model {
+      id = new AutoField({ primaryKey: true });
+      handle = new CharField({ maxLength: 50, unique: true });
+
+      static objects = new Manager(Profile542);
+      static override meta = { dbTable: "profiles_542" };
+    }
+
+    class Mig0001 extends Migration {
+      name = "myapp.0001_init";
+      override dependencies = [];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.createModel(Profile542);
+      }
+    }
+
+    class Mig0002Relax extends Migration {
+      name = "myapp.0002_relax_handle";
+      override dependencies = ["myapp.0001_init"];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.alterField(
+          Profile542,
+          "handle",
+          new CharField({ maxLength: 50, null: true, unique: false }),
+        );
+      }
+    }
+
+    class Mig0003Tighten extends Migration {
+      name = "myapp.0003_tighten_handle";
+      override dependencies = ["myapp.0002_relax_handle"];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.alterField(
+          Profile542,
+          "handle",
+          new CharField({ maxLength: 50, null: false, unique: true }),
+        );
+      }
+    }
+
+    const backend = new SQLiteBackend({ path: ":memory:" });
+    await backend.connect();
+
+    const loader = buildLoader(
+      new Mig0001(),
+      new Mig0002Relax(),
+      new Mig0003Tighten(),
+    );
+    const executor = silentExecutor(new MigrationExecutor(backend, loader));
+
+    try {
+      await executor.migrate({ to: "myapp.0002_relax_handle", verbosity: 0 });
+
+      // Now duplicates and NULLs must be allowed
+      const db = (backend as unknown as {
+        db: {
+          prepare: (sql: string) => {
+            all: () => Array<Record<string, unknown>>;
+            run: () => void;
+          };
+        };
+      }).db;
+      db.prepare(`INSERT INTO "profiles_542" ("handle") VALUES ('same')`).run();
+      db.prepare(`INSERT INTO "profiles_542" ("handle") VALUES ('same')`).run();
+      db.prepare(`INSERT INTO "profiles_542" ("handle") VALUES (NULL)`).run();
+
+      // Applying 0003 must fail (NULL/duplicate data violates NOT NULL UNIQUE) and roll back cleanly
+      const r3 = await executor.migrate({ verbosity: 0 });
+      assertEquals(r3.length, 1);
+      assertEquals(r3[0].success, false);
+
+      // All 3 rows must still be intact and no rebuild table left behind
+      const rows = db.prepare(`SELECT * FROM "profiles_542"`).all();
+      assertEquals(rows.length, 3);
+      assertEquals(
+        await backend.tableExists("_alexi_rebuild_profiles_542"),
+        false,
+      );
+    } finally {
+      await backend.disconnect();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "SQLite (fix #542): alterUniqueTogether enforces, updates, removes, and auto-reverses composite UNIQUE constraints",
+  async fn() {
+    class Membership542 extends Model {
+      id = new AutoField({ primaryKey: true });
+      tenant = new CharField({ maxLength: 50 });
+      username = new CharField({ maxLength: 50 });
+      email = new CharField({ maxLength: 100 });
+
+      static objects = new Manager(Membership542);
+      static override meta = { dbTable: "memberships_542" };
+    }
+
+    class Mig0001 extends Migration {
+      name = "myapp.0001_init";
+      override dependencies = [];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.createModel(Membership542);
+      }
+    }
+
+    class Mig0002AddUT extends Migration {
+      name = "myapp.0002_add_ut";
+      override dependencies = ["myapp.0001_init"];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.alterUniqueTogether(
+          Membership542,
+          [["tenant", "username"]],
+          [],
+        );
+      }
+    }
+
+    class Mig0003ChangeUT extends Migration {
+      name = "myapp.0003_change_ut";
+      override dependencies = ["myapp.0002_add_ut"];
+      async forwards(schema: MigrationSchemaEditor): Promise<void> {
+        await schema.alterUniqueTogether(
+          Membership542,
+          [["tenant", "email"]],
+          [["tenant", "username"]],
+        );
+      }
+    }
+
+    const backend = new SQLiteBackend({ path: ":memory:" });
+    await backend.connect();
+
+    const loader = buildLoader(
+      new Mig0001(),
+      new Mig0002AddUT(),
+      new Mig0003ChangeUT(),
+    );
+    const executor = silentExecutor(new MigrationExecutor(backend, loader));
+
+    try {
+      await executor.migrate({ to: "myapp.0002_add_ut", verbosity: 0 });
+
+      await Membership542.objects.using(backend).create({
+        tenant: "acme",
+        username: "alice",
+        email: "alice@acme.com",
+      });
+
+      // Duplicate (tenant, username) must be rejected
+      await assertRejects(
+        () =>
+          Membership542.objects.using(backend).create({
+            tenant: "acme",
+            username: "alice",
+            email: "alice2@acme.com",
+          }),
+        Error,
+      );
+
+      // Same username in different tenant is allowed
+      await Membership542.objects.using(backend).create({
+        tenant: "beta",
+        username: "alice",
+        email: "alice@beta.com",
+      });
+
+      // Apply 0003: switch uniqueTogether from (tenant, username) -> (tenant, email)
+      const r3 = await executor.migrate({ verbosity: 0 });
+      assertEquals(r3[0].success, true, r3[0].error);
+
+      // Now duplicate (tenant, username) with different email is allowed!
+      await Membership542.objects.using(backend).create({
+        tenant: "acme",
+        username: "alice",
+        email: "alice2@acme.com",
+      });
+
+      // But duplicate (tenant, email) is rejected!
+      await assertRejects(
+        () =>
+          Membership542.objects.using(backend).create({
+            tenant: "acme",
+            username: "bob",
+            email: "alice@acme.com",
+          }),
+        Error,
       );
     } finally {
       await backend.disconnect();

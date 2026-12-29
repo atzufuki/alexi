@@ -501,3 +501,49 @@ Deno.test(
     assertEquals(bwdLog.length, 0);
   },
 );
+
+// ============================================================================
+// fix #542 — alterUniqueTogether recording and autoReverse
+// ============================================================================
+
+Deno.test("MigrationSchemaEditor: records alterUniqueTogether op", async () => {
+  const editor = makeEditor("0002_unique_together");
+  await editor.alterUniqueTogether(
+    ArticleModel,
+    [["title", "id"]],
+    [],
+  );
+
+  const log = editor.getOperationLog();
+  assertEquals(log.length, 1);
+  assertEquals(log[0].type, "alterUniqueTogether");
+  if (log[0].type === "alterUniqueTogether") {
+    assertEquals(log[0].model, ArticleModel);
+    assertEquals(log[0].uniqueTogether, [["title", "id"]]);
+    assertEquals(log[0].previousUniqueTogether, []);
+  }
+});
+
+Deno.test(
+  "MigrationSchemaEditor.autoReverse: reverses alterUniqueTogether back to previousUniqueTogether",
+  async () => {
+    const fwdEditor = makeEditor("0002_unique_together");
+    await fwdEditor.alterUniqueTogether(
+      ArticleModel,
+      [["title", "id"]],
+      [["title"]],
+    );
+    const log = fwdEditor.getOperationLog();
+
+    const bwdEditor = makeEditor("0002_unique_together");
+    await bwdEditor.autoReverse(log);
+
+    const bwdLog = bwdEditor.getOperationLog();
+    assertEquals(bwdLog.length, 1);
+    assertEquals(bwdLog[0].type, "alterUniqueTogether");
+    if (bwdLog[0].type === "alterUniqueTogether") {
+      assertEquals(bwdLog[0].uniqueTogether, [["title"]]);
+      assertEquals(bwdLog[0].previousUniqueTogether, [["title", "id"]]);
+    }
+  },
+);
