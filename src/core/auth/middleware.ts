@@ -393,6 +393,7 @@ export class AuthenticationMiddleware extends BaseMiddleware {
         userInstance: undefined,
         authChecked: true,
         authRejected: true,
+        authRejectReason: "revoked",
         authScheme: undefined,
       });
       req["user"] = null;
@@ -441,6 +442,7 @@ export class AuthenticationMiddleware extends BaseMiddleware {
                 userInstance: undefined,
                 authChecked: true,
                 authRejected: true,
+                authRejectReason: "revoked",
                 authScheme: undefined,
               });
               req["user"] = null;
@@ -459,6 +461,7 @@ export class AuthenticationMiddleware extends BaseMiddleware {
             userInstance: undefined,
             authChecked: true,
             authRejected: true,
+            authRejectReason: "revoked",
             authScheme: undefined,
           });
           req["user"] = null;
@@ -480,6 +483,7 @@ export class AuthenticationMiddleware extends BaseMiddleware {
             userInstance: undefined,
             authChecked: true,
             authRejected: true,
+            authRejectReason: "revoked",
             authScheme: undefined,
           });
           req["user"] = null;
@@ -508,6 +512,7 @@ export class AuthenticationMiddleware extends BaseMiddleware {
           userInstance: undefined,
           authChecked: true,
           authRejected: true,
+          authRejectReason: "invalid_token",
           authScheme: undefined,
         });
       }
