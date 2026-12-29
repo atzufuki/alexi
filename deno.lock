@@ -419,7 +419,7 @@
     "members": {
       "src/bundler": {
         "dependencies": [
-          "jsr:@alexi/core@0.53.6",
+          "jsr:@alexi/core@0.60.0",
           "jsr:@luca/esbuild-deno-loader@~0.11.1",
           "jsr:@std/path@1",
           "npm:esbuild@0.24"
@@ -427,7 +427,7 @@
       },
       "src/cloudflare": {
         "dependencies": [
-          "jsr:@alexi/core@0.53.6"
+          "jsr:@alexi/core@0.60.0"
         ]
       },
       "src/core": {
@@ -442,18 +442,18 @@
       },
       "src/postgres": {
         "dependencies": [
-          "jsr:@alexi/core@0.53.6"
+          "jsr:@alexi/core@0.60.0"
         ]
       },
       "src/sqlite": {
         "dependencies": [
-          "jsr:@alexi/core@0.53.6",
+          "jsr:@alexi/core@0.60.0",
           "jsr:@db/sqlite@0.12"
         ]
       },
       "src/restframework": {
         "dependencies": [
-          "jsr:@alexi/core@0.53.6",
+          "jsr:@alexi/core@0.60.0",
           "jsr:@std/assert@1"
         ]
       }

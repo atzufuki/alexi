@@ -1,6 +1,6 @@
 {
   "name": "@alexi/create",
-  "version": "0.53.6",
+  "version": "0.60.0",
   "license": "MIT",
   "exports": {
     ".": "./main.ts",

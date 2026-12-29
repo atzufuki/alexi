@@ -1,6 +1,6 @@
 {
   "name": "@atzufuki/alexi",
-  "version": "0.53.6",
+  "version": "0.60.0",
   "workspace": [
     "./src/core",
     "./src/postgres",
