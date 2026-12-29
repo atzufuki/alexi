@@ -32,6 +32,8 @@ import {
 } from "@alexi/core/db";
 import type { ModelMeta } from "@alexi/core/db";
 import { createQueryState } from "@alexi/core/db/query";
+import { _setAsyncStorageLoaderForTesting } from "../core/db/transaction.ts";
+import { PostgresBackend } from "./backend.ts";
 import { PostgresQueryBuilder } from "./query_builder.ts";
 import { PostgresSchemaEditor } from "./schema_editor.ts";
 import { PostgresMigrationSchemaEditor } from "./migration_schema_editor.ts";
@@ -193,3 +195,132 @@ Deno.test("Phase 4a (Postgres): QueryBuilder selectRelated JOIN columns, annotat
   );
   assertEquals(fUpdate.params, [1]);
 });
+
+Deno.test(
+  "PostgresBackend: bulkInsert() and bulkUpdate() execute on transaction PoolClient without AsyncLocalStorage",
+  async () => {
+    _setAsyncStorageLoaderForTesting(() => Promise.resolve(null));
+    try {
+      const poolQueries: string[] = [];
+      const clientSessions: Array<{ queries: string[]; released: boolean }> =
+        [];
+      let failOnSecondInsert = false;
+      let insertCount = 0;
+
+      const fakePool = {
+        query(sql: string) {
+          poolQueries.push(sql);
+          return Promise.resolve({ rows: [], rowCount: 0 });
+        },
+        connect() {
+          const session = { queries: [] as string[], released: false };
+          clientSessions.push(session);
+          const client = {
+            query(sql: string, params?: unknown[]) {
+              session.queries.push(sql);
+              if (sql.startsWith("INSERT INTO")) {
+                insertCount++;
+                if (failOnSecondInsert && insertCount === 2) {
+                  return Promise.reject(new Error("simulated insert error"));
+                }
+                return Promise.resolve({
+                  rows: [{ id: insertCount, name: params?.[0] ?? "author" }],
+                  rowCount: 1,
+                });
+              }
+              return Promise.resolve({ rows: [], rowCount: 1 });
+            },
+            release() {
+              session.released = true;
+            },
+          };
+          return Promise.resolve(client);
+        },
+      };
+
+      const backend = new PostgresBackend({
+        engine: "postgres",
+        name: "mock_pg",
+      });
+      // Attach mock pool directly so the unit test runs without a live server
+      // deno-lint-ignore no-explicit-any
+      (backend as any)._pool = fakePool;
+      // deno-lint-ignore no-explicit-any
+      (backend as any)._connected = true;
+
+      const a1 = new PgAuthor();
+      a1.name.set("Ada");
+      const a2 = new PgAuthor();
+      a2.name.set("Grace");
+
+      // 1. bulkInsert() runs every INSERT on the transaction PoolClient
+      const inserted = await backend.bulkInsert([a1, a2]);
+      assertEquals(inserted.length, 2);
+      assertEquals(poolQueries, []);
+      assertEquals(clientSessions.length, 1);
+      assertEquals(clientSessions[0].released, true);
+      assertEquals(clientSessions[0].queries[0], 'SET search_path TO "public"');
+      assertEquals(clientSessions[0].queries[1], "BEGIN");
+      assertEquals(
+        clientSessions[0].queries[2].startsWith("INSERT INTO"),
+        true,
+      );
+      assertEquals(
+        clientSessions[0].queries[3].startsWith("INSERT INTO"),
+        true,
+      );
+      assertEquals(clientSessions[0].queries[4], "COMMIT");
+
+      // 2. bulkUpdate() runs every UPDATE on the transaction PoolClient
+      a1.id.set(1);
+      a1.name.set("Ada Lovelace");
+      a2.id.set(2);
+      a2.name.set("Grace Hopper");
+      const updatedCount = await backend.bulkUpdate([a1, a2], ["name"]);
+      assertEquals(updatedCount, 2);
+      assertEquals(poolQueries, []);
+      assertEquals(clientSessions.length, 2);
+      assertEquals(clientSessions[1].released, true);
+      assertEquals(clientSessions[1].queries[0], 'SET search_path TO "public"');
+      assertEquals(clientSessions[1].queries[1], "BEGIN");
+      assertEquals(
+        clientSessions[1].queries[2].startsWith("UPDATE"),
+        true,
+      );
+      assertEquals(
+        clientSessions[1].queries[3].startsWith("UPDATE"),
+        true,
+      );
+      assertEquals(clientSessions[1].queries[4], "COMMIT");
+
+      // 3. Error mid-bulkInsert rolls back on the same PoolClient (never leaks to Pool)
+      insertCount = 0;
+      failOnSecondInsert = true;
+      const b1 = new PgAuthor();
+      b1.name.set("Alan");
+      const b2 = new PgAuthor();
+      b2.name.set("Barbara");
+      await assertRejects(
+        () => backend.bulkInsert([b1, b2]),
+        Error,
+        "simulated insert error",
+      );
+      assertEquals(poolQueries, []);
+      assertEquals(clientSessions.length, 3);
+      assertEquals(clientSessions[2].released, true);
+      assertEquals(clientSessions[2].queries[0], 'SET search_path TO "public"');
+      assertEquals(clientSessions[2].queries[1], "BEGIN");
+      assertEquals(
+        clientSessions[2].queries[2].startsWith("INSERT INTO"),
+        true,
+      );
+      assertEquals(
+        clientSessions[2].queries[3].startsWith("INSERT INTO"),
+        true,
+      );
+      assertEquals(clientSessions[2].queries[4], "ROLLBACK");
+    } finally {
+      _setAsyncStorageLoaderForTesting(null);
+    }
+  },
+);

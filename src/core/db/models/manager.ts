@@ -17,6 +17,10 @@ import type {
   OrderByField,
 } from "../query/types.ts";
 import { getBackend, getBackendByName, isInitialized } from "../setup.ts";
+import {
+  type TransactionOperationOptions,
+  unwrapTransactionBackend,
+} from "../transaction.ts";
 import { postSave, preSave } from "../../signals/mod.ts";
 
 export { Model } from "./model.ts";
@@ -125,9 +129,13 @@ export class Manager<T extends Model> {
    * const fresh = Article.objects.using('sync');
    * ```
    */
-  using(backend: DatabaseBackend | string): Manager<T> {
+  using(
+    backend: DatabaseBackend | string,
+    options?: TransactionOperationOptions,
+  ): Manager<T> {
     const manager = new Manager(this._modelClass);
 
+    let targetBackend: DatabaseBackend;
     if (typeof backend === "string") {
       const namedBackend = getBackendByName(backend);
       if (!namedBackend) {
@@ -136,10 +144,14 @@ export class Manager<T extends Model> {
             `Make sure it's registered in setup({ databases: { ... } }).`,
         );
       }
-      manager._backend = namedBackend;
+      targetBackend = namedBackend;
     } else {
-      manager._backend = backend;
+      targetBackend = backend;
     }
+
+    manager._backend = options?.transaction !== undefined
+      ? targetBackend.withTransaction(options.transaction)
+      : targetBackend;
 
     return manager;
   }
@@ -381,7 +393,8 @@ export class Manager<T extends Model> {
     const savedData = await backend.insert(instance);
 
     // Assign _backend BEFORE fromDB() so ForeignKey fields receive it
-    (instance as unknown as { _backend: DatabaseBackend })._backend = backend;
+    (instance as unknown as { _backend: DatabaseBackend })._backend =
+      unwrapTransactionBackend(backend);
 
     // Update instance with saved data (including auto-generated ID)
     instance.fromDB(savedData);
@@ -569,7 +582,7 @@ export class Manager<T extends Model> {
 
     for (let i = 0; i < instances.length; i++) {
       (instances[i] as unknown as { _backend: DatabaseBackend })._backend =
-        backend;
+        unwrapTransactionBackend(backend);
       instances[i].fromDB(savedDataArray[i]);
     }
 

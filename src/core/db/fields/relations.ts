@@ -8,6 +8,7 @@ import { AutoField } from "./types.ts";
 import type { Model } from "../models/model.ts";
 import type { DatabaseBackend } from "../backends/backend.ts";
 import { getBackend, getBackendByName, isInitialized } from "../setup.ts";
+import { unwrapTransactionBackend } from "../transaction.ts";
 
 export { Field } from "./field.ts";
 export type { FieldOptions } from "./field.ts";
@@ -394,7 +395,7 @@ export class ForeignKey<T> extends Field<T> {
       const instance = new modelClass();
       // Assign _backend BEFORE fromDB() so nested ForeignKey fields receive it
       // deno-lint-ignore no-explicit-any
-      (instance as any)._backend = backend;
+      (instance as any)._backend = unwrapTransactionBackend(backend);
       // deno-lint-ignore no-explicit-any
       (instance as any).fromDB(data);
       this._relatedInstance = instance;
@@ -1294,10 +1295,11 @@ export class ManyToManyManager<T> {
       reversed: false,
     });
 
+    const unwrappedBackend = unwrapTransactionBackend(backend);
     return targetRows.map((row) => {
       const inst = new through.otherModel();
       // deno-lint-ignore no-explicit-any
-      (inst as any)._backend = backend;
+      (inst as any)._backend = unwrappedBackend;
       inst.fromDB(row);
       return inst as unknown as T;
     });

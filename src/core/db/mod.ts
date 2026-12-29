@@ -213,6 +213,7 @@ export type {
   OnCommitOptions,
   TopLevelAtomicOptions,
   TransactionContext,
+  TransactionOperationOptions,
 } from "./transaction.ts";
 
 // ============================================================================
