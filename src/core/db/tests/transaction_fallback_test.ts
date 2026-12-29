@@ -8,14 +8,23 @@
 
 import {
   assertEquals,
+  assertExists,
   assertNotStrictEquals,
   assertRejects,
   assertStrictEquals,
+  assertThrows,
 } from "jsr:@std/assert@1";
 import {
   atomic,
+  AutoField,
+  CharField,
   DatabaseBackend,
+  ForeignKey,
+  Manager,
+  ManyToManyField,
+  Model,
   onCommit,
+  OnDelete,
   registerBackend,
   reset,
   TransactionContextError,
@@ -23,7 +32,6 @@ import {
 import type {
   Aggregations,
   CompiledQuery,
-  Model,
   ParsedFilter,
   QueryState,
   SchemaEditor,
@@ -148,13 +156,20 @@ class MockTransactionBackend extends DatabaseBackend {
     return Promise.resolve();
   }
   deleteById(tableName: string, id: unknown): Promise<void> {
-    const active = this.getActiveTransaction() as MockTransaction | undefined;
+    const active = this.resolveTransaction() as MockTransaction | undefined;
     if (active) {
       active.record(`delete:${tableName}:${String(id)}`);
     } else {
       this.standaloneOps.push(`delete:${tableName}:${String(id)}`);
     }
     return Promise.resolve();
+  }
+  /**
+   * Non-allowlisted helper method used to verify `resolveTransaction()` fails
+   * closed on stale `withTransaction(tx)` proxies.
+   */
+  customResolve(explicitTx?: Transaction): Transaction | undefined {
+    return this.resolveTransaction(explicitTx);
   }
   getById<T extends Model>(
     _model: new () => T,
@@ -632,6 +647,494 @@ Deno.test(
       assertEquals(backend.transactions[0].rolledBack, true);
       assertEquals(backend.standaloneOps, ["delete:accounts:standalone_row"]);
       assertEquals(events, ["standalone_immediate"]);
+    });
+  },
+);
+
+Deno.test(
+  "Transaction fallback: resolveTransaction() fails closed on stale withTransaction(tx) proxy outside allowlist",
+  async () => {
+    await withoutAsyncLocalStorage(async () => {
+      const backend = new MockTransactionBackend("resolve_stale");
+      let staleProxy!: MockTransactionBackend;
+
+      await backend.atomic(async (tx) => {
+        const txDb = backend.withTransaction(tx);
+        staleProxy = txDb;
+        // Non-allowlisted method on active proxy resolves tx
+        assertStrictEquals(txDb.customResolve(), tx);
+        // Unbound root backend returns undefined without ALS
+        assertEquals(backend.customResolve(), undefined);
+      });
+
+      // After commit, calling non-allowlisted method on stale proxy MUST fail closed
+      assertThrows(
+        () => staleProxy.customResolve(),
+        TransactionContextError,
+      );
+
+      // Even while a new transaction is active, the old proxy MUST still fail closed
+      await backend.atomic(async (tx2) => {
+        assertThrows(
+          () => staleProxy.customResolve(),
+          TransactionContextError,
+        );
+        assertThrows(
+          () => staleProxy.customResolve(tx2),
+          TransactionContextError,
+        );
+      });
+    });
+
+    // Also verify stale proxy fails closed under native AsyncLocalStorage even
+    // while another atomic() transaction is active on the same backend
+    const nativeBackend = new MockTransactionBackend("resolve_stale_native");
+    let staleNativeProxy!: MockTransactionBackend;
+    await nativeBackend.atomic(async (tx1) => {
+      staleNativeProxy = nativeBackend.withTransaction(tx1);
+      assertStrictEquals(staleNativeProxy.customResolve(), tx1);
+    });
+    assertThrows(
+      () => staleNativeProxy.customResolve(),
+      TransactionContextError,
+    );
+    await nativeBackend.atomic(async () => {
+      assertThrows(
+        () => staleNativeProxy.customResolve(),
+        TransactionContextError,
+      );
+    });
+  },
+);
+
+// ============================================================================
+// Relation Hydration & Collector.delete() Fallback Regression Tests
+// ============================================================================
+
+class TxFallbackAuthor extends Model {
+  id = new AutoField({ primaryKey: true });
+  name = new CharField({ maxLength: 100 });
+
+  static objects = new Manager(TxFallbackAuthor);
+  static override meta = {
+    dbTable: "tx_fb_authors",
+  };
+}
+
+class TxFallbackTag extends Model {
+  id = new AutoField({ primaryKey: true });
+  label = new CharField({ maxLength: 50 });
+
+  static objects = new Manager(TxFallbackTag);
+  static override meta = {
+    dbTable: "tx_fb_tags",
+  };
+}
+
+class TxFallbackBook extends Model {
+  id = new AutoField({ primaryKey: true });
+  title = new CharField({ maxLength: 200 });
+  author = new ForeignKey<TxFallbackAuthor>(TxFallbackAuthor, {
+    onDelete: OnDelete.CASCADE,
+    relatedName: "books",
+  });
+  tags = new ManyToManyField<TxFallbackTag>(TxFallbackTag, {
+    relatedName: "books",
+  });
+
+  static objects = new Manager(TxFallbackBook);
+  static override meta = {
+    dbTable: "tx_fb_books",
+  };
+}
+
+class TxFallbackNote extends Model {
+  id = new AutoField({ primaryKey: true });
+  body = new CharField({ maxLength: 200 });
+  author = new ForeignKey<TxFallbackAuthor>(TxFallbackAuthor, {
+    onDelete: OnDelete.SET_NULL,
+    null: true,
+    relatedName: "notes",
+  });
+
+  static objects = new Manager(TxFallbackNote);
+  static override meta = {
+    dbTable: "tx_fb_notes",
+  };
+}
+
+class InMemoryRelationalMockBackend extends MockTransactionBackend {
+  tables = new Map<string, Map<string, Record<string, unknown>>>();
+  inlineSelectRelated = false;
+  failDeleteOnTable: string | null = null;
+  private _supportsTxDdl: boolean;
+
+  constructor(name = "rel_mock", supportsTransactionalDDL = false) {
+    super(name);
+    this._supportsTxDdl = supportsTransactionalDDL;
+  }
+
+  override get supportsTransactionalDDL(): boolean {
+    return this._supportsTxDdl;
+  }
+
+  private _table(tableName: string): Map<string, Record<string, unknown>> {
+    let t = this.tables.get(tableName);
+    if (!t) {
+      t = new Map();
+      this.tables.set(tableName, t);
+    }
+    return t;
+  }
+
+  private _recordOp(op: string): void {
+    const active = this.resolveTransaction() as MockTransaction | undefined;
+    if (active) {
+      active.record(op);
+    } else {
+      this.standaloneOps.push(op);
+    }
+  }
+
+  seed(tableName: string, row: Record<string, unknown>): void {
+    const pk = row.id ?? `${tableName}_${this._table(tableName).size + 1}`;
+    this._table(tableName).set(String(pk), { ...row, id: pk });
+  }
+
+  override tableExists(tableName: string): Promise<boolean> {
+    this._recordOp(`tableExists:${tableName}`);
+    return Promise.resolve(this.tables.has(tableName));
+  }
+
+  override execute<T extends Model>(
+    state: QueryState<T>,
+  ): Promise<Record<string, unknown>[]> {
+    this._recordOp(`execute:${new state.model().getTableName()}`);
+    const tableName = new state.model().getTableName();
+    let rows = Array.from(this._table(tableName).values()).map((r) => ({
+      ...r,
+    }));
+
+    for (const f of state.filters) {
+      rows = rows.filter((row) => {
+        const val = row[f.field];
+        if (f.lookup === "exact") return val === f.value;
+        if (f.lookup === "in" && Array.isArray(f.value)) {
+          return f.value.includes(val);
+        }
+        return true;
+      });
+    }
+
+    if (
+      this.inlineSelectRelated &&
+      state.selectRelated.includes("author") &&
+      tableName === "tx_fb_books"
+    ) {
+      const authors = this._table("tx_fb_authors");
+      rows = rows.map((row) => {
+        const authorRow = authors.get(String(row.author_id));
+        if (authorRow) {
+          return {
+            ...row,
+            __selectRelated: { author: { ...authorRow } },
+          };
+        }
+        return row;
+      });
+    }
+
+    return Promise.resolve(rows);
+  }
+
+  override insert<T extends Model>(
+    instance: T,
+  ): Promise<Record<string, unknown>> {
+    const tableName = instance.getTableName();
+    this._recordOp(`insert:${tableName}`);
+    const data = { ...instance.toDB() };
+    if (data.id === null || data.id === undefined) {
+      data.id = this._table(tableName).size + 1;
+    }
+    this._table(tableName).set(String(data.id), data);
+    return Promise.resolve({ ...data });
+  }
+
+  override update<T extends Model>(instance: T): Promise<void> {
+    const tableName = instance.getTableName();
+    const data = { ...instance.toDB() };
+    this._recordOp(`update:${tableName}:${String(data.id)}`);
+    this._table(tableName).set(String(data.id), data);
+    return Promise.resolve();
+  }
+
+  override partialUpdate<T extends Model>(
+    instance: T,
+    fields: string[],
+  ): Promise<void> {
+    const tableName = instance.getTableName();
+    const full = instance.toDB();
+    this._recordOp(
+      `partialUpdate:${tableName}:${String(full.id)}:${fields.join(",")}`,
+    );
+    const existing = this._table(tableName).get(String(full.id)) ?? {};
+    const updated = { ...existing };
+    for (const f of fields) {
+      const col = this.resolveFieldColumnName(instance, f);
+      if (col in full) updated[col] = full[col];
+    }
+    this._table(tableName).set(String(full.id), updated);
+    return Promise.resolve();
+  }
+
+  override delete<T extends Model>(instance: T): Promise<void> {
+    const tableName = instance.getTableName();
+    const id = instance.pk;
+    this._recordOp(`delete:${tableName}:${String(id)}`);
+    if (this.failDeleteOnTable === tableName) {
+      return Promise.reject(
+        new Error(`simulated delete failure on ${tableName}`),
+      );
+    }
+    this._table(tableName).delete(String(id));
+    return Promise.resolve();
+  }
+
+  override deleteMany<T extends Model>(state: QueryState<T>): Promise<number> {
+    const tableName = new state.model().getTableName();
+    this._recordOp(`deleteMany:${tableName}`);
+    const table = this._table(tableName);
+    let count = 0;
+    for (const [key, row] of Array.from(table.entries())) {
+      const matches = state.filters.every((f) =>
+        f.lookup === "exact" ? row[f.field] === f.value : true
+      );
+      if (matches) {
+        table.delete(key);
+        count++;
+      }
+    }
+    return Promise.resolve(count);
+  }
+}
+
+Deno.test(
+  "Transaction fallback: related instances hydrated via selectRelated() and prefetchRelated() unwrap transaction proxy",
+  async () => {
+    await withoutAsyncLocalStorage(async () => {
+      const backend = new InMemoryRelationalMockBackend("hydrate_unwrap");
+      registerBackend("default", backend);
+
+      backend.seed("tx_fb_authors", { id: 1, name: "Ada" });
+      backend.seed("tx_fb_books", { id: 10, title: "Notes", author_id: 1 });
+      backend.seed("tx_fb_tags", { id: 100, label: "math" });
+      backend.seed("tx_fb_books_tags", {
+        id: 1000,
+        txfallbackbook_id: 10,
+        txfallbacktag_id: 100,
+      });
+
+      let joinAuthor!: TxFallbackAuthor;
+      let separateAuthor!: TxFallbackAuthor;
+      let prefetchedBook!: TxFallbackBook;
+      let prefetchedForwardTag!: TxFallbackTag;
+      let prefetchedReverseBook!: TxFallbackBook;
+
+      await backend.atomic(async (tx) => {
+        // 1. selectRelated() via SQL JOIN (__selectRelated) path
+        backend.inlineSelectRelated = true;
+        const joinedBook = await TxFallbackBook.objects
+          .using(backend, { transaction: tx })
+          .selectRelated("author")
+          .first();
+        assertExists(joinedBook);
+        joinAuthor = joinedBook.author.get();
+
+        // 2. selectRelated() via separate-query fallback path
+        backend.inlineSelectRelated = false;
+        const separateBook = await TxFallbackBook.objects
+          .using(backend, { transaction: tx })
+          .selectRelated("author")
+          .first();
+        assertExists(separateBook);
+        separateAuthor = separateBook.author.get();
+
+        // 3. prefetchRelated() reverse ForeignKey path
+        const authors = await TxFallbackAuthor.objects
+          .using(backend, { transaction: tx })
+          .prefetchRelated("books")
+          .fetch();
+        const authorBooks = (
+          await authors.array()[0]
+            .getRelatedManager("books")!
+            .all()
+            .fetch()
+        ).array();
+        assertEquals(authorBooks.length, 1);
+        prefetchedBook = authorBooks[0] as TxFallbackBook;
+
+        // 4. prefetchRelated() forward ManyToMany path
+        const booksWithTags = await TxFallbackBook.objects
+          .using(backend, { transaction: tx })
+          .prefetchRelated("tags")
+          .fetch();
+        const bookTags = await booksWithTags.array()[0].tags.all();
+        assertEquals(bookTags.length, 1);
+        prefetchedForwardTag = bookTags[0];
+
+        // 5. prefetchRelated() reverse ManyToMany path
+        const tagsWithBooks = await TxFallbackTag.objects
+          .using(backend, { transaction: tx })
+          .prefetchRelated("books")
+          .fetch();
+        const tagBooks = await tagsWithBooks.array()[0]
+          .getReverseManyToManyManager("books")!
+          .all();
+        assertEquals(tagBooks.length, 1);
+        prefetchedReverseBook = tagBooks[0] as TxFallbackBook;
+      });
+
+      // After commit (tx is closed/stale), post-transaction .save() and .delete()
+      // on EVERY hydrated related instance MUST succeed without TransactionContextError.
+      joinAuthor.name.set("Ada Lovelace");
+      await joinAuthor.save();
+
+      separateAuthor.name.set("Augusta Ada");
+      await separateAuthor.save();
+
+      prefetchedBook.title.set("Analytical Engine Notes");
+      await prefetchedBook.save();
+
+      prefetchedForwardTag.label.set("computing");
+      await prefetchedForwardTag.save();
+
+      prefetchedReverseBook.title.set("Updated Reverse M2M Book");
+      await prefetchedReverseBook.save();
+
+      assertEquals(
+        backend.tables.get("tx_fb_authors")?.get("1")?.name,
+        "Augusta Ada",
+      );
+      assertEquals(
+        backend.tables.get("tx_fb_books")?.get("10")?.title,
+        "Updated Reverse M2M Book",
+      );
+      assertEquals(
+        backend.tables.get("tx_fb_tags")?.get("100")?.label,
+        "computing",
+      );
+
+      // Post-transaction .delete() must also succeed cleanly
+      await prefetchedForwardTag.delete();
+      await prefetchedReverseBook.delete();
+      await joinAuthor.delete();
+      assertEquals(backend.tables.get("tx_fb_tags")?.size, 0);
+      assertEquals(backend.tables.get("tx_fb_books")?.size, 0);
+      assertEquals(backend.tables.get("tx_fb_authors")?.size, 0);
+    });
+  },
+);
+
+Deno.test(
+  "Transaction fallback: Collector.delete() binds its internal atomic() transaction without AsyncLocalStorage",
+  async () => {
+    await withoutAsyncLocalStorage(async () => {
+      const backend = new InMemoryRelationalMockBackend("collector_tx", true);
+      registerBackend("default", backend);
+
+      backend.seed("tx_fb_authors", { id: 1, name: "Grace" });
+      backend.seed("tx_fb_books", { id: 10, title: "Compilers", author_id: 1 });
+      backend.seed("tx_fb_notes", { id: 20, body: "Surviving", author_id: 1 });
+      backend.seed("tx_fb_books_tags", {
+        id: 1000,
+        txfallbackbook_id: 10,
+        txfallbacktag_id: 100,
+      });
+
+      const author = await TxFallbackAuthor.objects.filter({ id: 1 }).first();
+      assertExists(author);
+      backend.standaloneOps.length = 0;
+
+      // 1. Standalone delete() opens an internal atomic() transaction and binds
+      // all SET_NULL partialUpdate, M2M deleteMany, and cascaded delete writes to tx.
+      await author.delete();
+
+      assertEquals(backend.transactions.length, 1);
+      assertEquals(backend.transactions[0].committed, true);
+      // Collector.collect() runs before delete(), so only read ops may appear in
+      // standaloneOps; zero write operations may escape outside the transaction!
+      const escapedWrites = backend.standaloneOps.filter((op) =>
+        op.startsWith("partialUpdate:") ||
+        op.startsWith("deleteMany:") ||
+        op.startsWith("delete:")
+      );
+      assertEquals(escapedWrites, []);
+      assertEquals(
+        backend.transactions[0].ops.includes(
+          "partialUpdate:tx_fb_notes:20:author",
+        ),
+        true,
+      );
+      assertEquals(
+        backend.transactions[0].ops.includes("deleteMany:tx_fb_books_tags"),
+        true,
+      );
+      assertEquals(
+        backend.transactions[0].ops.includes("delete:tx_fb_books:10"),
+        true,
+      );
+      assertEquals(
+        backend.transactions[0].ops.includes("delete:tx_fb_authors:1"),
+        true,
+      );
+
+      // 2. Rollback: if a later delete fails mid-cascade, Collector's internal
+      // transaction rolls back with zero writes escaping outside tx.
+      backend.seed("tx_fb_authors", { id: 2, name: "Alan" });
+      backend.seed("tx_fb_books", { id: 11, title: "Turing", author_id: 2 });
+      backend.seed("tx_fb_notes", { id: 21, body: "Note", author_id: 2 });
+      const author2 = await TxFallbackAuthor.objects.filter({ id: 2 }).first();
+      assertExists(author2);
+      backend.standaloneOps.length = 0;
+      backend.failDeleteOnTable = "tx_fb_authors";
+
+      await assertRejects(
+        () => author2.delete(),
+        Error,
+        "simulated delete failure on tx_fb_authors",
+      );
+      assertEquals(backend.transactions.length, 2);
+      assertEquals(backend.transactions[1].rolledBack, true);
+      const escapedOnRollback = backend.standaloneOps.filter((op) =>
+        op.startsWith("partialUpdate:") ||
+        op.startsWith("deleteMany:") ||
+        op.startsWith("delete:")
+      );
+      assertEquals(escapedOnRollback, []);
+
+      // 3. Explicit outer transaction: author.delete({ transaction: outerTx })
+      // binds Collector's nested atomic() savepoint to outerTx without ALS.
+      backend.failDeleteOnTable = null;
+      backend.seed("tx_fb_authors", { id: 3, name: "Barbara" });
+      backend.seed("tx_fb_books", { id: 12, title: "CLU", author_id: 3 });
+      const author3 = await TxFallbackAuthor.objects.filter({ id: 3 }).first();
+      assertExists(author3);
+      backend.standaloneOps.length = 0;
+
+      await backend.atomic(async (outerTx) => {
+        await author3.delete({ transaction: outerTx });
+      });
+      assertEquals(backend.transactions.length, 3);
+      assertEquals(backend.transactions[2].committed, true);
+      assertEquals(backend.standaloneOps, []);
+      assertEquals(
+        backend.transactions[2].ops.includes("delete:tx_fb_books:12"),
+        true,
+      );
+      assertEquals(
+        backend.transactions[2].ops.includes("delete:tx_fb_authors:3"),
+        true,
+      );
     });
   },
 );

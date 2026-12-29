@@ -1616,7 +1616,10 @@ export abstract class Model {
       throw new Error("Cannot refresh an instance without a primary key");
     }
 
-    const backend = this._resolveBackend(options?.using);
+    const rawBackend = this._resolveBackend(options?.using);
+    const backend = options?.transaction !== undefined
+      ? rawBackend.withTransaction(options.transaction)
+      : rawBackend;
     const ModelClass = this.constructor as new () => this;
     const data = await backend.getById(ModelClass, pk);
 
@@ -1624,7 +1627,7 @@ export abstract class Model {
       throw new Error(`${this.constructor.name} with pk=${pk} does not exist`);
     }
 
-    this._backend = backend;
+    this._backend = unwrapTransactionBackend(backend);
     this.fromDB(data);
     this.clearDirty();
     return this;

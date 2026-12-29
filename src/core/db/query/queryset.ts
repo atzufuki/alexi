@@ -1078,10 +1078,11 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
         });
 
         const relatedMap = new Map<string, Model>();
+        const unwrappedBackend = unwrapTransactionBackend(backend);
         for (const data of relatedData) {
           const relatedInstance = new relatedModelClass();
           // deno-lint-ignore no-explicit-any
-          (relatedInstance as any)._backend = backend;
+          (relatedInstance as any)._backend = unwrappedBackend;
           // deno-lint-ignore no-explicit-any
           (relatedInstance as any).fromDB(data);
           const keyVal = firstField.toField && firstField.toField !== "id"
@@ -1247,10 +1248,11 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
           reversed: false,
         });
 
+        const unwrappedBackend = unwrapTransactionBackend(backend);
         for (const row of targetRows) {
           const tInst = new throughInfo.relatedModel();
           // deno-lint-ignore no-explicit-any
-          (tInst as any)._backend = backend;
+          (tInst as any)._backend = unwrappedBackend;
           tInst.fromDB(row);
           if (tInst.pk !== null && tInst.pk !== undefined) {
             targetMap.set(String(tInst.pk), tInst);
@@ -1330,10 +1332,11 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
       const grouped = new Map<string, Model[]>();
       const allChildren: Model[] = [];
 
+      const unwrappedBackend = unwrapTransactionBackend(backend);
       for (const row of childRows) {
         const childInst = new childModelClass();
         // deno-lint-ignore no-explicit-any
-        (childInst as any)._backend = backend;
+        (childInst as any)._backend = unwrappedBackend;
         childInst.fromDB(row);
         allChildren.push(childInst);
 
@@ -1465,10 +1468,11 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
           reversed: false,
         });
 
+        const unwrappedBackend = unwrapTransactionBackend(backend);
         for (const row of owningRows) {
           const oInst = new owningModelClass();
           // deno-lint-ignore no-explicit-any
-          (oInst as any)._backend = backend;
+          (oInst as any)._backend = unwrappedBackend;
           oInst.fromDB(row);
           if (oInst.pk !== null && oInst.pk !== undefined) {
             owningMap.set(String(oInst.pk), oInst);
@@ -1907,12 +1911,14 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
     const instance = new this._state.model();
     const backend = this._backend ??
       (isInitialized() ? getBackend() : undefined);
+    const unwrappedBackend = backend
+      ? unwrapTransactionBackend(backend)
+      : undefined;
     // Assign _backend BEFORE fromDB() so ForeignKey fields receive the backend
     // reference for lazy .fetch() calls. Unwrap any transaction proxy so
     // long-lived model instances never retain transient transaction handles.
-    (instance as unknown as { _backend?: DatabaseBackend })._backend = backend
-      ? unwrapTransactionBackend(backend)
-      : undefined;
+    (instance as unknown as { _backend?: DatabaseBackend })._backend =
+      unwrappedBackend;
     instance.fromDB(data);
 
     // Attach computed annotation values directly onto the model instance
@@ -1974,7 +1980,7 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
 
         const relInst = new relatedModelClass();
         // deno-lint-ignore no-explicit-any
-        (relInst as any)._backend = backend;
+        (relInst as any)._backend = unwrappedBackend;
         // deno-lint-ignore no-explicit-any
         (relInst as any).fromDB(relData);
         // deno-lint-ignore no-explicit-any

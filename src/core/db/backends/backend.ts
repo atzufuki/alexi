@@ -14,7 +14,7 @@ import {
   bindTransaction,
   getActiveTransaction,
   registerOnCommit,
-  resolveExplicitTransaction,
+  resolveTransactionForBackend,
   runAtomic,
   type TransactionOperationOptions,
 } from "../transaction.ts";
@@ -362,6 +362,9 @@ export abstract class DatabaseBackend {
   /**
    * Resolve the transaction to use for a database operation.
    *
+   * - If called on a transaction-scoped proxy created via
+   *   {@link withTransaction}, validates that the proxy's bound transaction is
+   *   still active and throws `TransactionContextError` if it has closed.
    * - If `transaction` is explicitly supplied, validates that it is an active
    *   `atomic()` transaction belonging to this backend and returns it, or
    *   throws `TransactionContextError`.
@@ -370,14 +373,11 @@ export abstract class DatabaseBackend {
   protected resolveTransaction(
     transaction?: Transaction,
   ): Transaction | undefined {
-    if (transaction !== undefined) {
-      return resolveExplicitTransaction(
-        this,
-        transaction,
-        "database operation",
-      );
-    }
-    return this.getActiveTransaction();
+    return resolveTransactionForBackend(
+      this,
+      transaction,
+      "database operation",
+    );
   }
 
   /**

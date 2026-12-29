@@ -293,7 +293,9 @@ export class Collector {
       return { totalDeleted: 0, deletedByModel: {} };
     }
 
-    const executeWork = async (): Promise<CollectorDeleteResult> => {
+    const executeWork = async (
+      backend: DatabaseBackend,
+    ): Promise<CollectorDeleteResult> => {
       // 1. Emit preDelete signals
       for (const instance of orderedInstances) {
         await preDelete.send(instance.constructor, {
@@ -317,14 +319,14 @@ export class Collector {
         const field = update.instance.getFields()[update.fieldName];
         if (field) {
           field.set(update.value as never);
-          await this._backend.partialUpdate(update.instance, [
+          await backend.partialUpdate(update.instance, [
             update.fieldName,
           ]);
         }
       }
 
       // 3. Clean up auto-created M2M through table entries for deleted objects
-      if (this._backend.config.engine !== "rest") {
+      if (backend.config.engine !== "rest") {
         for (const instance of orderedInstances) {
           const fields = instance.getFields();
           for (const [fieldName, field] of Object.entries(fields)) {
@@ -335,9 +337,9 @@ export class Collector {
               );
               if (
                 throughInfo &&
-                (await this._backend.tableExists(throughInfo.tableName))
+                (await backend.tableExists(throughInfo.tableName))
               ) {
-                await this._backend.deleteMany({
+                await backend.deleteMany({
                   model: throughInfo.throughModel,
                   filters: [
                     {
@@ -370,7 +372,7 @@ export class Collector {
       let totalDeleted = 0;
 
       for (const instance of orderedInstances) {
-        await this._backend.delete(instance);
+        await backend.delete(instance);
         // deno-lint-ignore no-explicit-any
         (instance as any)._persisted = false;
         const name = instance.constructor.name;
@@ -390,9 +392,11 @@ export class Collector {
     };
 
     if (this._backend.supportsTransactionalDDL) {
-      return await this._backend.atomic(executeWork);
+      return await this._backend.atomic(async (tx) =>
+        await executeWork(this._backend.withTransaction(tx))
+      );
     }
 
-    return await executeWork();
+    return await executeWork(this._backend);
   }
 }

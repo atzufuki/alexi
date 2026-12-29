@@ -230,6 +230,52 @@ export function resolveExplicitTransaction(
 }
 
 /**
+ * Resolve the {@link Transaction} to use for executing a database operation on
+ * `backend`.
+ *
+ * - If `backend` is a transaction-scoped proxy created via
+ *   {@link bindTransaction} (`backend.withTransaction(tx)`), verifies that its
+ *   bound transaction is still active for the root backend and throws
+ *   {@link TransactionContextError} if invalidated/closed (failing closed even
+ *   on non-allowlisted backend methods).
+ * - If an explicit `transaction` handle is provided, validates it against the
+ *   root backend and throws {@link TransactionContextError} if invalid/closed.
+ * - Otherwise returns {@link getActiveTransaction}(backend).
+ */
+export function resolveTransactionForBackend(
+  backend: DatabaseBackend,
+  transaction?: Transaction,
+  action = "database operation",
+): Transaction | undefined {
+  const binding = _boundBackends.get(backend);
+  if (binding) {
+    const boundCtx = resolveExplicitTransactionContext(
+      binding.root,
+      binding.transaction,
+      action,
+    );
+    if (transaction !== undefined) {
+      return resolveExplicitTransactionContext(
+        binding.root,
+        transaction,
+        action,
+      ).transaction;
+    }
+    return boundCtx.transaction;
+  }
+
+  if (transaction !== undefined) {
+    return resolveExplicitTransactionContext(
+      backend,
+      transaction,
+      action,
+    ).transaction;
+  }
+
+  return getActiveTransaction(backend);
+}
+
+/**
  * Create a lightweight transaction-scoped view of `backend` explicitly bound
  * to an active `atomic()` {@link Transaction} handle.
  *

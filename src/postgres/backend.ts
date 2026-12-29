@@ -830,8 +830,8 @@ export class PostgresBackend extends DatabaseBackend {
       return [];
     }
 
-    return await this.atomic(async () => {
-      const executor = this._getQueryExecutor();
+    return await this.atomic(async (tx) => {
+      const executor = this._getQueryExecutor(tx);
       const results: Record<string, unknown>[] = [];
 
       for (const instance of instances) {
@@ -866,8 +866,8 @@ export class PostgresBackend extends DatabaseBackend {
       return 0;
     }
 
-    return await this.atomic(async () => {
-      const executor = this._getQueryExecutor();
+    return await this.atomic(async (tx) => {
+      const executor = this._getQueryExecutor(tx);
       let count = 0;
 
       for (const instance of instances) {
