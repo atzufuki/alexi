@@ -94,6 +94,7 @@ class MockTransaction implements Transaction {
 class MockTransactionBackend extends DatabaseBackend {
   private _seq = 0;
   readonly transactions: MockTransaction[] = [];
+  readonly standaloneOps: string[] = [];
   failNextBegin = false;
 
   constructor(name = "mock") {
@@ -146,7 +147,13 @@ class MockTransactionBackend extends DatabaseBackend {
   delete<T extends Model>(_instance: T): Promise<void> {
     return Promise.resolve();
   }
-  deleteById(_tableName: string, _id: unknown): Promise<void> {
+  deleteById(tableName: string, id: unknown): Promise<void> {
+    const active = this.getActiveTransaction() as MockTransaction | undefined;
+    if (active) {
+      active.record(`delete:${tableName}:${String(id)}`);
+    } else {
+      this.standaloneOps.push(`delete:${tableName}:${String(id)}`);
+    }
     return Promise.resolve();
   }
   getById<T extends Model>(
@@ -241,15 +248,21 @@ Deno.test(
       let txBExecuted = false;
 
       const taskA = atomic(async (tx) => {
-        const active = backend.getActiveTransaction() as MockTransaction;
+        // Unbound backend MUST NOT expose the fallback slot implicitly
+        assertEquals(backend.getActiveTransaction(), undefined);
+        // Explicit handle / bound proxy lookup resolves tx cleanly
+        assertStrictEquals(backend.getActiveTransaction(tx), tx);
+        const txDb = backend.withTransaction(tx);
+        const active = txDb.getActiveTransaction() as MockTransaction;
         assertStrictEquals(active, tx);
         active.record("A1");
         onCommit(() => {
           events.push("commit_A");
-        });
+        }, { transaction: tx });
         await gateA;
         // Must still hold the exact same transaction after overlapping call failed
-        assertStrictEquals(backend.getActiveTransaction(), tx);
+        assertEquals(backend.getActiveTransaction(), undefined);
+        assertStrictEquals(txDb.getActiveTransaction(), tx);
         active.record("A2");
         return "ok-A";
       });
@@ -304,15 +317,18 @@ Deno.test(
       let bExecuted = false;
 
       const taskA = backend.atomic(async (tx) => {
-        const active = backend.getActiveTransaction() as MockTransaction;
+        assertEquals(backend.getActiveTransaction(), undefined);
+        const txDb = backend.withTransaction(tx);
+        const active = txDb.getActiveTransaction() as MockTransaction;
         assertStrictEquals(active, tx);
         active.record("A_before");
-        backend.onCommit(() => {
+        txDb.onCommit(() => {
           events.push("A_committed");
         });
         aInside();
         await aResume;
-        assertStrictEquals(backend.getActiveTransaction(), tx);
+        assertEquals(backend.getActiveTransaction(), undefined);
+        assertStrictEquals(txDb.getActiveTransaction(), tx);
         active.record("A_after");
       });
 
@@ -366,7 +382,7 @@ Deno.test(
             (tx as MockTransaction).record("rolled_back");
             backend.onCommit(() => {
               events.push("should_not_run");
-            });
+            }, { transaction: tx });
             throw new Error("boom");
           }),
         Error,
@@ -384,7 +400,7 @@ Deno.test(
           await backend.atomic(async (tx2) => {
             (tx2 as MockTransaction).record("tx2");
           });
-        });
+        }, { transaction: tx });
       });
 
       assertEquals(events, ["onCommit_starts_tx2"]);
@@ -405,14 +421,17 @@ Deno.test(
       registerBackend("default", backend);
       const events: string[] = [];
       let completedTx!: Transaction;
+      let capturedTxDb!: MockTransactionBackend;
 
       await atomic(async (tx) => {
         completedTx = tx;
+        const txDb = backend.withTransaction(tx);
+        capturedTxDb = txDb;
         const mockTx = tx as MockTransaction;
         mockTx.record("outer_1");
         onCommit(() => {
           events.push("outer");
-        });
+        }, { transaction: tx });
 
         // Unlinked nested atomic() without `{ transaction: tx }` fails closed
         await assertRejects(
@@ -425,24 +444,24 @@ Deno.test(
           () =>
             atomic(async (innerTx) => {
               assertStrictEquals(innerTx, tx);
-              (innerTx as MockTransaction).record("inner_rolled_back");
+              await txDb.deleteById("items", "rolled_back");
               onCommit(() => {
                 events.push("inner_discarded");
-              });
+              }, { transaction: innerTx });
               throw new Error("inner fail");
             }, { transaction: tx }),
           Error,
           "inner fail",
         );
 
-        // Explicit nested savepoint that succeeds merges callbacks into outer
-        await atomic(async (innerTx) => {
+        // Explicit nested savepoint via txDb.atomic() merges callbacks into outer
+        await txDb.atomic(async (innerTx) => {
           assertStrictEquals(innerTx, tx);
-          (innerTx as MockTransaction).record("inner_kept");
-          onCommit(() => {
+          await txDb.deleteById("items", "kept");
+          txDb.onCommit(() => {
             events.push("inner_committed");
           });
-        }, { transaction: tx });
+        });
 
         mockTx.record("outer_2");
       });
@@ -451,14 +470,36 @@ Deno.test(
       assertEquals(backend.transactions[0].committed, true);
       assertEquals(backend.transactions[0].ops, [
         "outer_1",
-        "inner_kept",
+        "delete:items:kept",
         "outer_2",
       ]);
+      assertEquals(backend.standaloneOps, []);
       assertEquals(events, ["outer", "inner_committed"]);
 
-      // Stale/committed transaction handle fails closed
+      // Stale/committed transaction handle fails closed everywhere
+      assertEquals(capturedTxDb.getActiveTransaction(), undefined);
       await assertRejects(
         () => atomic(async () => {}, { transaction: completedTx }),
+        TransactionContextError,
+      );
+      await assertRejects(
+        () => capturedTxDb.deleteById("items", "after_close"),
+        TransactionContextError,
+      );
+      await assertRejects(
+        () => capturedTxDb.atomic(async () => {}),
+        TransactionContextError,
+      );
+      await assertRejects(
+        async () => {
+          backend.withTransaction(completedTx);
+        },
+        TransactionContextError,
+      );
+      await assertRejects(
+        async () => {
+          backend.onCommit(() => {}, { transaction: completedTx });
+        },
         TransactionContextError,
       );
     });
@@ -495,26 +536,37 @@ Deno.test(
 
       const taskA = backendA.atomic(async (tx) => {
         txA = tx;
+        const txDbA = backendA.withTransaction(tx);
         (tx as MockTransaction).record("A1");
-        backendA.onCommit(() => {
+        txDbA.onCommit(() => {
           events.push("commit_A");
         });
         await bStarted;
-        // Must still see backendA's transaction while backendB is concurrently active
-        assertStrictEquals(backendA.getActiveTransaction(), tx);
+        // Unbound backend stays undefined; bound proxy sees exact txA
+        assertEquals(backendA.getActiveTransaction(), undefined);
+        assertStrictEquals(txDbA.getActiveTransaction(), tx);
+        // Cross-backend binding must fail closed
+        await assertRejects(
+          async () => {
+            backendA.withTransaction(txB!);
+          },
+          TransactionContextError,
+        );
         (tx as MockTransaction).record("A2");
         aCheckedResolve();
       });
 
       const taskB = backendB.atomic(async (tx) => {
         txB = tx;
+        const txDbB = backendB.withTransaction(tx);
         (tx as MockTransaction).record("B1");
-        backendB.onCommit(() => {
+        txDbB.onCommit(() => {
           events.push("commit_B_should_rollback");
         });
         bStartedResolve();
         await aChecked;
-        assertStrictEquals(backendB.getActiveTransaction(), tx);
+        assertEquals(backendB.getActiveTransaction(), undefined);
+        assertStrictEquals(txDbB.getActiveTransaction(), tx);
         throw new Error("rollback B");
       });
 
@@ -526,6 +578,60 @@ Deno.test(
       assertEquals(backendA.transactions[0].ops, ["A1", "A2"]);
       assertEquals(backendB.transactions[0].rolledBack, true);
       assertEquals(events, ["commit_A"]);
+    });
+  },
+);
+
+Deno.test(
+  "Transaction fallback: unrelated standalone queries and onCommit() never join an active fallback transaction",
+  async () => {
+    await withoutAsyncLocalStorage(async () => {
+      const backend = new MockTransactionBackend("standalone");
+      registerBackend("default", backend);
+
+      let txEntered!: () => void;
+      const txStarted = new Promise<void>((r) => {
+        txEntered = r;
+      });
+      let resumeTx!: () => void;
+      const txGate = new Promise<void>((r) => {
+        resumeTx = r;
+      });
+      const events: string[] = [];
+
+      const activeTxTask = backend.atomic(async (tx) => {
+        const txDb = backend.withTransaction(tx);
+        await txDb.deleteById("accounts", "in_tx_row");
+        txDb.onCommit(() => {
+          events.push("tx_should_rollback");
+        });
+        txEntered();
+        await txGate;
+        throw new Error("tx rollback");
+      });
+
+      await txStarted;
+
+      // Unrelated standalone caller outside atomic() must NOT see the fallback slot
+      assertEquals(backend.getActiveTransaction(), undefined);
+      await backend.deleteById("accounts", "standalone_row");
+      backend.onCommit(() => {
+        events.push("standalone_immediate");
+      });
+
+      // Standalone onCommit ran immediately, not deferred to activeTxTask
+      assertEquals(events, ["standalone_immediate"]);
+      assertEquals(backend.standaloneOps, ["delete:accounts:standalone_row"]);
+
+      // Roll back the active atomic() transaction
+      resumeTx();
+      await assertRejects(() => activeTxTask, Error, "tx rollback");
+
+      // Only the bound write belonged to the rolled-back transaction; standalone op stayed independent
+      assertEquals(backend.transactions.length, 1);
+      assertEquals(backend.transactions[0].rolledBack, true);
+      assertEquals(backend.standaloneOps, ["delete:accounts:standalone_row"]);
+      assertEquals(events, ["standalone_immediate"]);
     });
   },
 );

@@ -153,34 +153,40 @@ compatibility_flags = ["nodejs_compat"]
 ```
 
 > **Running without `nodejs_compat`:** When `AsyncLocalStorage` is unavailable,
-> Alexi **fails closed** instead of silently sharing a global transaction stack
-> — overlapping or unlinked nested `atomic()` calls on the same `D1Backend`
-> instance throw `TransactionContextError`. If you cannot enable `nodejs_compat`
-> / `nodejs_als`, use one of these explicit patterns instead:
+> Alexi disables implicit ambient transaction propagation (so unrelated
+> standalone queries never hijack or join another request's active `atomic()`
+> transaction) and **fails closed** on overlapping unlinked `atomic()` calls on
+> the same `D1Backend` instance with `TransactionContextError`. If you cannot
+> enable `nodejs_compat` / `nodejs_als`, use one of these explicit patterns
+> instead:
 >
 > 1. **Direct atomic batches (`backend.batch([...])`):** Stateless and safe for
 >    concurrent requests with zero `AsyncLocalStorage` requirement.
-> 2. **Per-request `D1Backend` + `.using(db)`:** Construct a fresh
->    `const db = new D1Backend({ database: env.DB })` per `fetch()` request and
->    bind queries explicitly via `Model.objects.using(db)` and `db.atomic(...)`
->    so concurrent requests never share a backend instance.
-> 3. **Explicit nested savepoint binding (`{ transaction: tx }`):** Pass the
->    parent transaction handle from `atomic(async (tx) => ...)` into nested
->    `atomic()` calls:
+> 2. **Explicit transaction binding (`{ transaction: tx }` /
+>    `db.withTransaction(tx)`):** Bind writes, `onCommit()`, and nested
+>    savepoints explicitly to the `tx` handle from `atomic(async (tx) => ...)`,
+>    while leaving `db` unbound so concurrent standalone reads/writes execute
+>    independently:
 >    ```ts
 >    await db.atomic(async (tx) => {
->      await Account.objects.using(db)
+>      const txDb = db.withTransaction(tx);
+>
+>      await Account.objects.using(txDb)
 >        .filter({ id: fromId })
 >        .update({ balance: F("balance").sub(100) });
 >
->      // Explicitly bind nested savepoint to `tx` when AsyncLocalStorage is absent
+>      // Or pass `{ transaction: tx }` directly to `.using()`, `.save()`, `.delete()`, `onCommit()`, or nested `atomic()`
 >      await db.atomic(async () => {
->        await Account.objects.using(db)
+>        await Account.objects.using(db, { transaction: tx })
 >          .filter({ id: toId })
 >          .update({ balance: F("balance").add(100) });
 >      }, { transaction: tx });
 >    });
 >    ```
+> 3. **Per-request `D1Backend` instances:** Construct a fresh
+>    `const db = new D1Backend({ database: env.DB })` per `fetch()` request when
+>    concurrent requests each run their own `db.atomic(async (tx) => ...)` with
+>    explicit `tx` binding.
 
 ## Migrations & Schema Editor
 

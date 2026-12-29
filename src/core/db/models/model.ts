@@ -19,8 +19,9 @@ import {
   setModelBase,
   setModelResolver,
 } from "../fields/relations.ts";
-import type { DatabaseBackend } from "../backends/backend.ts";
+import type { DatabaseBackend, Transaction } from "../backends/backend.ts";
 import { getBackend, getBackendByName, isInitialized } from "../setup.ts";
+import { unwrapTransactionBackend } from "../transaction.ts";
 import { postSave, preSave } from "../../signals/mod.ts";
 import { ValidationError } from "../../exceptions/mod.ts";
 import { Collector } from "./collector.ts";
@@ -96,6 +97,13 @@ export interface ModelOperationOptions {
    * Cannot be combined with `forceInsert`.
    */
   forceUpdate?: boolean;
+
+  /**
+   * Explicit active {@link Transaction} handle for binding this operation to an
+   * active `atomic()` transaction in runtimes where `AsyncLocalStorage` is
+   * unavailable.
+   */
+  transaction?: Transaction;
 }
 
 // ============================================================================
@@ -1374,7 +1382,11 @@ export abstract class Model {
       throw new Error("Cannot forceInsert when updateFields is specified");
     }
 
-    const backend = this._resolveBackend(options?.using);
+    const rawBackend = this._resolveBackend(options?.using);
+    const backend = options?.transaction !== undefined
+      ? rawBackend.withTransaction(options.transaction)
+      : rawBackend;
+    const persistedBackend = unwrapTransactionBackend(backend);
     const usingName = typeof options?.using === "string"
       ? options.using
       : undefined;
@@ -1398,7 +1410,7 @@ export abstract class Model {
 
     if (forceInsert) {
       const savedData = await backend.insert(this);
-      this._backend = backend;
+      this._backend = persistedBackend;
       this.fromDB(savedData);
     } else if (forceUpdate || hasUpdateFields) {
       if (!hasPk) {
@@ -1411,17 +1423,17 @@ export abstract class Model {
       } else {
         await backend.update(this);
       }
-      this._backend = backend;
+      this._backend = persistedBackend;
       this._persisted = true;
     } else if (!this._persisted || !hasPk) {
       // Create new record (handles auto-generated PKs AND pre-set / UUID PKs)
       const savedData = await backend.insert(this);
-      this._backend = backend;
+      this._backend = persistedBackend;
       this.fromDB(savedData);
     } else {
       // Full update on an already-persisted instance
       await backend.update(this);
-      this._backend = backend;
+      this._backend = persistedBackend;
     }
 
     this.clearDirty();
@@ -1461,7 +1473,10 @@ export abstract class Model {
       throw new Error("Cannot delete an instance without a primary key");
     }
 
-    const backend = this._resolveBackend(options?.using);
+    const rawBackend = this._resolveBackend(options?.using);
+    const backend = options?.transaction !== undefined
+      ? rawBackend.withTransaction(options.transaction)
+      : rawBackend;
     const usingName = typeof options?.using === "string"
       ? options.using
       : undefined;

@@ -32,11 +32,12 @@
  *   `AsyncLocalStorage` (`node:async_hooks`) to isolate overlapping async
  *   transactions on a shared `D1Backend` instance. Enable the `nodejs_compat`
  *   (or `nodejs_als`) compatibility flag in Wrangler when running concurrent
- *   requests with `atomic()`. Without `AsyncLocalStorage`, overlapping
- *   `atomic()` calls on the same `D1Backend` fail closed with
- *   `TransactionContextError` — use `backend.batch([...])`, isolate a
- *   per-request `D1Backend` with `.using(backend)`, or pass
- *   `{ transaction: tx }` explicitly for nested savepoints.
+ *   requests with `atomic()`. Without `AsyncLocalStorage`, implicit ambient
+ *   transaction propagation is disabled so unrelated standalone queries never
+ *   join another request's active `atomic()` transaction, and overlapping
+ *   unlinked `atomic()` calls on the same `D1Backend` fail closed with
+ *   `TransactionContextError` — use `backend.batch([...])`, or bind operations
+ *   explicitly with `{ transaction: tx }` / `backend.withTransaction(tx)`.
  *
  * @module
  */
@@ -48,7 +49,12 @@ import type {
   ParsedFilter,
   QueryState,
 } from "@alexi/core/db";
-import { DatabaseBackend, type Transaction } from "@alexi/core/db";
+import {
+  DatabaseBackend,
+  type Transaction,
+  TransactionContextError,
+  type TransactionOperationOptions,
+} from "@alexi/core/db";
 import {
   prepareSQLiteData,
   processSQLiteRow,
@@ -333,16 +339,30 @@ export class D1Backend extends DatabaseBackend {
     }
   }
 
-  private getActiveD1Transaction(): D1Transaction | undefined {
-    const tx = this.getActiveTransaction();
+  private getActiveD1Transaction(
+    explicitTransaction?: Transaction,
+  ): D1Transaction | undefined {
+    const tx = this.resolveTransaction(explicitTransaction);
+    if (tx === undefined) {
+      return undefined;
+    }
     if (tx instanceof D1Transaction && tx.isActive) {
       return tx;
+    }
+    if (explicitTransaction !== undefined) {
+      throw new TransactionContextError(
+        "Cannot bind D1 operation to the provided transaction: " +
+          "it is not an active D1 transaction for this backend.",
+      );
     }
     return undefined;
   }
 
-  private assertNotInBufferedTransaction(operation: string): void {
-    if (this.getActiveD1Transaction()) {
+  private assertNotInBufferedTransaction(
+    operation: string,
+    explicitTransaction?: Transaction,
+  ): void {
+    if (this.getActiveD1Transaction(explicitTransaction)) {
       throw new D1TransactionError(
         `Cannot execute '${operation}' inside atomic() on Cloudflare D1. ` +
           `D1 does not support interactive BEGIN/COMMIT/ROLLBACK transactions: ` +
@@ -369,9 +389,10 @@ export class D1Backend extends DatabaseBackend {
    */
   async batch<T = Record<string, unknown>>(
     statements: D1BatchStatement[],
+    options?: TransactionOperationOptions,
   ): Promise<D1Result<T>[]> {
     this.ensureConnected();
-    this.assertNotInBufferedTransaction("batch");
+    this.assertNotInBufferedTransaction("batch", options?.transaction);
 
     if (statements.length === 0) return [];
 
@@ -401,9 +422,10 @@ export class D1Backend extends DatabaseBackend {
    */
   async execute<T extends Model>(
     state: QueryState<T>,
+    options?: TransactionOperationOptions,
   ): Promise<Record<string, unknown>[]> {
     this.ensureConnected();
-    this.assertNotInBufferedTransaction("execute");
+    this.assertNotInBufferedTransaction("execute", options?.transaction);
 
     const builder = new SQLiteQueryBuilder(state);
     const compiled = builder.buildSelect();
@@ -432,9 +454,10 @@ export class D1Backend extends DatabaseBackend {
   async executeRaw<R = unknown>(
     query: string,
     params?: unknown[],
+    options?: TransactionOperationOptions,
   ): Promise<R[]> {
     this.ensureConnected();
-    this.assertNotInBufferedTransaction("executeRaw");
+    this.assertNotInBufferedTransaction("executeRaw", options?.transaction);
 
     if (this._debug) {
       console.log("[D1Backend] ExecuteRaw:", query, params);
@@ -463,6 +486,7 @@ export class D1Backend extends DatabaseBackend {
    */
   async insert<T extends Model>(
     instance: T,
+    options?: TransactionOperationOptions,
   ): Promise<Record<string, unknown>> {
     this.ensureConnected();
 
@@ -482,7 +506,7 @@ export class D1Backend extends DatabaseBackend {
       console.log("[D1Backend] Insert:", compiled.sql, compiled.params);
     }
 
-    const tx = this.getActiveD1Transaction();
+    const tx = this.getActiveD1Transaction(options?.transaction);
     if (tx) {
       if (!hasExplicitPk) {
         throw new D1TransactionError(
@@ -543,7 +567,10 @@ export class D1Backend extends DatabaseBackend {
   /**
    * Update all fields of an existing model instance.
    */
-  async update<T extends Model>(instance: T): Promise<void> {
+  async update<T extends Model>(
+    instance: T,
+    options?: TransactionOperationOptions,
+  ): Promise<void> {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
@@ -568,7 +595,7 @@ export class D1Backend extends DatabaseBackend {
       console.log("[D1Backend] Update:", compiled.sql, compiled.params);
     }
 
-    const tx = this.getActiveD1Transaction();
+    const tx = this.getActiveD1Transaction(options?.transaction);
     if (tx) {
       tx.enqueue(compiled.sql!, compiled.params);
       return;
@@ -588,6 +615,7 @@ export class D1Backend extends DatabaseBackend {
   async partialUpdate<T extends Model>(
     instance: T,
     fields: string[],
+    options?: TransactionOperationOptions,
   ): Promise<void> {
     this.ensureConnected();
 
@@ -627,7 +655,7 @@ export class D1Backend extends DatabaseBackend {
       );
     }
 
-    const tx = this.getActiveD1Transaction();
+    const tx = this.getActiveD1Transaction(options?.transaction);
     if (tx) {
       tx.enqueue(compiled.sql!, compiled.params);
       return;
@@ -641,7 +669,10 @@ export class D1Backend extends DatabaseBackend {
   /**
    * Delete a model instance from the database.
    */
-  async delete<T extends Model>(instance: T): Promise<void> {
+  async delete<T extends Model>(
+    instance: T,
+    options?: TransactionOperationOptions,
+  ): Promise<void> {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
@@ -658,7 +689,7 @@ export class D1Backend extends DatabaseBackend {
       console.log("[D1Backend] Delete:", compiled.sql, compiled.params);
     }
 
-    const tx = this.getActiveD1Transaction();
+    const tx = this.getActiveD1Transaction(options?.transaction);
     if (tx) {
       tx.enqueue(compiled.sql!, compiled.params);
       return;
@@ -672,7 +703,11 @@ export class D1Backend extends DatabaseBackend {
   /**
    * Delete a record by its table name and primary key value.
    */
-  async deleteById(tableName: string, id: unknown): Promise<void> {
+  async deleteById(
+    tableName: string,
+    id: unknown,
+    options?: TransactionOperationOptions,
+  ): Promise<void> {
     this.ensureConnected();
 
     if (id === null || id === undefined) {
@@ -685,7 +720,7 @@ export class D1Backend extends DatabaseBackend {
       console.log("[D1Backend] DeleteById:", compiled.sql, compiled.params);
     }
 
-    const tx = this.getActiveD1Transaction();
+    const tx = this.getActiveD1Transaction(options?.transaction);
     if (tx) {
       tx.enqueue(compiled.sql!, compiled.params);
       return;
@@ -713,6 +748,7 @@ export class D1Backend extends DatabaseBackend {
    */
   async bulkInsert<T extends Model>(
     instances: T[],
+    options?: TransactionOperationOptions,
   ): Promise<Record<string, unknown>[]> {
     this.ensureConnected();
 
@@ -731,7 +767,7 @@ export class D1Backend extends DatabaseBackend {
       return { instance, tableName, pkCol, data, hasExplicitPk, compiled };
     });
 
-    const tx = this.getActiveD1Transaction();
+    const tx = this.getActiveD1Transaction(options?.transaction);
     if (tx) {
       // Validate all instances up front before enqueuing any statement.
       for (const item of preparedItems) {
@@ -796,6 +832,7 @@ export class D1Backend extends DatabaseBackend {
   async bulkUpdate<T extends Model>(
     instances: T[],
     fields: string[],
+    options?: TransactionOperationOptions,
   ): Promise<number> {
     this.ensureConnected();
 
@@ -828,7 +865,7 @@ export class D1Backend extends DatabaseBackend {
 
     if (compiledUpdates.length === 0) return 0;
 
-    const tx = this.getActiveD1Transaction();
+    const tx = this.getActiveD1Transaction(options?.transaction);
     if (tx) {
       for (const compiled of compiledUpdates) {
         tx.enqueue(compiled.sql!, compiled.params);
@@ -860,6 +897,7 @@ export class D1Backend extends DatabaseBackend {
   async updateMany<T extends Model>(
     state: QueryState<T>,
     values: Record<string, unknown>,
+    options?: TransactionOperationOptions,
   ): Promise<number> {
     this.ensureConnected();
 
@@ -871,7 +909,7 @@ export class D1Backend extends DatabaseBackend {
       console.log("[D1Backend] UpdateMany:", compiled.sql, compiled.params);
     }
 
-    const tx = this.getActiveD1Transaction();
+    const tx = this.getActiveD1Transaction(options?.transaction);
     if (tx) {
       tx.enqueue(compiled.sql!, compiled.params);
       return 0;
@@ -893,7 +931,10 @@ export class D1Backend extends DatabaseBackend {
    * @param state - The query filter to match rows.
    * @returns The number of rows deleted (or `0` when buffered in `atomic()`).
    */
-  async deleteMany<T extends Model>(state: QueryState<T>): Promise<number> {
+  async deleteMany<T extends Model>(
+    state: QueryState<T>,
+    options?: TransactionOperationOptions,
+  ): Promise<number> {
     this.ensureConnected();
 
     const builder = new SQLiteQueryBuilder(state);
@@ -903,7 +944,7 @@ export class D1Backend extends DatabaseBackend {
       console.log("[D1Backend] DeleteMany:", compiled.sql, compiled.params);
     }
 
-    const tx = this.getActiveD1Transaction();
+    const tx = this.getActiveD1Transaction(options?.transaction);
     if (tx) {
       tx.enqueue(compiled.sql!, compiled.params);
       return 0;
@@ -922,9 +963,12 @@ export class D1Backend extends DatabaseBackend {
   /**
    * Count rows matching the QueryState.
    */
-  async count<T extends Model>(state: QueryState<T>): Promise<number> {
+  async count<T extends Model>(
+    state: QueryState<T>,
+    options?: TransactionOperationOptions,
+  ): Promise<number> {
     this.ensureConnected();
-    this.assertNotInBufferedTransaction("count");
+    this.assertNotInBufferedTransaction("count", options?.transaction);
 
     const builder = new SQLiteQueryBuilder(state);
     const compiled = builder.buildCount();
@@ -949,9 +993,10 @@ export class D1Backend extends DatabaseBackend {
   async aggregate<T extends Model>(
     state: QueryState<T>,
     aggregations: Aggregations,
+    options?: TransactionOperationOptions,
   ): Promise<Record<string, number>> {
     this.ensureConnected();
-    this.assertNotInBufferedTransaction("aggregate");
+    this.assertNotInBufferedTransaction("aggregate", options?.transaction);
 
     const builder = new SQLiteQueryBuilder(state);
     const compiled = builder.buildAggregate(aggregations);
@@ -1028,9 +1073,12 @@ export class D1Backend extends DatabaseBackend {
    *
    * @param tableName - The table name to look up.
    */
-  async tableExists(tableName: string): Promise<boolean> {
+  async tableExists(
+    tableName: string,
+    options?: TransactionOperationOptions,
+  ): Promise<boolean> {
     this.ensureConnected();
-    this.assertNotInBufferedTransaction("tableExists");
+    this.assertNotInBufferedTransaction("tableExists", options?.transaction);
 
     const res = await this.prepareStatement(
       `SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type='table' AND name=?`,
@@ -1055,9 +1103,9 @@ export class D1Backend extends DatabaseBackend {
    *
    * @returns The total number of rows deleted across all user tables.
    */
-  async flush(): Promise<number> {
+  async flush(options?: TransactionOperationOptions): Promise<number> {
     this.ensureConnected();
-    this.assertNotInBufferedTransaction("flush");
+    this.assertNotInBufferedTransaction("flush", options?.transaction);
 
     const tablesRes = await this.prepareStatement(
       `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'`,
@@ -1138,9 +1186,10 @@ export class D1Backend extends DatabaseBackend {
   async getById<T extends Model>(
     model: new () => T,
     id: unknown,
+    options?: TransactionOperationOptions,
   ): Promise<Record<string, unknown> | null> {
     this.ensureConnected();
-    this.assertNotInBufferedTransaction("getById");
+    this.assertNotInBufferedTransaction("getById", options?.transaction);
 
     const instance = new model();
     const tableName = instance.getTableName();
@@ -1166,9 +1215,10 @@ export class D1Backend extends DatabaseBackend {
   async existsById<T extends Model>(
     model: new () => T,
     id: unknown,
+    options?: TransactionOperationOptions,
   ): Promise<boolean> {
     this.ensureConnected();
-    this.assertNotInBufferedTransaction("existsById");
+    this.assertNotInBufferedTransaction("existsById", options?.transaction);
 
     const instance = new model();
     const tableName = instance.getTableName();

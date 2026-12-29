@@ -1146,13 +1146,16 @@ Deno.test("D1Backend", async (t) => {
         });
         let req2Ran = false;
 
-        const req1 = backend.atomic(async () => {
+        const req1 = backend.atomic(async (tx) => {
+          const txDb = backend.withTransaction(tx);
           await D1Account.objects
+            .using(txDb)
             .filter({ id: acc1.id.get() })
             .update({ balance: F("balance").sub(100) });
           req1Entered();
           await req1Gate;
           await D1Account.objects
+            .using(backend, { transaction: tx })
             .filter({ id: acc2.id.get() })
             .update({ balance: F("balance").add(100) });
         });
@@ -1187,7 +1190,7 @@ Deno.test("D1Backend", async (t) => {
         );
 
         // 2. Separate per-request D1Backend instances stay isolated even
-        // without AsyncLocalStorage when bound explicitly via .using(db).
+        // without AsyncLocalStorage when bound explicitly via `{ transaction: tx }`.
         const dbReq1 = new D1Backend({ database: d1 });
         const dbReq2 = new D1Backend({ database: d1 });
         let req2Active!: () => void;
@@ -1199,18 +1202,18 @@ Deno.test("D1Backend", async (t) => {
           req1DoneCheck = r;
         });
 
-        const isolated1 = dbReq1.atomic(async () => {
+        const isolated1 = dbReq1.atomic(async (tx) => {
           await D1Account.objects
-            .using(dbReq1)
+            .using(dbReq1, { transaction: tx })
             .filter({ id: acc1.id.get() })
             .update({ balance: 450 });
           await req2ActivePromise;
           req1DoneCheck();
         });
 
-        const isolated2 = dbReq2.atomic(async () => {
+        const isolated2 = dbReq2.atomic(async (tx) => {
           await D1Account.objects
-            .using(dbReq2)
+            .using(dbReq2, { transaction: tx })
             .filter({ id: acc2.id.get() })
             .update({ balance: 9999 });
           req2Active();
@@ -1233,16 +1236,19 @@ Deno.test("D1Backend", async (t) => {
           300,
         );
 
-        // 3. Explicit nested savepoint binding via { transaction: tx } works
+        // 3. Explicit nested savepoint binding via `{ transaction: tx }` works
         // without AsyncLocalStorage.
         await backend.atomic(async (tx) => {
+          const txDb = backend.withTransaction(tx);
           await D1Account.objects
+            .using(txDb)
             .filter({ id: acc1.id.get() })
             .update({ balance: 425 });
           await assertRejects(
             () =>
-              backend.atomic(async () => {
+              backend.atomic(async (innerTx) => {
                 await D1Account.objects
+                  .using(backend, { transaction: innerTx })
                   .filter({ id: acc2.id.get() })
                   .update({ balance: 0 });
                 throw new Error("inner d1 savepoint rollback");
@@ -1259,6 +1265,193 @@ Deno.test("D1Backend", async (t) => {
         assertEquals(
           (await D1Account.objects.get({ id: acc2.id.get() })).balance.get(),
           300,
+        );
+      } finally {
+        _setAsyncStorageLoaderForTesting(null);
+        await reset();
+        d1.close();
+      }
+    },
+  );
+
+  await t.step(
+    "atomic() without AsyncLocalStorage (fix #552): unrelated standalone D1 deletes commit independently and survive active transaction rollback",
+    async () => {
+      const { d1, backend } = await createD1TestEnv();
+      _setAsyncStorageLoaderForTesting(() => Promise.resolve(null));
+      try {
+        const txAccount = await D1Account.objects.create({
+          id: "81111111-1111-4111-8111-111111111111",
+          owner: "TxOwner",
+          balance: 500,
+        });
+        const txDeletedTarget = await D1Account.objects.create({
+          id: "82222222-2222-4222-8222-222222222222",
+          owner: "BoundDeleteTarget",
+          balance: 250,
+        });
+        const standaloneDelInstance = await D1Account.objects.create({
+          id: "83333333-3333-4333-8333-333333333333",
+          owner: "StandaloneBackendDelete",
+          balance: 100,
+        });
+        const standaloneDelById = await D1Account.objects.create({
+          id: "84444444-4444-4444-8444-444444444444",
+          owner: "StandaloneDeleteById",
+          balance: 100,
+        });
+        const standaloneModelDelete = await D1Account.objects.create({
+          id: "85555555-5555-4555-8555-555555555555",
+          owner: "StandaloneModelDelete",
+          balance: 100,
+        });
+        const standaloneQsDelete = await D1Account.objects.create({
+          id: "86666666-6666-4666-8666-666666666666",
+          owner: "StandaloneQsDelete",
+          balance: 100,
+        });
+
+        let txEntered!: () => void;
+        const txStarted = new Promise<void>((r) => {
+          txEntered = r;
+        });
+        let resumeTx!: () => void;
+        const txGate = new Promise<void>((r) => {
+          resumeTx = r;
+        });
+        const events: string[] = [];
+        let rolledBackTx!: Parameters<
+          Parameters<typeof backend.atomic>[0]
+        >[0];
+
+        // Request 1: opens an active atomic() transaction with explicit tx bindings,
+        // suspends mid-transaction, and ultimately rolls back.
+        const req1 = backend.atomic(async (tx) => {
+          rolledBackTx = tx;
+          await D1Account.objects
+            .using(backend, { transaction: tx })
+            .filter({ id: txAccount.id.get() })
+            .update({ balance: 0 });
+          await backend.deleteById(
+            "d1_accounts",
+            txDeletedTarget.id.get(),
+            { transaction: tx },
+          );
+          backend.onCommit(() => {
+            events.push("req1_should_never_run");
+          }, { transaction: tx });
+
+          txEntered();
+          await txGate;
+          throw new Error("req1 rollback");
+        });
+
+        await txStarted;
+
+        // Unbound backend MUST NOT expose req1's active fallback transaction
+        assertEquals(backend.getActiveTransaction(), undefined);
+
+        // Request 2 (unrelated standalone caller outside atomic()):
+        // Run standalone D1 deletes across all delete entrypoints while req1 is active
+        await backend.delete(standaloneDelInstance);
+        await backend.deleteById("d1_accounts", standaloneDelById.id.get());
+        await standaloneModelDelete.delete();
+        await D1Account.objects
+          .filter({ id: standaloneQsDelete.id.get() })
+          .delete();
+
+        // Standalone reads must also work without throwing D1TransactionError
+        // and immediately observe that the standalone deletes committed
+        assertEquals(
+          await D1Account.objects
+            .filter({ id: standaloneDelInstance.id.get() })
+            .exists(),
+          false,
+        );
+        assertEquals(
+          await D1Account.objects
+            .filter({ id: standaloneDelById.id.get() })
+            .exists(),
+          false,
+        );
+        assertEquals(
+          await D1Account.objects
+            .filter({ id: standaloneModelDelete.id.get() })
+            .exists(),
+          false,
+        );
+        assertEquals(
+          await D1Account.objects
+            .filter({ id: standaloneQsDelete.id.get() })
+            .exists(),
+          false,
+        );
+
+        // Standalone onCommit() runs immediately instead of joining req1
+        backend.onCommit(() => {
+          events.push("standalone_immediate");
+        });
+        assertEquals(events, ["standalone_immediate"]);
+
+        // Now roll back Request 1's atomic() transaction
+        resumeTx();
+        await assertRejects(() => req1, Error, "req1 rollback");
+
+        // Request 1's explicitly bound writes rolled back completely
+        assertEquals(
+          (await D1Account.objects.get({ id: txAccount.id.get() })).balance
+            .get(),
+          500,
+        );
+        assertEquals(
+          await D1Account.objects
+            .filter({ id: txDeletedTarget.id.get() })
+            .exists(),
+          true,
+        );
+        assertEquals(events, ["standalone_immediate"]);
+
+        // Request 2's unrelated standalone deletes SURVIVED Request 1's rollback
+        assertEquals(
+          await D1Account.objects
+            .filter({ id: standaloneDelInstance.id.get() })
+            .exists(),
+          false,
+        );
+        assertEquals(
+          await D1Account.objects
+            .filter({ id: standaloneDelById.id.get() })
+            .exists(),
+          false,
+        );
+        assertEquals(
+          await D1Account.objects
+            .filter({ id: standaloneModelDelete.id.get() })
+            .exists(),
+          false,
+        );
+        assertEquals(
+          await D1Account.objects
+            .filter({ id: standaloneQsDelete.id.get() })
+            .exists(),
+          false,
+        );
+
+        // Explicit stale transaction handle fails closed instead of running standalone
+        await assertRejects(
+          () =>
+            backend.deleteById("d1_accounts", txAccount.id.get(), {
+              transaction: rolledBackTx,
+            }),
+          TransactionContextError,
+        );
+        await assertRejects(
+          () => txAccount.delete({ transaction: rolledBackTx }),
+          TransactionContextError,
+        );
+        assertEquals(
+          await D1Account.objects.filter({ id: txAccount.id.get() }).exists(),
+          true,
         );
       } finally {
         _setAsyncStorageLoaderForTesting(null);

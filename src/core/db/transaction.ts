@@ -6,17 +6,20 @@
  * requests maintain isolated transaction contexts.
  *
  * When `AsyncLocalStorage` is unavailable (Browser / Service Worker, or
- * Cloudflare Workers without `nodejs_compat`), transactions use an exclusive
- * per-backend active slot instead of a shared global LIFO stack:
- * - Non-overlapping `atomic()` calls on a backend work normally.
- * - Overlapping `atomic()` calls on **different** backend instances remain
- *   isolated.
+ * Cloudflare Workers without `nodejs_compat`), implicit ambient transaction
+ * propagation is disabled so unrelated standalone queries can **never** hijack
+ * or join another request's active `atomic()` transaction:
+ * - `getActiveTransaction(backend)` on an unbound backend returns `undefined`
+ *   when `AsyncLocalStorage` is unavailable, so standalone reads/writes execute
+ *   independently outside any active fallback `atomic()` slot.
  * - Overlapping or unlinked nested `atomic()` calls on the **same** backend
  *   fail closed with {@link TransactionContextError} instead of silently
  *   sharing or interleaving a transaction context.
- * - Intentional nested savepoints without `AsyncLocalStorage` can bind
- *   explicitly by passing `{ transaction: tx }` from the outer
- *   `atomic(async (tx) => ...)` callback.
+ * - Overlapping `atomic()` calls on **different** backend instances remain
+ *   isolated.
+ * - Callers inside `atomic(async (tx) => ...)` without `AsyncLocalStorage`
+ *   bind queries, nested savepoints, and `onCommit()` callbacks explicitly via
+ *   `{ transaction: tx }` or `backend.withTransaction(tx)`.
  *
  * @module
  */
@@ -94,6 +97,37 @@ type FallbackSlot =
   | { status: "pending" }
   | { status: "active"; context: TransactionContext };
 
+interface ActiveTransactionEntry {
+  backend: DatabaseBackend;
+  context: TransactionContext;
+}
+
+interface BoundBackendEntry {
+  root: DatabaseBackend;
+  transaction: Transaction;
+}
+
+const TRANSACTION_BOUND_METHODS = new Set<PropertyKey>([
+  "execute",
+  "executeRaw",
+  "insert",
+  "update",
+  "partialUpdate",
+  "delete",
+  "deleteById",
+  "getById",
+  "existsById",
+  "bulkInsert",
+  "bulkUpdate",
+  "updateMany",
+  "deleteMany",
+  "flush",
+  "count",
+  "aggregate",
+  "tableExists",
+  "batch",
+]);
+
 // Defer AsyncLocalStorage loading until first `runAtomic()` call so importing
 // this module has no top-level await (required for module Service Workers).
 let _asyncStorageLoader: () => Promise<AsyncStorageLike<ContextMap> | null> =
@@ -104,8 +138,18 @@ let _txStorageInitPromise:
   | Promise<AsyncStorageLike<ContextMap> | null>
   | null = null;
 
-// Exclusive per-backend slot used only when AsyncLocalStorage is unavailable.
+// Exclusive per-backend slot used only to fail closed on overlapping/unlinked
+// `atomic()` calls when AsyncLocalStorage is unavailable. Never exposed
+// implicitly to arbitrary callers via `getActiveTransaction(backend)`.
 const _fallbackContexts = new Map<DatabaseBackend, FallbackSlot>();
+
+// Tracks active `atomic()` transactions by handle so explicit
+// `{ transaction: tx }` bindings and `backend.withTransaction(tx)` work both
+// with and without AsyncLocalStorage.
+const _activeTransactions = new WeakMap<Transaction, ActiveTransactionEntry>();
+
+// Tracks transaction-scoped backend proxies created via `bindTransaction()`.
+const _boundBackends = new WeakMap<DatabaseBackend, BoundBackendEntry>();
 
 function ensureAsyncStorage(): Promise<AsyncStorageLike<ContextMap> | null> {
   if (_txStorageInitialized) {
@@ -141,27 +185,177 @@ export function _setAsyncStorageLoaderForTesting(
 }
 
 /**
+ * Unwrap a transaction-scoped backend proxy back to its underlying root
+ * {@link DatabaseBackend} instance.
+ */
+export function unwrapTransactionBackend<B extends DatabaseBackend>(
+  backend: B,
+): B {
+  const binding = _boundBackends.get(backend);
+  return (binding ? binding.root : backend) as B;
+}
+
+function resolveExplicitTransactionContext(
+  backend: DatabaseBackend,
+  transaction: Transaction,
+  action: string,
+): TransactionContext {
+  const root = unwrapTransactionBackend(backend);
+  const entry = _activeTransactions.get(transaction);
+  if (
+    !entry ||
+    entry.backend !== root ||
+    !entry.context.transaction.isActive
+  ) {
+    throw new TransactionContextError(
+      `Cannot bind ${action} to the provided transaction: ` +
+        `it does not match an active transaction for this backend.`,
+    );
+  }
+  return entry.context;
+}
+
+/**
+ * Validate and return an explicitly supplied {@link Transaction} handle for
+ * `backend`, throwing {@link TransactionContextError} if it is closed or does
+ * not belong to `backend`.
+ */
+export function resolveExplicitTransaction(
+  backend: DatabaseBackend,
+  transaction: Transaction,
+  action = "operation",
+): Transaction {
+  return resolveExplicitTransactionContext(backend, transaction, action)
+    .transaction;
+}
+
+/**
+ * Create a lightweight transaction-scoped view of `backend` explicitly bound
+ * to an active `atomic()` {@link Transaction} handle.
+ *
+ * All queries, writes, nested `atomic()` savepoints, and `onCommit()` hooks
+ * executed on the returned backend run inside `transaction` even when
+ * `AsyncLocalStorage` is unavailable, while leaving the original `backend`
+ * completely unbound for concurrent standalone operations.
+ */
+export function bindTransaction<B extends DatabaseBackend>(
+  backend: B,
+  transaction: Transaction,
+): B {
+  const root = unwrapTransactionBackend(backend);
+  resolveExplicitTransactionContext(
+    root,
+    transaction,
+    "backend.withTransaction()",
+  );
+
+  const proxy = new Proxy(root, {
+    get(target, prop, receiver) {
+      if (prop === "getActiveTransaction") {
+        return (explicitTx?: Transaction) =>
+          getActiveTransaction(receiver as DatabaseBackend, explicitTx);
+      }
+      if (prop === "atomic") {
+        return <R>(
+          fn: (tx: Transaction) => Promise<R>,
+          options?: AtomicOptions,
+        ) =>
+          runAtomic(root, fn, {
+            ...options,
+            transaction: options?.transaction ?? transaction,
+          });
+      }
+      if (prop === "onCommit") {
+        return (
+          callback: () => void | Promise<void>,
+          options?: TransactionOperationOptions,
+        ) =>
+          registerOnCommit(root, callback, {
+            transaction: options?.transaction ?? transaction,
+          });
+      }
+      if (prop === "withTransaction") {
+        return (nextTx: Transaction) => bindTransaction(root, nextTx);
+      }
+
+      const value = Reflect.get(target, prop, receiver);
+      if (
+        TRANSACTION_BOUND_METHODS.has(prop) &&
+        typeof value === "function"
+      ) {
+        return async (...args: unknown[]) => {
+          resolveExplicitTransactionContext(root, transaction, String(prop));
+          return await (value as (...a: unknown[]) => unknown).apply(
+            receiver,
+            args,
+          );
+        };
+      }
+      return value;
+    },
+  });
+
+  _boundBackends.set(proxy, { root, transaction });
+  return proxy;
+}
+
+/**
  * Get the active {@link TransactionContext} for a backend in the current
- * async execution context, if inside an `atomic()` block.
+ * async execution context, if inside an `AsyncLocalStorage`-backed `atomic()`
+ * block, or when bound explicitly via `transaction` / `backend.withTransaction(tx)`.
+ *
+ * When `AsyncLocalStorage` is unavailable, calling this without an explicit
+ * transaction binding returns `undefined` so unrelated standalone queries
+ * never join another request's active `atomic()` transaction.
  */
 export function getActiveTransactionContext(
   backend: DatabaseBackend,
+  transaction?: Transaction,
 ): TransactionContext | undefined {
-  if (_nativeStorage) {
-    return _nativeStorage.getStore()?.get(backend);
+  const root = unwrapTransactionBackend(backend);
+
+  if (transaction !== undefined) {
+    const entry = _activeTransactions.get(transaction);
+    if (
+      entry &&
+      entry.backend === root &&
+      entry.context.transaction.isActive
+    ) {
+      return entry.context;
+    }
+    return undefined;
   }
-  const slot = _fallbackContexts.get(backend);
-  return slot?.status === "active" ? slot.context : undefined;
+
+  const binding = _boundBackends.get(backend);
+  if (binding) {
+    const entry = _activeTransactions.get(binding.transaction);
+    if (
+      entry &&
+      entry.backend === binding.root &&
+      entry.context.transaction.isActive
+    ) {
+      return entry.context;
+    }
+    return undefined;
+  }
+
+  if (_nativeStorage) {
+    return _nativeStorage.getStore()?.get(root);
+  }
+
+  return undefined;
 }
 
 /**
  * Get the active {@link Transaction} for a backend in the current async
- * execution context, if inside an `atomic()` block and still active.
+ * execution context, if inside an `AsyncLocalStorage`-backed `atomic()` block
+ * or explicitly bound to an active `transaction` handle.
  */
 export function getActiveTransaction(
   backend: DatabaseBackend,
+  transaction?: Transaction,
 ): Transaction | undefined {
-  const ctx = getActiveTransactionContext(backend);
+  const ctx = getActiveTransactionContext(backend, transaction);
   if (ctx && ctx.transaction.isActive) {
     return ctx.transaction;
   }
@@ -173,23 +367,29 @@ export function getActiveTransaction(
 // ============================================================================
 
 /**
+ * Options for explicitly binding a database operation or hook to an active
+ * {@link Transaction}.
+ */
+export interface TransactionOperationOptions {
+  /**
+   * Explicit active {@link Transaction} handle obtained from
+   * `atomic(async (tx) => ...)`.
+   *
+   * Required when binding queries, writes, nested savepoints, or `onCommit()`
+   * callbacks in runtimes where `AsyncLocalStorage` is unavailable.
+   */
+  transaction?: Transaction;
+}
+
+/**
  * Options for {@link DatabaseBackend.atomic} and {@link atomic}.
  */
-export interface AtomicOptions {
+export interface AtomicOptions extends TransactionOperationOptions {
   /**
    * Whether nested `atomic()` blocks should create a SQL `SAVEPOINT`.
    * Defaults to `true` (matching Django's `transaction.atomic(savepoint=True)`).
    */
   savepoint?: boolean;
-  /**
-   * Explicit parent {@link Transaction} handle for nested `atomic()` blocks.
-   *
-   * Required for nested savepoints in runtimes where `AsyncLocalStorage` is
-   * unavailable (e.g. Browser / Service Worker, or Cloudflare Workers without
-   * `nodejs_compat`), proving the call belongs to the active outer transaction
-   * rather than a concurrent request.
-   */
-  transaction?: Transaction;
 }
 
 /**
@@ -203,7 +403,7 @@ export interface TopLevelAtomicOptions extends AtomicOptions {
 /**
  * Options for top-level {@link onCommit}.
  */
-export interface OnCommitOptions {
+export interface OnCommitOptions extends TransactionOperationOptions {
   /** Database backend instance or registered backend name (defaults to default backend). */
   using?: DatabaseBackend | string;
 }
@@ -276,16 +476,22 @@ async function runOnCommitCallbacks(ctx: TransactionContext): Promise<void> {
  *   transaction doesn't support savepoints), releases it on success (merging
  *   its `onCommit()` callbacks into the parent scope), or rolls back to the
  *   savepoint on error (discarding the inner `onCommit()` callbacks).
- * - When `AsyncLocalStorage` is unavailable, overlapping or unlinked nested
- *   `atomic()` calls on the same backend throw {@link TransactionContextError}
- *   rather than silently sharing a transaction context. Pass
- *   `{ transaction: tx }` explicitly for intentional nested savepoints.
+ * - When `AsyncLocalStorage` is unavailable, implicit ambient propagation via
+ *   `getActiveTransaction(backend)` is disabled so standalone queries never
+ *   join another request's transaction, and overlapping or unlinked nested
+ *   `atomic()` calls on the same backend throw {@link TransactionContextError}.
+ *   Bind operations explicitly via `{ transaction: tx }` or
+ *   `backend.withTransaction(tx)`.
  */
 export async function runAtomic<R>(
   backend: DatabaseBackend,
   fn: (transaction: Transaction) => Promise<R>,
   options?: AtomicOptions,
 ): Promise<R> {
+  const binding = _boundBackends.get(backend);
+  const root = binding ? binding.root : backend;
+  const explicitTx = options?.transaction ?? binding?.transaction;
+
   const nativeStorage = _txStorageInitialized
     ? _nativeStorage
     : await ensureAsyncStorage();
@@ -294,12 +500,12 @@ export async function runAtomic<R>(
   // Native AsyncLocalStorage path (Deno / Node / Cloudflare Workers with nodejs_compat)
   if (nativeStorage) {
     const existingStore = nativeStorage.getStore();
-    const existingCtx = existingStore?.get(backend);
+    const existingCtx = existingStore?.get(root);
 
-    if (options?.transaction !== undefined) {
+    if (explicitTx !== undefined) {
       if (
         !existingCtx ||
-        existingCtx.transaction !== options.transaction ||
+        existingCtx.transaction !== explicitTx ||
         !existingCtx.transaction.isActive
       ) {
         throw new TransactionContextError(
@@ -314,7 +520,7 @@ export async function runAtomic<R>(
       return await executeNestedAtomic(existingCtx, fn, useSavepoint);
     }
 
-    const transaction = await backend.beginTransaction();
+    const transaction = await root.beginTransaction();
     const ctx: TransactionContext = {
       transaction,
       savepointCounter: 0,
@@ -322,7 +528,8 @@ export async function runAtomic<R>(
     };
 
     const nextStore: ContextMap = new Map(existingStore ?? []);
-    nextStore.set(backend, ctx);
+    nextStore.set(root, ctx);
+    _activeTransactions.set(transaction, { backend: root, context: ctx });
 
     let result: R;
     try {
@@ -341,6 +548,8 @@ export async function runAtomic<R>(
         }
       }
       throw error;
+    } finally {
+      _activeTransactions.delete(transaction);
     }
 
     await runOnCommitCallbacks(ctx);
@@ -349,13 +558,14 @@ export async function runAtomic<R>(
 
   // Fallback path (AsyncLocalStorage unavailable: Browser / Service Worker /
   // Cloudflare Workers without nodejs_compat).
-  // Fail closed instead of sharing a global LIFO stack across concurrent calls.
-  const existingSlot = _fallbackContexts.get(backend);
+  // Fail closed instead of sharing a global LIFO stack across concurrent calls,
+  // and never expose the fallback slot implicitly via getActiveTransaction().
+  const existingSlot = _fallbackContexts.get(root);
 
-  if (options?.transaction !== undefined) {
+  if (explicitTx !== undefined) {
     if (
       existingSlot?.status !== "active" ||
-      existingSlot.context.transaction !== options.transaction ||
+      existingSlot.context.transaction !== explicitTx ||
       !existingSlot.context.transaction.isActive
     ) {
       throw new TransactionContextError(
@@ -381,19 +591,21 @@ export async function runAtomic<R>(
   // Reserve this backend synchronously before any `await` so overlapping
   // `atomic()` calls fail closed immediately instead of racing beginTransaction().
   let ownedSlot: FallbackSlot = { status: "pending" };
-  _fallbackContexts.set(backend, ownedSlot);
+  _fallbackContexts.set(root, ownedSlot);
 
+  let transaction: Transaction | undefined;
   let ctx: TransactionContext;
   let result: R;
   try {
-    const transaction = await backend.beginTransaction();
+    transaction = await root.beginTransaction();
     ctx = {
       transaction,
       savepointCounter: 0,
       callbackFrames: [[]],
     };
     ownedSlot = { status: "active", context: ctx };
-    _fallbackContexts.set(backend, ownedSlot);
+    _fallbackContexts.set(root, ownedSlot);
+    _activeTransactions.set(transaction, { backend: root, context: ctx });
 
     try {
       result = await fn(transaction);
@@ -410,8 +622,11 @@ export async function runAtomic<R>(
       throw error;
     }
   } finally {
-    if (_fallbackContexts.get(backend) === ownedSlot) {
-      _fallbackContexts.delete(backend);
+    if (transaction) {
+      _activeTransactions.delete(transaction);
+    }
+    if (_fallbackContexts.get(root) === ownedSlot) {
+      _fallbackContexts.delete(root);
     }
   }
 
@@ -423,14 +638,25 @@ export async function runAtomic<R>(
  * Register a callback to be invoked after the current transaction on `backend`
  * successfully commits.
  *
- * If no transaction is currently active for `backend`, the callback is invoked
- * immediately (matching Django's `transaction.on_commit()`).
+ * If `options?.transaction` is provided, binds explicitly to that transaction
+ * (throwing {@link TransactionContextError} if invalid or closed).
+ *
+ * If no transaction is currently active for `backend` (including unbound calls
+ * when `AsyncLocalStorage` is unavailable), the callback is invoked immediately
+ * (matching Django's `transaction.on_commit()`).
  */
 export function registerOnCommit(
   backend: DatabaseBackend,
   callback: () => void | Promise<void>,
+  options?: TransactionOperationOptions,
 ): void {
-  const ctx = getActiveTransactionContext(backend);
+  const binding = _boundBackends.get(backend);
+  const explicitTx = options?.transaction ?? binding?.transaction;
+
+  const ctx = explicitTx !== undefined
+    ? resolveExplicitTransactionContext(backend, explicitTx, "onCommit()")
+    : getActiveTransactionContext(backend);
+
   if (ctx && ctx.transaction.isActive && ctx.callbackFrames.length > 0) {
     ctx.callbackFrames[ctx.callbackFrames.length - 1].push(callback);
   } else {
@@ -501,11 +727,14 @@ export function atomic<R>(
  * (Django's `transaction.on_commit()`).
  *
  * If called outside an `atomic()` block, the callback runs immediately.
+ * In runtimes without `AsyncLocalStorage`, pass `{ transaction: tx }` (or call
+ * `backend.withTransaction(tx).onCommit(...)`) to bind the callback to an
+ * active transaction.
  */
 export function onCommit(
   callback: () => void | Promise<void>,
   options?: OnCommitOptions,
 ): void {
   const backend = resolveTargetBackend(options?.using);
-  backend.onCommit(callback);
+  backend.onCommit(callback, { transaction: options?.transaction });
 }

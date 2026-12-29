@@ -11,6 +11,7 @@
  */
 
 import type { DatabaseBackend } from "../backends/backend.ts";
+import { unwrapTransactionBackend } from "../transaction.ts";
 import { type Model, ModelRegistry } from "./model.ts";
 import { ManyToManyField, OnDelete } from "../fields/relations.ts";
 import { postDelete, preDelete } from "../../signals/mod.ts";
@@ -222,7 +223,7 @@ export class Collector {
           const children: Model[] = rows.map((row) => {
             const child = new sourceModelClass();
             // deno-lint-ignore no-explicit-any
-            (child as any)._backend = this._backend;
+            (child as any)._backend = unwrapTransactionBackend(this._backend);
             child.fromDB(row);
             return child;
           });

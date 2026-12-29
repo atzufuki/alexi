@@ -196,10 +196,13 @@ export class PostgresBackend extends DatabaseBackend {
 
   /**
    * Return the active context-bound transaction's `PoolClient` when inside an
-   * `atomic()` block, or the connection `Pool` otherwise.
+   * `atomic()` block (via `AsyncLocalStorage` or explicit transaction binding),
+   * or the connection `Pool` otherwise.
    */
-  private _getQueryExecutor(): Pool | PoolClient {
-    const activeTx = this.getActiveTransaction();
+  private _getQueryExecutor(
+    explicitTransaction?: Transaction,
+  ): Pool | PoolClient {
+    const activeTx = this.resolveTransaction(explicitTransaction);
     if (activeTx && activeTx instanceof PostgresTransaction) {
       return activeTx.client;
     }

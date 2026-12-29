@@ -11,9 +11,12 @@ import { ModelRegistry } from "../models/model.ts";
 import { ForeignKey } from "../fields/relations.ts";
 import {
   type AtomicOptions,
+  bindTransaction,
   getActiveTransaction,
   registerOnCommit,
+  resolveExplicitTransaction,
   runAtomic,
+  type TransactionOperationOptions,
 } from "../transaction.ts";
 import { evaluateExpression, isFExpression } from "../query/f.ts";
 import type {
@@ -344,10 +347,48 @@ export abstract class DatabaseBackend {
 
   /**
    * Return the active context-bound transaction for this backend if running
-   * inside an {@link atomic} block, or `undefined` otherwise.
+   * inside an `AsyncLocalStorage`-backed {@link atomic} block, or if this
+   * backend was explicitly bound via {@link withTransaction}, or if a matching
+   * active `transaction` handle is passed explicitly.
+   *
+   * When `AsyncLocalStorage` is unavailable, calling this method with no
+   * arguments on an unbound backend always returns `undefined` so unrelated
+   * standalone queries never implicitly join another request's transaction.
    */
-  getActiveTransaction(): Transaction | undefined {
-    return getActiveTransaction(this);
+  getActiveTransaction(transaction?: Transaction): Transaction | undefined {
+    return getActiveTransaction(this, transaction);
+  }
+
+  /**
+   * Resolve the transaction to use for a database operation.
+   *
+   * - If `transaction` is explicitly supplied, validates that it is an active
+   *   `atomic()` transaction belonging to this backend and returns it, or
+   *   throws `TransactionContextError`.
+   * - Otherwise returns {@link getActiveTransaction}().
+   */
+  protected resolveTransaction(
+    transaction?: Transaction,
+  ): Transaction | undefined {
+    if (transaction !== undefined) {
+      return resolveExplicitTransaction(
+        this,
+        transaction,
+        "database operation",
+      );
+    }
+    return this.getActiveTransaction();
+  }
+
+  /**
+   * Return a transaction-scoped view of this backend explicitly bound to `tx`.
+   *
+   * Use this (or `{ transaction: tx }` options) to bind ORM operations inside
+   * `atomic(async (tx) => ...)` when `AsyncLocalStorage` is unavailable, while
+   * keeping the original backend unbound for concurrent standalone queries.
+   */
+  withTransaction(transaction: Transaction): this {
+    return bindTransaction(this, transaction);
   }
 
   /**
@@ -372,10 +413,14 @@ export abstract class DatabaseBackend {
    * Register a callback to execute after the current transaction commits.
    *
    * If no transaction is currently active for this backend, the callback is
-   * executed immediately.
+   * executed immediately. Pass `{ transaction: tx }` to bind explicitly in
+   * runtimes without `AsyncLocalStorage`.
    */
-  onCommit(callback: () => void | Promise<void>): void {
-    registerOnCommit(this, callback);
+  onCommit(
+    callback: () => void | Promise<void>,
+    options?: TransactionOperationOptions,
+  ): void {
+    registerOnCommit(this, callback, options);
   }
 
   // ============================================================================

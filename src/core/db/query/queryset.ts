@@ -16,6 +16,10 @@ import { Collector } from "../models/collector.ts";
 import type { DatabaseBackend } from "../backends/backend.ts";
 import { DoesNotExist, MultipleObjectsReturned } from "../models/manager.ts";
 import { getBackend, getBackendByName, isInitialized } from "../setup.ts";
+import {
+  type TransactionOperationOptions,
+  unwrapTransactionBackend,
+} from "../transaction.ts";
 import { Q, type ResolvedQ } from "./q.ts";
 import { evaluateExpression, isFExpression } from "./f.ts";
 import { postDelete, preDelete } from "../../signals/mod.ts";
@@ -1904,8 +1908,11 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
     const backend = this._backend ??
       (isInitialized() ? getBackend() : undefined);
     // Assign _backend BEFORE fromDB() so ForeignKey fields receive the backend
-    // reference for lazy .fetch() calls.
-    (instance as unknown as { _backend?: DatabaseBackend })._backend = backend;
+    // reference for lazy .fetch() calls. Unwrap any transaction proxy so
+    // long-lived model instances never retain transient transaction handles.
+    (instance as unknown as { _backend?: DatabaseBackend })._backend = backend
+      ? unwrapTransactionBackend(backend)
+      : undefined;
     instance.fromDB(data);
 
     // Attach computed annotation values directly onto the model instance
@@ -1997,7 +2004,10 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
    * const fresh = await Article.objects.all().using('sync').fetch();
    * ```
    */
-  using(backend: DatabaseBackend | string): QuerySet<T> {
+  using(
+    backend: DatabaseBackend | string,
+    options?: TransactionOperationOptions,
+  ): QuerySet<T> {
     // _clone() deliberately does not propagate _isFetched/_cache (to prevent
     // the selectRelated bug), but using() is the one place where we DO want
     // to carry the cache across — the primary use-case is cross-backend sync:
@@ -2010,6 +2020,7 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
     // deno-lint-ignore no-explicit-any
     (qs as any)._isFetched = this._isFetched;
 
+    let targetBackend: DatabaseBackend;
     if (typeof backend === "string") {
       const namedBackend = getBackendByName(backend);
       if (!namedBackend) {
@@ -2018,12 +2029,15 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
             `Make sure it's registered in setup({ databases: { ... } }).`,
         );
       }
-      // deno-lint-ignore no-explicit-any
-      (qs as any)._backend = namedBackend;
+      targetBackend = namedBackend;
     } else {
-      // deno-lint-ignore no-explicit-any
-      (qs as any)._backend = backend;
+      targetBackend = backend;
     }
+
+    // deno-lint-ignore no-explicit-any
+    (qs as any)._backend = options?.transaction !== undefined
+      ? targetBackend.withTransaction(options.transaction)
+      : targetBackend;
 
     return qs;
   }
