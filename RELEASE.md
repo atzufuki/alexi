@@ -2,11 +2,11 @@
 
 This document describes the package layout, Git Flow branching model, safety
 gates, and automated release workflow for Alexi (starting with the consolidated
-6-package `v0.60.0` architecture).
+7-package `v0.60.0` architecture).
 
 ## Package Structure
 
-Alexi is a Deno workspace monorepo that publishes **6 focused packages** to JSR
+Alexi is a Deno workspace monorepo that publishes **7 focused packages** to JSR
 under the `@alexi` scope:
 
 | Package                | Directory           | Description                                                                                                                                                                                                                                                                     |
@@ -15,6 +15,7 @@ under the `@alexi` scope:
 | `@alexi/restframework` | `src/restframework` | Django REST Framework-aligned API layer (`APIView`, `GenericAPIView`, `ViewSet`, `ModelViewSet`, `ReadOnlyModelViewSet`, `Serializer`, `ModelSerializer`, routers, OpenAPI 3.1 schema/docs, auth, permissions, throttling, pagination, filters, versioning, parsers, renderers) |
 | `@alexi/db-postgres`   | `src/db-postgres`   | PostgreSQL ORM backend and migration schema editor (`npm:pg`)                                                                                                                                                                                                                   |
 | `@alexi/db-sqlite`     | `src/db-sqlite`     | SQLite native ORM backend and migration schema editor (`@db/sqlite`)                                                                                                                                                                                                            |
+| `@alexi/cloudflare`    | `src/cloudflare`    | Pure-TypeScript Cloudflare Workers adapters (starting with D1 ORM backend & schema editor via `@alexi/cloudflare/d1`)                                                                                                                                                           |
 | `@alexi/bundler`       | `src/bundler`       | `esbuild` + `esbuild-deno-loader` client and Service Worker asset bundler                                                                                                                                                                                                       |
 | `@alexi/create`        | `src/create`        | Project scaffolding CLI (`deno run -A jsr:@alexi/create <name>`)                                                                                                                                                                                                                |
 
@@ -31,7 +32,7 @@ under the `@alexi` scope:
 - **CI (`test.yml`)** — Runs on every push and PR to both `develop` and `main`:
   formatting, `deno lint` (including `no-slow-types`), `deno task check`,
   `@alexi/core` pure-TS check, unit tests, Admin & Scaffold E2E tests, and
-  `deno publish --dry-run` across all 6 packages.
+  `deno publish --dry-run` across all 7 packages.
 
 ## Versioning Strategy
 
@@ -55,7 +56,7 @@ To enforce all safety locks on GitHub:
 3. **Allow Actions PR creation** (_Settings → Actions → General → Workflow
    permissions_): enable _Allow GitHub Actions to create and approve pull
    requests_ so `release-prepare.yml` can open the Release PR automatically.
-4. **Link all 6 packages on [jsr.io](https://jsr.io/@alexi)** to
+4. **Link all 7 packages on [jsr.io](https://jsr.io/@alexi)** to
    `atzufuki/alexi` for GitHub OIDC publishing.
 
 ## Automated Release Steps
@@ -63,8 +64,8 @@ To enforce all safety locks on GitHub:
 > **Safety guarantees:** Pushing a `v*` tag or saving a Draft GitHub Release
 > never triggers publishing. `.github/workflows/publish.yml` runs **only** when
 > a GitHub Release is **published**, verifies the tagged commit is on `main`,
-> verifies all 6 package versions match the tag, runs the full test suite and an
-> all-or-nothing `deno publish --dry-run` across all 6 packages, and waits for
+> verifies all 7 package versions match the tag, runs the full test suite and an
+> all-or-nothing `deno publish --dry-run` across all 7 packages, and waits for
 > manual approval in the `jsr-production` environment before publishing.
 
 ### 1. Run the `Prepare Release` Workflow
@@ -78,10 +79,10 @@ The workflow automatically:
 
 1. Validates SemVer format and checks that tag `v0.60.0` does not already exist
 2. Creates branch `release/0.60.0`, updates root `deno.json`, runs
-   `deno task version:sync` (updating all 6 `src/*/deno.jsonc`,
+   `deno task version:sync` (updating all 7 `src/*/deno.jsonc`,
    `src/create/version.ts`, and `deno.lock`), and runs `deno fmt`
 3. Runs `deno fmt --check`, `deno lint`, `deno task check`,
-   `deno task test:unit`, and `deno publish --dry-run` on all 6 packages
+   `deno task test:unit`, and `deno publish --dry-run` on all 7 packages
 4. Pushes `release/0.60.0` and opens a Release PR targeting `main`
 
 ### 2. Review & Merge the Release PR
@@ -102,7 +103,7 @@ The workflow automatically:
    format, `main` ancestry, version sync, pure-TS core, full tests + E2E, and
    all-or-nothing publish dry-run).
 3. Approve the **`jsr-production`** deployment gate in GitHub Actions.
-4. The `publish` job publishes all 6 packages in topological order
+4. The `publish` job publishes all 7 packages in topological order
    (`@alexi/core` first, then downstream packages) with zero
    `--allow-slow-types` overrides.
 5. Once publishing succeeds, `sync-develop` automatically back-merges `main`
@@ -113,7 +114,7 @@ The workflow automatically:
 If you ever need to prepare or publish manually from a local checkout:
 
 ```bash
-# 1. Bump version in deno.json, then synchronize all 6 packages + lockfile
+# 1. Bump version in deno.json, then synchronize all 7 packages + lockfile
 deno task version:sync
 deno fmt
 
@@ -125,21 +126,21 @@ deno task test:unit
 deno task test:admin:e2e
 deno task test:e2e
 
-# 3. Verify dry-run publish for all 6 packages
-for dir in src/core src/restframework src/db-postgres src/db-sqlite src/bundler src/create; do
+# 3. Verify dry-run publish for all 7 packages
+for dir in src/core src/restframework src/db-postgres src/db-sqlite src/cloudflare src/bundler src/create; do
   (cd "$dir" && deno publish --dry-run)
 done
 
 # 4. Publish @alexi/core first, then downstream packages
 (cd src/core && deno publish)
-for dir in src/restframework src/db-postgres src/db-sqlite src/bundler src/create; do
+for dir in src/restframework src/db-postgres src/db-sqlite src/cloudflare src/bundler src/create; do
   (cd "$dir" && deno publish)
 done
 ```
 
 ## Workspace Configuration
 
-The root `deno.json` defines the 6-member Deno workspace:
+The root `deno.json` defines the 7-member Deno workspace:
 
 ```json
 {
@@ -147,6 +148,7 @@ The root `deno.json` defines the 6-member Deno workspace:
     "./src/core",
     "./src/db-postgres",
     "./src/db-sqlite",
+    "./src/cloudflare",
     "./src/bundler",
     "./src/restframework",
     "./src/create"
@@ -168,7 +170,7 @@ JSR versions are immutable. Increment the patch version (e.g. `0.60.0` →
 
 Verify:
 
-1. Each of the 6 `@alexi/*` packages is registered and linked to
+1. Each of the 7 `@alexi/*` packages is registered and linked to
    `atzufuki/alexi` on JSR
 2. The `publish` job has `id-token: write` permission for OIDC
 3. No unexported subpath or slow-type error blocks `deno publish`
@@ -176,6 +178,6 @@ Verify:
 ## Notes
 
 - The root `@atzufuki/alexi` package is a workspace container and is NOT
-  published to JSR — only the 6 packages under `src/*/` are published.
+  published to JSR — only the 7 packages under `src/*/` are published.
 - `@alexi/admin` is integrated as `@alexi/core/admin` and is published as part
   of `@alexi/core`.

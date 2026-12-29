@@ -67,7 +67,7 @@ jobs:
         run: deno task test:unit
 
   publish-dry-run:
-    name: JSR Publish Dry-Run (6 Packages)
+    name: JSR Publish Dry-Run (7 Packages)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -78,9 +78,9 @@ jobs:
         with:
           deno-version: v2.x
 
-      - name: Dry-run publish all 6 packages
+      - name: Dry-run publish all 7 packages
         run: |
-          for dir in src/core src/restframework src/db-postgres src/db-sqlite src/bundler src/create; do
+          for dir in src/core src/restframework src/db-postgres src/db-sqlite src/cloudflare src/bundler src/create; do
             echo "=== Dry-run: $dir ==="
             (cd "$dir" && deno publish --dry-run)
           done

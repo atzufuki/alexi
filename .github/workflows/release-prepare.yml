@@ -67,7 +67,7 @@ jobs:
           jq --arg v "$VERSION" '.version = $v' deno.json > deno.json.tmp
           mv deno.json.tmp deno.json
 
-          # Sync all 6 subpackage manifests, internal @alexi/* ranges, src/create/version.ts, and deno.lock
+          # Sync all 7 subpackage manifests, internal @alexi/* ranges, src/create/version.ts, and deno.lock
           deno task version:sync
 
           # Normalize formatting on updated manifests and version file
@@ -79,7 +79,7 @@ jobs:
           deno lint
           deno task check
           deno task test:unit
-          for dir in src/core src/restframework src/db-postgres src/db-sqlite src/bundler src/create; do
+          for dir in src/core src/restframework src/db-postgres src/db-sqlite src/cloudflare src/bundler src/create; do
             echo "=== Dry-run: $dir ==="
             (cd "$dir" && deno publish --dry-run --allow-dirty)
           done
@@ -101,15 +101,15 @@ jobs:
           Prepared automatically from \`${BASE_BRANCH}\` by **Prepare Release** workflow.
 
           ### Included Changes
-          - Bumped root \`deno.json\` and all 6 workspace packages (\`@alexi/core\`, \`@alexi/restframework\`, \`@alexi/db-postgres\`, \`@alexi/db-sqlite\`, \`@alexi/bundler\`, \`@alexi/create\`) to \`${VERSION}\`
+          - Bumped root \`deno.json\` and all 7 workspace packages (\`@alexi/core\`, \`@alexi/restframework\`, \`@alexi/db-postgres\`, \`@alexi/db-sqlite\`, \`@alexi/cloudflare\`, \`@alexi/bundler\`, \`@alexi/create\`) to \`${VERSION}\`
           - Updated \`src/create/version.ts\` and regenerated \`deno.lock\`
-          - Verified \`deno fmt --check\`, \`deno lint\`, \`deno task check\`, \`deno task test:unit\`, and \`deno publish --dry-run\` across all 6 packages
+          - Verified \`deno fmt --check\`, \`deno lint\`, \`deno task check\`, \`deno task test:unit\`, and \`deno publish --dry-run\` across all 7 packages
 
           ### Next Steps to Publish
           1. Review this PR diff and confirm all CI checks (including E2E) pass on \`main\`.
           2. Merge this PR into \`main\`.
           3. Create and publish a **GitHub Release** with tag \`v${VERSION}\` targeting \`main\`.
-          4. Approve the \`jsr-production\` deployment gate in GitHub Actions to publish all 6 packages to JSR and auto-sync \`main\` → \`develop\`.
+          4. Approve the \`jsr-production\` deployment gate in GitHub Actions to publish all 7 packages to JSR and auto-sync \`main\` → \`develop\`.
           EOF
           )
 
