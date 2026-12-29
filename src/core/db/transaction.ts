@@ -1,15 +1,45 @@
 /**
  * Context-bound database transactions, nested savepoints, and `onCommit()` hooks.
  *
- * Uses `AsyncLocalStorage` on server runtimes (Deno / Node) so concurrent
- * async requests maintain isolated transaction contexts, with a graceful
- * stack-based fallback for Browser / Service Worker environments.
+ * Uses `AsyncLocalStorage` (`node:async_hooks`) on server runtimes (Deno, Node,
+ * Cloudflare Workers with `nodejs_compat` / `nodejs_als`) so concurrent async
+ * requests maintain isolated transaction contexts.
+ *
+ * When `AsyncLocalStorage` is unavailable (Browser / Service Worker, or
+ * Cloudflare Workers without `nodejs_compat`), transactions use an exclusive
+ * per-backend active slot instead of a shared global LIFO stack:
+ * - Non-overlapping `atomic()` calls on a backend work normally.
+ * - Overlapping `atomic()` calls on **different** backend instances remain
+ *   isolated.
+ * - Overlapping or unlinked nested `atomic()` calls on the **same** backend
+ *   fail closed with {@link TransactionContextError} instead of silently
+ *   sharing or interleaving a transaction context.
+ * - Intentional nested savepoints without `AsyncLocalStorage` can bind
+ *   explicitly by passing `{ transaction: tx }` from the outer
+ *   `atomic(async (tx) => ...)` callback.
  *
  * @module
  */
 
 import type { DatabaseBackend, Transaction } from "./backends/backend.ts";
 import { getBackend, getBackendByName, isInitialized } from "./setup.ts";
+
+// ============================================================================
+// Errors
+// ============================================================================
+
+/**
+ * Thrown when an `atomic()` transaction context cannot be safely isolated or
+ * resolved (for example, overlapping async `atomic()` calls on the same
+ * backend when `AsyncLocalStorage` is unavailable, or an invalid explicit
+ * `transaction` binding).
+ */
+export class TransactionContextError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TransactionContextError";
+  }
+}
 
 // ============================================================================
 // Isomorphic AsyncLocalStorage Adapter
@@ -20,40 +50,9 @@ interface AsyncStorageLike<T> {
   run<R>(store: T, callback: () => R): R;
 }
 
-class FallbackAsyncStorage<T> implements AsyncStorageLike<T> {
-  private _stack: T[] = [];
-
-  getStore(): T | undefined {
-    return this._stack.length > 0
-      ? this._stack[this._stack.length - 1]
-      : undefined;
-  }
-
-  run<R>(store: T, callback: () => R): R {
-    this._stack.push(store);
-    try {
-      const result = callback();
-      if (
-        result &&
-        typeof (result as unknown as Promise<unknown>).finally === "function"
-      ) {
-        return (result as unknown as Promise<unknown>).finally(() => {
-          const idx = this._stack.lastIndexOf(store);
-          if (idx !== -1) this._stack.splice(idx, 1);
-        }) as unknown as R;
-      }
-      this._stack.pop();
-      return result;
-    } catch (err) {
-      this._stack.pop();
-      throw err;
-    }
-  }
-}
-
 async function createAsyncStorage<T>(): Promise<AsyncStorageLike<T> | null> {
   try {
-    // Dynamic specifier keeps browser/SW bundlers from failing on node: built-ins
+    // Dynamic specifier keeps browser/SW/Workers bundlers from failing on node: built-ins
     const specifier = "node:" + "async_hooks";
     const mod = await import(specifier) as {
       AsyncLocalStorage?: new <V>() => AsyncStorageLike<V>;
@@ -62,7 +61,7 @@ async function createAsyncStorage<T>(): Promise<AsyncStorageLike<T> | null> {
       return new mod.AsyncLocalStorage<T>();
     }
   } catch {
-    // Browser / Service Worker runtime — fall back gracefully
+    // Browser / Service Worker / Workers without nodejs_compat
   }
   return null;
 }
@@ -91,29 +90,54 @@ export interface TransactionContext {
 
 type ContextMap = Map<DatabaseBackend, TransactionContext>;
 
-// Start with the synchronous fallback so importing this module has no top-level
-// await (required for module Service Workers). Lazily upgrade to
-// AsyncLocalStorage on server runtimes on the first `runAtomic()` call.
-let _txStorage: AsyncStorageLike<ContextMap> = new FallbackAsyncStorage<
-  ContextMap
->();
-let _txStorageInitialized = false;
-let _txStorageInitPromise: Promise<AsyncStorageLike<ContextMap>> | null = null;
+type FallbackSlot =
+  | { status: "pending" }
+  | { status: "active"; context: TransactionContext };
 
-function ensureAsyncStorage(): Promise<AsyncStorageLike<ContextMap>> {
+// Defer AsyncLocalStorage loading until first `runAtomic()` call so importing
+// this module has no top-level await (required for module Service Workers).
+let _asyncStorageLoader: () => Promise<AsyncStorageLike<ContextMap> | null> =
+  createAsyncStorage;
+let _nativeStorage: AsyncStorageLike<ContextMap> | null = null;
+let _txStorageInitialized = false;
+let _txStorageInitPromise:
+  | Promise<AsyncStorageLike<ContextMap> | null>
+  | null = null;
+
+// Exclusive per-backend slot used only when AsyncLocalStorage is unavailable.
+const _fallbackContexts = new Map<DatabaseBackend, FallbackSlot>();
+
+function ensureAsyncStorage(): Promise<AsyncStorageLike<ContextMap> | null> {
   if (_txStorageInitialized) {
-    return Promise.resolve(_txStorage);
+    return Promise.resolve(_nativeStorage);
   }
   if (!_txStorageInitPromise) {
-    _txStorageInitPromise = createAsyncStorage<ContextMap>().then((storage) => {
-      if (storage) {
-        _txStorage = storage;
-      }
+    _txStorageInitPromise = _asyncStorageLoader().then((storage) => {
+      _nativeStorage = storage;
       _txStorageInitialized = true;
-      return _txStorage;
+      return _nativeStorage;
     });
   }
   return _txStorageInitPromise;
+}
+
+/**
+ * Override the `AsyncLocalStorage` loader for testing environments where
+ * `node:async_hooks` is unavailable (e.g. Cloudflare Workers without
+ * `nodejs_compat`, Browsers, Service Workers).
+ *
+ * Pass `null` to restore the default dynamic `node:async_hooks` loader.
+ *
+ * @internal
+ */
+export function _setAsyncStorageLoaderForTesting(
+  loader: (() => Promise<AsyncStorageLike<ContextMap> | null>) | null,
+): void {
+  _asyncStorageLoader = loader ?? createAsyncStorage;
+  _nativeStorage = null;
+  _txStorageInitialized = false;
+  _txStorageInitPromise = null;
+  _fallbackContexts.clear();
 }
 
 /**
@@ -123,7 +147,11 @@ function ensureAsyncStorage(): Promise<AsyncStorageLike<ContextMap>> {
 export function getActiveTransactionContext(
   backend: DatabaseBackend,
 ): TransactionContext | undefined {
-  return _txStorage.getStore()?.get(backend);
+  if (_nativeStorage) {
+    return _nativeStorage.getStore()?.get(backend);
+  }
+  const slot = _fallbackContexts.get(backend);
+  return slot?.status === "active" ? slot.context : undefined;
 }
 
 /**
@@ -153,6 +181,15 @@ export interface AtomicOptions {
    * Defaults to `true` (matching Django's `transaction.atomic(savepoint=True)`).
    */
   savepoint?: boolean;
+  /**
+   * Explicit parent {@link Transaction} handle for nested `atomic()` blocks.
+   *
+   * Required for nested savepoints in runtimes where `AsyncLocalStorage` is
+   * unavailable (e.g. Browser / Service Worker, or Cloudflare Workers without
+   * `nodejs_compat`), proving the call belongs to the active outer transaction
+   * rather than a concurrent request.
+   */
+  transaction?: Transaction;
 }
 
 /**
@@ -175,108 +212,210 @@ export interface OnCommitOptions {
 // Core Execution Logic
 // ============================================================================
 
-/**
- * Execute `fn` inside a context-bound transaction on `backend`.
- *
- * - If no transaction is active for `backend` in the current async context:
- *   begins a physical transaction, binds it via `AsyncLocalStorage`, commits
- *   on success, runs all queued `onCommit()` callbacks after commit, or rolls
- *   back and discards queued callbacks on error.
- * - If a transaction is already active for `backend` (nested `atomic()`):
- *   creates a `SAVEPOINT` (unless `options.savepoint === false` or the
- *   transaction doesn't support savepoints), releases it on success (merging
- *   its `onCommit()` callbacks into the parent scope), or rolls back to the
- *   savepoint on error (discarding the inner `onCommit()` callbacks).
- */
-export async function runAtomic<R>(
-  backend: DatabaseBackend,
-  fn: () => Promise<R>,
-  options?: AtomicOptions,
+async function executeNestedAtomic<R>(
+  ctx: TransactionContext,
+  fn: (transaction: Transaction) => Promise<R>,
+  useSavepoint: boolean,
 ): Promise<R> {
-  const storage = _txStorageInitialized
-    ? _txStorage
-    : await ensureAsyncStorage();
-  const useSavepoint = options?.savepoint !== false;
-  const existingStore = storage.getStore();
-  const existingCtx = existingStore?.get(backend);
+  const tx = ctx.transaction;
+  const canSavepoint = useSavepoint &&
+    typeof tx.savepoint === "function" &&
+    typeof tx.releaseSavepoint === "function" &&
+    typeof tx.rollbackToSavepoint === "function";
 
-  // Nested atomic block on the same backend
-  if (existingCtx && existingCtx.transaction.isActive) {
-    const tx = existingCtx.transaction;
-    const canSavepoint = useSavepoint &&
-      typeof tx.savepoint === "function" &&
-      typeof tx.releaseSavepoint === "function" &&
-      typeof tx.rollbackToSavepoint === "function";
+  if (canSavepoint) {
+    const spName = `alexi_sp_${++ctx.savepointCounter}`;
+    await tx.savepoint!(spName);
 
-    if (canSavepoint) {
-      const spName = `alexi_sp_${++existingCtx.savepointCounter}`;
-      const innerCallbacks: Array<() => void | Promise<void>> = [];
-      existingCtx.callbackFrames.push(innerCallbacks);
+    const innerCallbacks: Array<() => void | Promise<void>> = [];
+    ctx.callbackFrames.push(innerCallbacks);
 
-      await tx.savepoint!(spName);
-      try {
-        const result = await fn();
-        await tx.releaseSavepoint!(spName);
-        // Merge inner callbacks into parent frame so they run when outermost commits
-        const popped = existingCtx.callbackFrames.pop() ?? [];
-        const parentFrame =
-          existingCtx.callbackFrames[existingCtx.callbackFrames.length - 1];
-        if (parentFrame) {
-          parentFrame.push(...popped);
-        }
-        return result;
-      } catch (error) {
-        // Discard inner onCommit callbacks and roll back to savepoint
-        existingCtx.callbackFrames.pop();
-        if (tx.isActive) {
-          await tx.rollbackToSavepoint!(spName);
-        }
-        throw error;
+    try {
+      const result = await fn(tx);
+      await tx.releaseSavepoint!(spName);
+      // Merge inner callbacks into parent frame so they run when outermost commits
+      const popped = ctx.callbackFrames.pop() ?? [];
+      const parentFrame = ctx.callbackFrames[ctx.callbackFrames.length - 1];
+      if (parentFrame) {
+        parentFrame.push(...popped);
       }
+      return result;
+    } catch (error) {
+      // Discard inner onCommit callbacks and roll back to savepoint
+      ctx.callbackFrames.pop();
+      if (tx.isActive) {
+        await tx.rollbackToSavepoint!(spName);
+      }
+      throw error;
     }
-
-    // Nested without savepoint support: execute within the existing transaction
-    return await fn();
   }
 
-  // Outermost transaction for this backend
-  const transaction = await backend.beginTransaction();
-  const ctx: TransactionContext = {
-    transaction,
-    savepointCounter: 0,
-    callbackFrames: [[]],
-  };
+  // Nested without savepoint support: execute within the existing transaction
+  return await fn(tx);
+}
 
-  const nextStore: ContextMap = new Map(existingStore ?? []);
-  nextStore.set(backend, ctx);
-
-  let result: R;
-  try {
-    result = await storage.run(nextStore, async () => {
-      const value = await fn();
-      await transaction.commit();
-      return value;
-    });
-  } catch (error) {
-    // Discard all queued onCommit callbacks
-    ctx.callbackFrames.length = 0;
-    if (transaction.isActive) {
-      try {
-        await transaction.rollback();
-      } catch {
-        // Preserve the original error if rollback also fails
-      }
-    }
-    throw error;
-  }
-
+async function runOnCommitCallbacks(ctx: TransactionContext): Promise<void> {
   // Transaction committed successfully — execute all queued onCommit callbacks
   // outside the transaction context (matching Django's transaction.on_commit)
   const callbacks = ctx.callbackFrames.flat();
   for (const cb of callbacks) {
     await cb();
   }
+}
 
+/**
+ * Execute `fn` inside a context-bound transaction on `backend`.
+ *
+ * - If no transaction is active for `backend` in the current async context:
+ *   begins a physical transaction, binds it via `AsyncLocalStorage` (or an
+ *   exclusive per-backend fallback slot when `AsyncLocalStorage` is
+ *   unavailable), commits on success, runs all queued `onCommit()` callbacks
+ *   after commit, or rolls back and discards queued callbacks on error.
+ * - If a transaction is already active for `backend` (nested `atomic()`):
+ *   creates a `SAVEPOINT` (unless `options.savepoint === false` or the
+ *   transaction doesn't support savepoints), releases it on success (merging
+ *   its `onCommit()` callbacks into the parent scope), or rolls back to the
+ *   savepoint on error (discarding the inner `onCommit()` callbacks).
+ * - When `AsyncLocalStorage` is unavailable, overlapping or unlinked nested
+ *   `atomic()` calls on the same backend throw {@link TransactionContextError}
+ *   rather than silently sharing a transaction context. Pass
+ *   `{ transaction: tx }` explicitly for intentional nested savepoints.
+ */
+export async function runAtomic<R>(
+  backend: DatabaseBackend,
+  fn: (transaction: Transaction) => Promise<R>,
+  options?: AtomicOptions,
+): Promise<R> {
+  const nativeStorage = _txStorageInitialized
+    ? _nativeStorage
+    : await ensureAsyncStorage();
+  const useSavepoint = options?.savepoint !== false;
+
+  // Native AsyncLocalStorage path (Deno / Node / Cloudflare Workers with nodejs_compat)
+  if (nativeStorage) {
+    const existingStore = nativeStorage.getStore();
+    const existingCtx = existingStore?.get(backend);
+
+    if (options?.transaction !== undefined) {
+      if (
+        !existingCtx ||
+        existingCtx.transaction !== options.transaction ||
+        !existingCtx.transaction.isActive
+      ) {
+        throw new TransactionContextError(
+          "Cannot bind nested atomic() to the provided transaction: " +
+            "it does not match an active transaction for this backend.",
+        );
+      }
+      return await executeNestedAtomic(existingCtx, fn, useSavepoint);
+    }
+
+    if (existingCtx && existingCtx.transaction.isActive) {
+      return await executeNestedAtomic(existingCtx, fn, useSavepoint);
+    }
+
+    const transaction = await backend.beginTransaction();
+    const ctx: TransactionContext = {
+      transaction,
+      savepointCounter: 0,
+      callbackFrames: [[]],
+    };
+
+    const nextStore: ContextMap = new Map(existingStore ?? []);
+    nextStore.set(backend, ctx);
+
+    let result: R;
+    try {
+      result = await nativeStorage.run(nextStore, async () => {
+        const value = await fn(transaction);
+        await transaction.commit();
+        return value;
+      });
+    } catch (error) {
+      ctx.callbackFrames.length = 0;
+      if (transaction.isActive) {
+        try {
+          await transaction.rollback();
+        } catch {
+          // Preserve the original error if rollback also fails
+        }
+      }
+      throw error;
+    }
+
+    await runOnCommitCallbacks(ctx);
+    return result;
+  }
+
+  // Fallback path (AsyncLocalStorage unavailable: Browser / Service Worker /
+  // Cloudflare Workers without nodejs_compat).
+  // Fail closed instead of sharing a global LIFO stack across concurrent calls.
+  const existingSlot = _fallbackContexts.get(backend);
+
+  if (options?.transaction !== undefined) {
+    if (
+      existingSlot?.status !== "active" ||
+      existingSlot.context.transaction !== options.transaction ||
+      !existingSlot.context.transaction.isActive
+    ) {
+      throw new TransactionContextError(
+        "Cannot bind nested atomic() to the provided transaction: " +
+          "it does not match an active transaction for this backend.",
+      );
+    }
+    return await executeNestedAtomic(existingSlot.context, fn, useSavepoint);
+  }
+
+  if (existingSlot !== undefined) {
+    throw new TransactionContextError(
+      "Concurrent or unlinked nested atomic() transactions on the same backend " +
+        "require AsyncLocalStorage (node:async_hooks), which is unavailable in " +
+        "this runtime. On Cloudflare Workers, enable the `nodejs_compat` (or " +
+        "`nodejs_als`) compatibility flag, use `backend.batch([...])`, or " +
+        "create a per-request D1Backend instance with `.using(backend)`. For " +
+        "intentional nested savepoints without AsyncLocalStorage, pass " +
+        "`{ transaction: tx }` from the outer `atomic(async (tx) => ...)` callback.",
+    );
+  }
+
+  // Reserve this backend synchronously before any `await` so overlapping
+  // `atomic()` calls fail closed immediately instead of racing beginTransaction().
+  let ownedSlot: FallbackSlot = { status: "pending" };
+  _fallbackContexts.set(backend, ownedSlot);
+
+  let ctx: TransactionContext;
+  let result: R;
+  try {
+    const transaction = await backend.beginTransaction();
+    ctx = {
+      transaction,
+      savepointCounter: 0,
+      callbackFrames: [[]],
+    };
+    ownedSlot = { status: "active", context: ctx };
+    _fallbackContexts.set(backend, ownedSlot);
+
+    try {
+      result = await fn(transaction);
+      await transaction.commit();
+    } catch (error) {
+      ctx.callbackFrames.length = 0;
+      if (transaction.isActive) {
+        try {
+          await transaction.rollback();
+        } catch {
+          // Preserve the original error if rollback also fails
+        }
+      }
+      throw error;
+    }
+  } finally {
+    if (_fallbackContexts.get(backend) === ownedSlot) {
+      _fallbackContexts.delete(backend);
+    }
+  }
+
+  await runOnCommitCallbacks(ctx);
   return result;
 }
 
@@ -347,11 +486,14 @@ function resolveTargetBackend(
  * ```
  */
 export function atomic<R>(
-  fn: () => Promise<R>,
+  fn: (transaction: Transaction) => Promise<R>,
   options?: TopLevelAtomicOptions,
 ): Promise<R> {
   const backend = resolveTargetBackend(options?.using);
-  return backend.atomic(fn, { savepoint: options?.savepoint });
+  return backend.atomic(fn, {
+    savepoint: options?.savepoint,
+    transaction: options?.transaction,
+  });
 }
 
 /**

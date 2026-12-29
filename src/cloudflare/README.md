@@ -131,6 +131,57 @@ const results = await backend.batch([
   with indexes and `ManyToManyField` through tables) still execute atomically
   via `db.batch([...])`.
 
+### Cloudflare Workers Concurrency & `nodejs_compat`
+
+`atomic()` uses `AsyncLocalStorage` (`node:async_hooks`) to isolate transaction
+contexts across overlapping async requests in the same Cloudflare Worker
+isolate.
+
+Enable the `nodejs_compat` (or `nodejs_als`) compatibility flag in your Wrangler
+configuration when using `atomic()` in Cloudflare Workers:
+
+```toml
+# wrangler.toml
+compatibility_flags = ["nodejs_compat"]
+```
+
+```jsonc
+// wrangler.jsonc
+{
+  "compatibility_flags": ["nodejs_compat"]
+}
+```
+
+> **Running without `nodejs_compat`:** When `AsyncLocalStorage` is unavailable,
+> Alexi **fails closed** instead of silently sharing a global transaction stack
+> — overlapping or unlinked nested `atomic()` calls on the same `D1Backend`
+> instance throw `TransactionContextError`. If you cannot enable `nodejs_compat`
+> / `nodejs_als`, use one of these explicit patterns instead:
+>
+> 1. **Direct atomic batches (`backend.batch([...])`):** Stateless and safe for
+>    concurrent requests with zero `AsyncLocalStorage` requirement.
+> 2. **Per-request `D1Backend` + `.using(db)`:** Construct a fresh
+>    `const db = new D1Backend({ database: env.DB })` per `fetch()` request and
+>    bind queries explicitly via `Model.objects.using(db)` and `db.atomic(...)`
+>    so concurrent requests never share a backend instance.
+> 3. **Explicit nested savepoint binding (`{ transaction: tx }`):** Pass the
+>    parent transaction handle from `atomic(async (tx) => ...)` into nested
+>    `atomic()` calls:
+>    ```ts
+>    await db.atomic(async (tx) => {
+>      await Account.objects.using(db)
+>        .filter({ id: fromId })
+>        .update({ balance: F("balance").sub(100) });
+>
+>      // Explicitly bind nested savepoint to `tx` when AsyncLocalStorage is absent
+>      await db.atomic(async () => {
+>        await Account.objects.using(db)
+>          .filter({ id: toId })
+>          .update({ balance: F("balance").add(100) });
+>      }, { transaction: tx });
+>    });
+>    ```
+
 ## Migrations & Schema Editor
 
 `D1SchemaEditor` (also exported as `D1MigrationSchemaEditor` from

@@ -207,7 +207,7 @@ export type {
 // Transactions
 // ============================================================================
 
-export { atomic, onCommit } from "./transaction.ts";
+export { atomic, onCommit, TransactionContextError } from "./transaction.ts";
 export type {
   AtomicOptions,
   OnCommitOptions,

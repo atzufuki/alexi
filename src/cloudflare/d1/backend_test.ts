@@ -47,8 +47,10 @@ import {
   Q,
   Sum,
   TextField,
+  TransactionContextError,
   UUIDField,
 } from "@alexi/core/db";
+import { _setAsyncStorageLoaderForTesting } from "../../core/db/transaction.ts";
 import { registerBackend, reset } from "@alexi/core/db/setup";
 import { D1Backend } from "./backend.ts";
 import {
@@ -1109,6 +1111,157 @@ Deno.test("D1Backend", async (t) => {
         );
         assertEquals(await D1Author.objects.count(), 0);
       } finally {
+        await reset();
+        d1.close();
+      }
+    },
+  );
+
+  await t.step(
+    "atomic() without AsyncLocalStorage: overlapping calls fail closed on shared D1Backend, isolate per-request D1Backend, and support explicit { transaction: tx }",
+    async () => {
+      const { d1, backend } = await createD1TestEnv();
+      _setAsyncStorageLoaderForTesting(() => Promise.resolve(null));
+      try {
+        const acc1 = await D1Account.objects.create({
+          id: "66666666-6666-4666-8666-666666666666",
+          owner: "WorkerA",
+          balance: 500,
+        });
+        const acc2 = await D1Account.objects.create({
+          id: "77777777-7777-4777-8777-777777777777",
+          owner: "WorkerB",
+          balance: 200,
+        });
+
+        // 1. Two overlapping atomic() calls on the SAME D1Backend without
+        // AsyncLocalStorage MUST NOT share the same buffered D1Transaction.
+        let req1Entered!: () => void;
+        const req1Started = new Promise<void>((r) => {
+          req1Entered = r;
+        });
+        let resumeReq1!: () => void;
+        const req1Gate = new Promise<void>((r) => {
+          resumeReq1 = r;
+        });
+        let req2Ran = false;
+
+        const req1 = backend.atomic(async () => {
+          await D1Account.objects
+            .filter({ id: acc1.id.get() })
+            .update({ balance: F("balance").sub(100) });
+          req1Entered();
+          await req1Gate;
+          await D1Account.objects
+            .filter({ id: acc2.id.get() })
+            .update({ balance: F("balance").add(100) });
+        });
+
+        await req1Started;
+
+        await assertRejects(
+          async () => {
+            await backend.atomic(async () => {
+              req2Ran = true;
+              await D1Account.objects
+                .filter({ id: acc1.id.get() })
+                .update({ balance: 0 });
+              throw new Error("req2 rollback");
+            });
+          },
+          TransactionContextError,
+          "nodejs_compat",
+        );
+        assertEquals(req2Ran, false);
+
+        resumeReq1();
+        await req1;
+
+        assertEquals(
+          (await D1Account.objects.get({ id: acc1.id.get() })).balance.get(),
+          400,
+        );
+        assertEquals(
+          (await D1Account.objects.get({ id: acc2.id.get() })).balance.get(),
+          300,
+        );
+
+        // 2. Separate per-request D1Backend instances stay isolated even
+        // without AsyncLocalStorage when bound explicitly via .using(db).
+        const dbReq1 = new D1Backend({ database: d1 });
+        const dbReq2 = new D1Backend({ database: d1 });
+        let req2Active!: () => void;
+        const req2ActivePromise = new Promise<void>((r) => {
+          req2Active = r;
+        });
+        let req1DoneCheck!: () => void;
+        const req1DoneCheckPromise = new Promise<void>((r) => {
+          req1DoneCheck = r;
+        });
+
+        const isolated1 = dbReq1.atomic(async () => {
+          await D1Account.objects
+            .using(dbReq1)
+            .filter({ id: acc1.id.get() })
+            .update({ balance: 450 });
+          await req2ActivePromise;
+          req1DoneCheck();
+        });
+
+        const isolated2 = dbReq2.atomic(async () => {
+          await D1Account.objects
+            .using(dbReq2)
+            .filter({ id: acc2.id.get() })
+            .update({ balance: 9999 });
+          req2Active();
+          await req1DoneCheckPromise;
+          throw new Error("isolated req2 rollback");
+        });
+
+        const [isoRes1, isoRes2] = await Promise.allSettled([
+          isolated1,
+          isolated2,
+        ]);
+        assertEquals(isoRes1.status, "fulfilled");
+        assertEquals(isoRes2.status, "rejected");
+        assertEquals(
+          (await D1Account.objects.get({ id: acc1.id.get() })).balance.get(),
+          450,
+        );
+        assertEquals(
+          (await D1Account.objects.get({ id: acc2.id.get() })).balance.get(),
+          300,
+        );
+
+        // 3. Explicit nested savepoint binding via { transaction: tx } works
+        // without AsyncLocalStorage.
+        await backend.atomic(async (tx) => {
+          await D1Account.objects
+            .filter({ id: acc1.id.get() })
+            .update({ balance: 425 });
+          await assertRejects(
+            () =>
+              backend.atomic(async () => {
+                await D1Account.objects
+                  .filter({ id: acc2.id.get() })
+                  .update({ balance: 0 });
+                throw new Error("inner d1 savepoint rollback");
+              }, { transaction: tx }),
+            Error,
+            "inner d1 savepoint rollback",
+          );
+        });
+
+        assertEquals(
+          (await D1Account.objects.get({ id: acc1.id.get() })).balance.get(),
+          425,
+        );
+        assertEquals(
+          (await D1Account.objects.get({ id: acc2.id.get() })).balance.get(),
+          300,
+        );
+      } finally {
+        _setAsyncStorageLoaderForTesting(null);
         await reset();
         d1.close();
       }
