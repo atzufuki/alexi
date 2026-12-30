@@ -26,7 +26,7 @@ export function generateDenoJsonc(
         dev:
           "deno run -A --unstable-kv manage.ts runserver --settings ./project/settings.ts",
         serve: "deno serve -A --unstable-kv project/http.ts",
-        test: "deno test -A --unstable-kv",
+        test: "deno test -A --unstable-kv --permit-no-files",
         collectstatic:
           "deno run -A --unstable-kv manage.ts collectstatic --no-input --settings ./project/settings.ts",
       },
@@ -48,7 +48,7 @@ export function generateDenoJsonc(
         dev:
           "deno run -A --unstable-kv manage.ts runserver --settings ./project/settings.ts",
         serve: "deno serve -A --unstable-kv project/http.ts",
-        test: "deno test -A --unstable-kv",
+        test: "deno test -A --unstable-kv --permit-no-files",
         collectstatic:
           "deno run -A --unstable-kv manage.ts collectstatic --no-input --settings ./project/settings.ts",
       },
