@@ -1,6 +1,6 @@
 {
   "name": "@alexi/core",
-  "version": "0.60.1",
+  "version": "0.60.2",
   "license": "MIT",
   "exports": {
     ".": "./mod.ts",
