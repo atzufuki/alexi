@@ -77,6 +77,17 @@ export interface StaticServeOptions {
    * @default "public, max-age=86400"
    */
   prodCacheControl?: string;
+
+  /**
+   * Value for the `Service-Worker-Allowed` response header sent on Service
+   * Worker script responses (e.g. `worker.js`, `sw.js`).
+   *
+   * Allows Service Workers served under `/static/<app>/worker.js` to register
+   * with root scope (`{ scope: "/" }`). Set to `false` to disable.
+   *
+   * @default "/"
+   */
+  serviceWorkerAllowed?: string | false;
 }
 
 // =============================================================================
@@ -116,6 +127,7 @@ export function staticServe(
     devCacheControl = "no-cache",
     prodImmutableCacheControl = "public, max-age=31536000, immutable",
     prodCacheControl = "public, max-age=86400",
+    serviceWorkerAllowed = "/",
   } = options;
 
   // Create finders for development mode
@@ -125,6 +137,42 @@ export function staticServe(
     staticFilesDirs,
     projectRoot,
   });
+
+  // mtime-validated cache for STATIC_ROOT/staticfiles.json (non-debug mode)
+  let rootManifestCache:
+    | { mtimeMs: number; files: Record<string, string> }
+    | null = null;
+
+  async function readRootManifest(
+    rootDir: string,
+  ): Promise<Record<string, string>> {
+    const manifestPath = resolve(rootDir, "staticfiles.json");
+    try {
+      const stat = await Deno.stat(manifestPath);
+      if (!stat.isFile) {
+        rootManifestCache = null;
+        return {};
+      }
+      const mtimeMs = stat.mtime?.getTime() ?? 0;
+      if (rootManifestCache && rootManifestCache.mtimeMs === mtimeMs) {
+        return rootManifestCache.files;
+      }
+      const raw = await Deno.readTextFile(manifestPath);
+      const parsed = JSON.parse(raw) as {
+        version?: number;
+        files?: Record<string, string>;
+      };
+      const files = parsed.version === 1 && typeof parsed.files === "object" &&
+          parsed.files !== null && !Array.isArray(parsed.files)
+        ? parsed.files
+        : {};
+      rootManifestCache = { mtimeMs, files };
+      return files;
+    } catch {
+      rootManifestCache = null;
+      return {};
+    }
+  }
 
   return async (
     request: Request,
@@ -162,8 +210,21 @@ export function staticServe(
         absolutePath = result.path;
       }
     } else if (staticRoot) {
-      // Production: serve from STATIC_ROOT with containment check
-      absolutePath = safeJoin(staticRoot, cleanPath);
+      // Production: serve from STATIC_ROOT with containment check.
+      // Try direct path first, then resolve unhashed logical paths via
+      // STATIC_ROOT/staticfiles.json (e.g. for SW-rendered HTML or direct requests).
+      const directPath = safeJoin(staticRoot, cleanPath);
+      if (directPath && await isRegularFile(directPath)) {
+        absolutePath = directPath;
+      } else {
+        const manifest = await readRootManifest(staticRoot);
+        if (
+          Object.hasOwn(manifest, cleanPath) &&
+          typeof manifest[cleanPath] === "string"
+        ) {
+          absolutePath = safeJoin(staticRoot, manifest[cleanPath]);
+        }
+      }
     }
 
     if (!absolutePath) {
@@ -198,6 +259,10 @@ export function staticServe(
       "Content-Length": content.length.toString(),
       "Cache-Control": cacheControl,
     });
+
+    if (serviceWorkerAllowed !== false && isServiceWorkerPath(cleanPath)) {
+      headers.set("Service-Worker-Allowed", serviceWorkerAllowed);
+    }
 
     // Handle conditional requests (ETag)
     const etag = generateETag(content);
@@ -720,6 +785,31 @@ function safeJoin(rootDir: string, relativePath: string): string | null {
   }
 
   return resolvedTarget;
+}
+
+/**
+ * Return `true` when the given static asset path refers to a Service Worker
+ * JavaScript entrypoint (e.g. `worker.js`, `sw.js`, `service-worker.js`).
+ */
+function isServiceWorkerPath(filePath: string): boolean {
+  const filename = filePath.split("/").pop() ?? filePath;
+  if (!/\.(m?js)$/i.test(filename)) {
+    return false;
+  }
+  const base = filename.replace(/\.(m?js)$/i, "").toLowerCase();
+  return base === "sw" || base.includes("worker");
+}
+
+/**
+ * Return `true` when `path` exists and is a regular file.
+ */
+async function isRegularFile(path: string): Promise<boolean> {
+  try {
+    const stat = await Deno.stat(path);
+    return stat.isFile;
+  } catch {
+    return false;
+  }
 }
 
 /**

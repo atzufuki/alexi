@@ -13,6 +13,7 @@ import {
   type FileSystemStorageOptions,
 } from "../storage/backends/filesystem.ts";
 import { conf, isSettingsConfigured } from "../conf.ts";
+import { globalAppDirectoriesFinder } from "./finders.ts";
 
 export { FileSystemStorage, type FileSystemStorageOptions };
 
@@ -149,7 +150,10 @@ export interface StaticFileStorage {
  */
 export class StaticFilesStorage extends FileSystemStorage
   implements StaticFileStorage {
-  private readonly debug: boolean;
+  private readonly debug: boolean | undefined;
+  private manifestCache:
+    | { mtimeMs: number; files: Record<string, string> }
+    | null = null;
 
   constructor(options: StorageOptions = {}) {
     const defaultLocation = isSettingsConfigured()
@@ -165,7 +169,85 @@ export class StaticFilesStorage extends FileSystemStorage
       allowOverwrite: options.allowOverwrite ?? true,
     });
 
-    this.debug = options.debug ?? false;
+    this.debug = options.debug;
+  }
+
+  /**
+   * Read (and mtime-cache) `<location>/staticfiles.json` if present.
+   */
+  private async readRootManifest(): Promise<Record<string, string>> {
+    if (typeof Deno === "undefined") {
+      return {};
+    }
+
+    const manifestPath = `${this.location}/staticfiles.json`;
+    try {
+      const stat = await Deno.stat(manifestPath);
+      if (!stat.isFile) {
+        this.manifestCache = null;
+        return {};
+      }
+      const mtimeMs = stat.mtime?.getTime() ?? 0;
+      if (this.manifestCache && this.manifestCache.mtimeMs === mtimeMs) {
+        return this.manifestCache.files;
+      }
+
+      const raw = await Deno.readTextFile(manifestPath);
+      const parsed = JSON.parse(raw) as {
+        version?: number;
+        files?: Record<string, string>;
+      };
+      const files = parsed.version === 1 && typeof parsed.files === "object" &&
+          parsed.files !== null && !Array.isArray(parsed.files)
+        ? parsed.files
+        : {};
+      this.manifestCache = { mtimeMs, files };
+      return files;
+    } catch {
+      this.manifestCache = null;
+      return {};
+    }
+  }
+
+  /**
+   * Return the public URL for a static file, resolving content-hashed
+   * filenames via `staticfiles.json` when available.
+   *
+   * - In debug mode (`this.isDebug`, respecting explicit `options.debug` and
+   *   falling back to `conf.DEBUG` when omitted), checks per-app manifests
+   *   via `globalAppDirectoriesFinder` first (matching `runserver` finder
+   *   serving), then falls back to `<location>/staticfiles.json`.
+   * - In non-debug mode, checks `<location>/staticfiles.json` (`STATIC_ROOT`).
+   * - Falls back to the unhashed URL when no manifest entry exists.
+   */
+  override async url(name: string): Promise<string> {
+    const normalized = this.normalizePath(name);
+    let resolved = normalized;
+
+    if (typeof Deno !== "undefined") {
+      let mapped: string | null = null;
+      if (this.isDebug) {
+        mapped = await globalAppDirectoriesFinder.resolveManifestPath(
+          normalized,
+        );
+      }
+      if (!mapped) {
+        const rootManifest = await this.readRootManifest();
+        if (
+          Object.hasOwn(rootManifest, normalized) &&
+          typeof rootManifest[normalized] === "string"
+        ) {
+          mapped = rootManifest[normalized];
+        }
+      }
+
+      if (mapped && !mapped.includes("..") && !mapped.startsWith("/")) {
+        resolved = this.normalizePath(mapped);
+      }
+    }
+
+    const base = this.baseUrl.endsWith("/") ? this.baseUrl : `${this.baseUrl}/`;
+    return `${base}${resolved}`;
   }
 
   /**
@@ -216,9 +298,16 @@ export class StaticFilesStorage extends FileSystemStorage
     }
   }
 
-  /** Whether this storage instance is in debug mode. */
+  /**
+   * Whether this storage instance is in debug mode.
+   *
+   * Uses the explicit `debug` option when provided; otherwise falls back to
+   * `conf.DEBUG` when settings are configured (or `false` if unconfigured).
+   */
   get isDebug(): boolean {
-    return this.debug;
+    return this.debug !== undefined
+      ? this.debug
+      : (isSettingsConfigured() && Boolean(conf.DEBUG));
   }
 }
 
@@ -246,7 +335,9 @@ export function getContentType(path: string): string {
     return "application/octet-stream";
   }
   const ext = path.slice(lastDot + 1).toLowerCase();
-  return CONTENT_TYPES[ext] ?? "application/octet-stream";
+  return Object.hasOwn(CONTENT_TYPES, ext)
+    ? CONTENT_TYPES[ext]
+    : "application/octet-stream";
 }
 
 /**

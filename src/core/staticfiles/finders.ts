@@ -155,12 +155,14 @@ export class AppDirectoriesFinder implements StaticFileFinder {
   private readonly projectRoot: string;
 
   /**
-   * In-memory cache of parsed `staticfiles.json` manifests.
-   * Key: absolute path to the manifest file.
-   * Value: the `files` map from the manifest (un-hashed → hashed).
+   * In-memory cache of parsed `staticfiles.json` manifests, keyed by absolute
+   * manifest path and validated against file mtime so rebuilds in watch mode
+   * are picked up immediately.
    */
-  private readonly manifestCache: Map<string, Record<string, string>> =
-    new Map();
+  private readonly manifestCache: Map<
+    string,
+    { mtimeMs: number; files: Record<string, string> }
+  > = new Map();
 
   constructor(options: AppDirectoriesFinderOptions) {
     this.installedApps = options.installedApps;
@@ -185,7 +187,7 @@ export class AppDirectoriesFinder implements StaticFileFinder {
   }
 
   /**
-   * Read (and cache) the `staticfiles.json` manifest from `staticDir`.
+   * Read (and mtime-cache) the `staticfiles.json` manifest from `staticDir`.
    *
    * Returns an empty object when no manifest exists or it cannot be parsed.
    */
@@ -194,25 +196,64 @@ export class AppDirectoriesFinder implements StaticFileFinder {
   ): Promise<Record<string, string>> {
     const manifestPath = `${staticDir}/staticfiles.json`;
 
-    if (this.manifestCache.has(manifestPath)) {
-      return this.manifestCache.get(manifestPath)!;
-    }
-
     try {
+      const stat = await Deno.stat(manifestPath);
+      if (!stat.isFile) {
+        this.manifestCache.delete(manifestPath);
+        return {};
+      }
+      const mtimeMs = stat.mtime?.getTime() ?? 0;
+      const cached = this.manifestCache.get(manifestPath);
+      if (cached && cached.mtimeMs === mtimeMs) {
+        return cached.files;
+      }
+
       const raw = await Deno.readTextFile(manifestPath);
       const parsed = JSON.parse(raw) as {
         version?: number;
         files?: Record<string, string>;
       };
-      const files = parsed.version === 1 && typeof parsed.files === "object"
+      const files = parsed.version === 1 && typeof parsed.files === "object" &&
+          parsed.files !== null && !Array.isArray(parsed.files)
         ? parsed.files
         : {};
-      this.manifestCache.set(manifestPath, files);
+      this.manifestCache.set(manifestPath, { mtimeMs, files });
       return files;
     } catch {
-      this.manifestCache.set(manifestPath, {});
+      this.manifestCache.delete(manifestPath);
       return {};
     }
+  }
+
+  /**
+   * Resolve a logical static asset path (e.g. `"myapp/myapp.js"`) to its
+   * content-hashed path (e.g. `"myapp/myapp-ABC12345.js"`) using per-app
+   * `staticfiles.json` manifests.
+   *
+   * Returns `null` when no manifest mapping exists for `urlPath`.
+   */
+  async resolveManifestPath(urlPath: string): Promise<string | null> {
+    for (const appName of this.installedApps) {
+      const appPath = this.appPaths[appName];
+      if (!appPath) continue;
+
+      const appDir = this.resolvePath(appPath);
+      const staticDir = `${appDir}/static`;
+
+      const manifest = await this.readManifest(staticDir);
+      if (
+        Object.hasOwn(manifest, urlPath) &&
+        typeof manifest[urlPath] === "string"
+      ) {
+        const hashedPath = manifest[urlPath];
+        const filePath = safeJoinFinder(staticDir, hashedPath);
+        if (filePath && await this.fileExists(filePath)) {
+          return hashedPath;
+        }
+      }
+    }
+
+    return null;
   }
 
   /**
@@ -234,7 +275,10 @@ export class AppDirectoriesFinder implements StaticFileFinder {
 
       // Check the manifest for a hashed filename mapping
       const manifest = await this.readManifest(staticDir);
-      if (urlPath in manifest) {
+      if (
+        Object.hasOwn(manifest, urlPath) &&
+        typeof manifest[urlPath] === "string"
+      ) {
         const hashedPath = manifest[urlPath];
         const filePath = safeJoinFinder(staticDir, hashedPath);
         if (filePath && await this.fileExists(filePath)) {
