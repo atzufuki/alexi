@@ -214,7 +214,7 @@ export class AppDirectoriesFinder implements StaticFileFinder {
         files?: Record<string, string>;
       };
       const files = parsed.version === 1 && typeof parsed.files === "object" &&
-          parsed.files !== null
+          parsed.files !== null && !Array.isArray(parsed.files)
         ? parsed.files
         : {};
       this.manifestCache.set(manifestPath, { mtimeMs, files });
@@ -241,7 +241,10 @@ export class AppDirectoriesFinder implements StaticFileFinder {
       const staticDir = `${appDir}/static`;
 
       const manifest = await this.readManifest(staticDir);
-      if (urlPath in manifest) {
+      if (
+        Object.hasOwn(manifest, urlPath) &&
+        typeof manifest[urlPath] === "string"
+      ) {
         const hashedPath = manifest[urlPath];
         const filePath = safeJoinFinder(staticDir, hashedPath);
         if (filePath && await this.fileExists(filePath)) {
@@ -272,7 +275,10 @@ export class AppDirectoriesFinder implements StaticFileFinder {
 
       // Check the manifest for a hashed filename mapping
       const manifest = await this.readManifest(staticDir);
-      if (urlPath in manifest) {
+      if (
+        Object.hasOwn(manifest, urlPath) &&
+        typeof manifest[urlPath] === "string"
+      ) {
         const hashedPath = manifest[urlPath];
         const filePath = safeJoinFinder(staticDir, hashedPath);
         if (filePath && await this.fileExists(filePath)) {

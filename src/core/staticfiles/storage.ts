@@ -150,7 +150,7 @@ export interface StaticFileStorage {
  */
 export class StaticFilesStorage extends FileSystemStorage
   implements StaticFileStorage {
-  private readonly debug: boolean;
+  private readonly debug: boolean | undefined;
   private manifestCache:
     | { mtimeMs: number; files: Record<string, string> }
     | null = null;
@@ -169,7 +169,7 @@ export class StaticFilesStorage extends FileSystemStorage
       allowOverwrite: options.allowOverwrite ?? true,
     });
 
-    this.debug = options.debug ?? false;
+    this.debug = options.debug;
   }
 
   /**
@@ -198,7 +198,7 @@ export class StaticFilesStorage extends FileSystemStorage
         files?: Record<string, string>;
       };
       const files = parsed.version === 1 && typeof parsed.files === "object" &&
-          parsed.files !== null
+          parsed.files !== null && !Array.isArray(parsed.files)
         ? parsed.files
         : {};
       this.manifestCache = { mtimeMs, files };
@@ -213,7 +213,8 @@ export class StaticFilesStorage extends FileSystemStorage
    * Return the public URL for a static file, resolving content-hashed
    * filenames via `staticfiles.json` when available.
    *
-   * - In debug mode (`this.debug` or `conf.DEBUG`), checks per-app manifests
+   * - In debug mode (`this.isDebug`, respecting explicit `options.debug` and
+   *   falling back to `conf.DEBUG` when omitted), checks per-app manifests
    *   via `globalAppDirectoriesFinder` first (matching `runserver` finder
    *   serving), then falls back to `<location>/staticfiles.json`.
    * - In non-debug mode, checks `<location>/staticfiles.json` (`STATIC_ROOT`).
@@ -224,18 +225,18 @@ export class StaticFilesStorage extends FileSystemStorage
     let resolved = normalized;
 
     if (typeof Deno !== "undefined") {
-      const isDebug = this.debug ||
-        (isSettingsConfigured() && Boolean(conf.DEBUG));
-
       let mapped: string | null = null;
-      if (isDebug) {
+      if (this.isDebug) {
         mapped = await globalAppDirectoriesFinder.resolveManifestPath(
           normalized,
         );
       }
       if (!mapped) {
         const rootManifest = await this.readRootManifest();
-        if (normalized in rootManifest) {
+        if (
+          Object.hasOwn(rootManifest, normalized) &&
+          typeof rootManifest[normalized] === "string"
+        ) {
           mapped = rootManifest[normalized];
         }
       }
@@ -297,9 +298,16 @@ export class StaticFilesStorage extends FileSystemStorage
     }
   }
 
-  /** Whether this storage instance is in debug mode. */
+  /**
+   * Whether this storage instance is in debug mode.
+   *
+   * Uses the explicit `debug` option when provided; otherwise falls back to
+   * `conf.DEBUG` when settings are configured (or `false` if unconfigured).
+   */
   get isDebug(): boolean {
-    return this.debug;
+    return this.debug !== undefined
+      ? this.debug
+      : (isSettingsConfigured() && Boolean(conf.DEBUG));
   }
 }
 
@@ -327,7 +335,9 @@ export function getContentType(path: string): string {
     return "application/octet-stream";
   }
   const ext = path.slice(lastDot + 1).toLowerCase();
-  return CONTENT_TYPES[ext] ?? "application/octet-stream";
+  return Object.hasOwn(CONTENT_TYPES, ext)
+    ? CONTENT_TYPES[ext]
+    : "application/octet-stream";
 }
 
 /**

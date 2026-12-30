@@ -163,7 +163,7 @@ export function staticServe(
         files?: Record<string, string>;
       };
       const files = parsed.version === 1 && typeof parsed.files === "object" &&
-          parsed.files !== null
+          parsed.files !== null && !Array.isArray(parsed.files)
         ? parsed.files
         : {};
       rootManifestCache = { mtimeMs, files };
@@ -218,7 +218,10 @@ export function staticServe(
         absolutePath = directPath;
       } else {
         const manifest = await readRootManifest(staticRoot);
-        if (cleanPath in manifest) {
+        if (
+          Object.hasOwn(manifest, cleanPath) &&
+          typeof manifest[cleanPath] === "string"
+        ) {
           absolutePath = safeJoin(staticRoot, manifest[cleanPath]);
         }
       }

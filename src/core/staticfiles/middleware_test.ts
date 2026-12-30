@@ -14,8 +14,13 @@ import {
   StaticFilesMiddleware,
   staticServe,
 } from "./middleware.ts";
-import { AppDirectoriesFinder, FileSystemFinder } from "./finders.ts";
+import {
+  AppDirectoriesFinder,
+  FileSystemFinder,
+  globalAppDirectoriesFinder,
+} from "./finders.ts";
 import { StaticFilesStorage } from "./storage.ts";
+import { configureSettings, resetSettings } from "../conf.ts";
 
 // =============================================================================
 // Helpers
@@ -463,5 +468,202 @@ Deno.test("staticServe (debug: false) & StaticFilesStorage.url(): resolve hashed
     assertEquals(await logicalRes.text(), "console.log('hashed');");
   } finally {
     await Deno.remove(tmpDir, { recursive: true });
+  }
+});
+
+Deno.test("staticServe, AppDirectoriesFinder & StaticFilesStorage.url(): ignore Object.prototype keys in manifests", async () => {
+  const emptyDir = await createTempMediaDir({});
+  const withManifestDir = await createTempMediaDir({
+    "staticfiles.json": JSON.stringify({
+      version: 1,
+      files: {
+        "myapp/app.js": "myapp/app-12345678.js",
+        "myapp/bad.js": 42,
+      },
+    }),
+    "app/static/staticfiles.json": JSON.stringify({
+      version: 1,
+      files: {
+        "app/main.js": "app/main-12345678.js",
+        "app/bad.js": 99,
+      },
+    }),
+  });
+
+  const protoKeys = ["constructor", "toString", "valueOf", "hasOwnProperty"];
+
+  try {
+    // 1. staticServe (debug: false) without staticfiles.json
+    const serveEmptyProd = staticServe({
+      installedApps: [],
+      appPaths: {},
+      staticRoot: emptyDir,
+      debug: false,
+    });
+    for (const key of protoKeys) {
+      const res = await serveEmptyProd(
+        makeRequest(`http://localhost/static/${key}`),
+        { path: key },
+      );
+      assertEquals(res.status, 404, `empty prod staticServe(${key}) -> 404`);
+    }
+
+    // 2. staticServe (debug: false) with staticfiles.json (including non-string value)
+    const serveManifestProd = staticServe({
+      installedApps: [],
+      appPaths: {},
+      staticRoot: withManifestDir,
+      debug: false,
+    });
+    for (const key of [...protoKeys, "myapp/bad.js"]) {
+      const res = await serveManifestProd(
+        makeRequest(`http://localhost/static/${key}`),
+        { path: key },
+      );
+      assertEquals(res.status, 404, `manifest prod staticServe(${key}) -> 404`);
+    }
+
+    // 3. staticServe (debug: true) via AppDirectoriesFinder (both empty and with manifest)
+    const serveDev = staticServe({
+      installedApps: ["empty_app", "manifest_app"],
+      appPaths: {
+        empty_app: emptyDir,
+        manifest_app: join(withManifestDir, "app"),
+      },
+      debug: true,
+    });
+    for (const key of [...protoKeys, "app/bad.js"]) {
+      const res = await serveDev(
+        makeRequest(`http://localhost/static/${key}`),
+        { path: key },
+      );
+      assertEquals(res.status, 404, `dev staticServe(${key}) -> 404`);
+    }
+
+    // 4. AppDirectoriesFinder directly (find & resolveManifestPath)
+    const finder = new AppDirectoriesFinder({
+      installedApps: ["empty_app", "manifest_app"],
+      appPaths: {
+        empty_app: emptyDir,
+        manifest_app: join(withManifestDir, "app"),
+      },
+      projectRoot: withManifestDir,
+    });
+    for (const key of [...protoKeys, "app/bad.js"]) {
+      assertEquals(await finder.find(key), null);
+      assertEquals(await finder.resolveManifestPath(key), null);
+    }
+
+    // 5. StaticFilesStorage.url() both without and with staticfiles.json
+    const emptyStorage = new StaticFilesStorage({
+      location: emptyDir,
+      baseUrl: "/static/",
+      debug: false,
+    });
+    const manifestStorage = new StaticFilesStorage({
+      location: withManifestDir,
+      baseUrl: "/static/",
+      debug: false,
+    });
+    for (const key of protoKeys) {
+      assertEquals(await emptyStorage.url(key), `/static/${key}`);
+      assertEquals(await manifestStorage.url(key), `/static/${key}`);
+    }
+    assertEquals(
+      await manifestStorage.url("myapp/bad.js"),
+      "/static/myapp/bad.js",
+    );
+  } finally {
+    await Deno.remove(emptyDir, { recursive: true });
+    await Deno.remove(withManifestDir, { recursive: true });
+  }
+});
+
+Deno.test("StaticFilesStorage: explicit debug: false is not overridden by conf.DEBUG = true", async () => {
+  const appRoot = await createTempMediaDir({
+    "static/debug_override_app/app-DEV11111.js": "console.log('dev');",
+    "static/staticfiles.json": JSON.stringify({
+      version: 1,
+      files: {
+        "debug_override_app/app.js": "debug_override_app/app-DEV11111.js",
+      },
+    }),
+  });
+  const prodStaticRoot = await createTempMediaDir({
+    "debug_override_app/app-PROD2222.js": "console.log('prod');",
+    "staticfiles.json": JSON.stringify({
+      version: 1,
+      files: {
+        "debug_override_app/app.js": "debug_override_app/app-PROD2222.js",
+      },
+    }),
+  });
+  const emptyProdRoot = await createTempMediaDir({});
+
+  try {
+    globalAppDirectoriesFinder.registerApp("debug_override_app", appRoot);
+    configureSettings({ DEBUG: true });
+
+    // Omitted debug follows conf.DEBUG = true -> queries globalAppDirectoriesFinder
+    const defaultStorage = new StaticFilesStorage({
+      location: prodStaticRoot,
+      baseUrl: "/static/",
+    });
+    assertEquals(defaultStorage.isDebug, true);
+    assertEquals(
+      await defaultStorage.url("debug_override_app/app.js"),
+      "/static/debug_override_app/app-DEV11111.js",
+    );
+
+    // Explicit debug: false ignores conf.DEBUG = true -> uses STATIC_ROOT only
+    const explicitFalseStorage = new StaticFilesStorage({
+      location: prodStaticRoot,
+      baseUrl: "/static/",
+      debug: false,
+    });
+    assertEquals(explicitFalseStorage.isDebug, false);
+    assertEquals(
+      await explicitFalseStorage.url("debug_override_app/app.js"),
+      "/static/debug_override_app/app-PROD2222.js",
+    );
+
+    // StaticFilesStorage.forProduction() ignores conf.DEBUG = true
+    const prodStorage = StaticFilesStorage.forProduction({
+      staticRoot: prodStaticRoot,
+      staticUrl: "/static/",
+    });
+    assertEquals(prodStorage.isDebug, false);
+    assertEquals(
+      await prodStorage.url("debug_override_app/app.js"),
+      "/static/debug_override_app/app-PROD2222.js",
+    );
+
+    // Even when STATIC_ROOT has no manifest, debug: false does not query finder
+    const emptyProdStorage = StaticFilesStorage.forProduction({
+      staticRoot: emptyProdRoot,
+      staticUrl: "/static/",
+    });
+    assertEquals(
+      await emptyProdStorage.url("debug_override_app/app.js"),
+      "/static/debug_override_app/app.js",
+    );
+
+    // Explicit debug: true overrides conf.DEBUG = false
+    configureSettings({ DEBUG: false });
+    const explicitTrueStorage = new StaticFilesStorage({
+      location: prodStaticRoot,
+      baseUrl: "/static/",
+      debug: true,
+    });
+    assertEquals(explicitTrueStorage.isDebug, true);
+    assertEquals(
+      await explicitTrueStorage.url("debug_override_app/app.js"),
+      "/static/debug_override_app/app-DEV11111.js",
+    );
+  } finally {
+    resetSettings();
+    await Deno.remove(appRoot, { recursive: true });
+    await Deno.remove(prodStaticRoot, { recursive: true });
+    await Deno.remove(emptyProdRoot, { recursive: true });
   }
 });
