@@ -23,15 +23,47 @@ export function generateWorkerModTs(name: string): string {
 import { getWorkerApplication } from "@alexi/core";
 import * as settings from "./settings.ts";
 
+interface ExtendableEvent extends Event {
+  waitUntil(promise: Promise<unknown>): void;
+}
+
+interface FetchEvent extends ExtendableEvent {
+  readonly request: Request;
+  respondWith(response: Response | Promise<Response>): void;
+}
+
+interface ServiceWorkerClients {
+  claim(): Promise<void>;
+}
+
+interface ServiceWorkerGlobalScope {
+  readonly location: Location;
+  readonly clients: ServiceWorkerClients;
+  skipWaiting(): Promise<void>;
+  addEventListener(
+    type: "install" | "activate",
+    listener: (event: ExtendableEvent) => void,
+  ): void;
+  addEventListener(
+    type: "fetch",
+    listener: (event: FetchEvent) => void,
+  ): void;
+}
+
 declare const self: ServiceWorkerGlobalScope;
 
-let app: Awaited<ReturnType<typeof getWorkerApplication>>;
+let appPromise: ReturnType<typeof getWorkerApplication> | null = null;
 
-self.addEventListener("install", (event) => {
+function getApp(): ReturnType<typeof getWorkerApplication> {
+  appPromise ??= getWorkerApplication(settings);
+  return appPromise;
+}
+
+self.addEventListener("install", (event: ExtendableEvent) => {
   event.waitUntil(
     (async () => {
       try {
-        app = await getWorkerApplication(settings);
+        await getApp();
       } catch (error) {
         console.error("[SW] install failed:", error);
         throw error;
@@ -41,15 +73,23 @@ self.addEventListener("install", (event) => {
   );
 });
 
-self.addEventListener("activate", (event) => {
+self.addEventListener("activate", (event: ExtendableEvent) => {
   event.waitUntil(self.clients.claim());
 });
 
-self.addEventListener("fetch", (event) => {
+self.addEventListener("fetch", (event: FetchEvent) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith("/static/")) return;
-  event.respondWith(app.handler(event.request));
+  if (
+    url.pathname.startsWith("/static/") ||
+    url.pathname.startsWith("/uploads/") ||
+    url.pathname.startsWith("/api/") ||
+    url.pathname.startsWith("/admin/") ||
+    url.pathname === "/hmr"
+  ) {
+    return;
+  }
+  event.respondWith(getApp().then((app) => app.handler(event.request)));
 });
 `;
 }

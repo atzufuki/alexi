@@ -15,6 +15,7 @@ import {
   staticServe,
 } from "./middleware.ts";
 import { AppDirectoriesFinder, FileSystemFinder } from "./finders.ts";
+import { StaticFilesStorage } from "./storage.ts";
 
 // =============================================================================
 // Helpers
@@ -341,5 +342,126 @@ Deno.test("StaticFilesMiddleware & MediaFilesMiddleware: reject literal and perc
     assertEquals(await appFinder.find("../secret.txt"), null);
   } finally {
     await Deno.remove(parentDir, { recursive: true });
+  }
+});
+
+// =============================================================================
+// Service-Worker-Allowed Header & Manifest Resolution Tests (#565)
+// =============================================================================
+
+Deno.test("staticServe: sends Service-Worker-Allowed: / for SW scripts only", async () => {
+  const tmpDir = await createTempMediaDir({
+    "myapp/worker.js": "self.addEventListener('fetch', () => {});",
+    "myapp/sw.js": "self.addEventListener('install', () => {});",
+    "myapp/app-ABCD1234.js": "console.log('app');",
+  });
+  try {
+    const serveProd = staticServe({
+      installedApps: [],
+      appPaths: {},
+      staticRoot: tmpDir,
+      debug: false,
+    });
+
+    const workerRes = await serveProd(
+      makeRequest("http://localhost/static/myapp/worker.js"),
+      { path: "myapp/worker.js" },
+    );
+    assertEquals(workerRes.status, 200);
+    assertEquals(workerRes.headers.get("Service-Worker-Allowed"), "/");
+
+    // 304 Not Modified also retains Service-Worker-Allowed
+    const etag = workerRes.headers.get("ETag")!;
+    const worker304 = await serveProd(
+      new Request("http://localhost/static/myapp/worker.js", {
+        headers: { "If-None-Match": etag },
+      }),
+      { path: "myapp/worker.js" },
+    );
+    assertEquals(worker304.status, 304);
+    assertEquals(worker304.headers.get("Service-Worker-Allowed"), "/");
+
+    const swRes = await serveProd(
+      makeRequest("http://localhost/static/myapp/sw.js"),
+      { path: "myapp/sw.js" },
+    );
+    assertEquals(swRes.status, 200);
+    assertEquals(swRes.headers.get("Service-Worker-Allowed"), "/");
+
+    const appRes = await serveProd(
+      makeRequest("http://localhost/static/myapp/app-ABCD1234.js"),
+      { path: "myapp/app-ABCD1234.js" },
+    );
+    assertEquals(appRes.status, 200);
+    assertEquals(appRes.headers.get("Service-Worker-Allowed"), null);
+
+    // Can be disabled via option
+    const serveDisabled = staticServe({
+      installedApps: [],
+      appPaths: {},
+      staticRoot: tmpDir,
+      debug: false,
+      serviceWorkerAllowed: false,
+    });
+    const disabledRes = await serveDisabled(
+      makeRequest("http://localhost/static/myapp/worker.js"),
+      { path: "myapp/worker.js" },
+    );
+    assertEquals(disabledRes.status, 200);
+    assertEquals(disabledRes.headers.get("Service-Worker-Allowed"), null);
+  } finally {
+    await Deno.remove(tmpDir, { recursive: true });
+  }
+});
+
+Deno.test("staticServe (debug: false) & StaticFilesStorage.url(): resolve hashed assets via staticfiles.json", async () => {
+  const tmpDir = await createTempMediaDir({
+    "myapp/myapp-A1B2C3D4.js": "console.log('hashed');",
+    "myapp/worker.js": "console.log('worker');",
+    "staticfiles.json": JSON.stringify({
+      version: 1,
+      files: {
+        "myapp/myapp.js": "myapp/myapp-A1B2C3D4.js",
+      },
+    }),
+  });
+  try {
+    // StaticFilesStorage.url() resolves logical path -> hashed URL
+    const storage = new StaticFilesStorage({
+      location: tmpDir,
+      baseUrl: "/static/",
+    });
+    assertEquals(
+      await storage.url("myapp/myapp.js"),
+      "/static/myapp/myapp-A1B2C3D4.js",
+    );
+    assertEquals(
+      await storage.url("myapp/worker.js"),
+      "/static/myapp/worker.js",
+    );
+
+    // staticServe in production (debug: false) serves both hashed and logical paths
+    const serveProd = staticServe({
+      installedApps: [],
+      appPaths: {},
+      staticRoot: tmpDir,
+      debug: false,
+    });
+
+    const hashedRes = await serveProd(
+      makeRequest("http://localhost/static/myapp/myapp-A1B2C3D4.js"),
+      { path: "myapp/myapp-A1B2C3D4.js" },
+    );
+    assertEquals(hashedRes.status, 200);
+    assertEquals(await hashedRes.text(), "console.log('hashed');");
+
+    const logicalRes = await serveProd(
+      makeRequest("http://localhost/static/myapp/myapp.js"),
+      { path: "myapp/myapp.js" },
+    );
+    assertEquals(logicalRes.status, 200);
+    assertEquals(await logicalRes.text(), "console.log('hashed');");
+  } finally {
+    await Deno.remove(tmpDir, { recursive: true });
   }
 });

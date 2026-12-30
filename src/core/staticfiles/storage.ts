@@ -13,6 +13,7 @@ import {
   type FileSystemStorageOptions,
 } from "../storage/backends/filesystem.ts";
 import { conf, isSettingsConfigured } from "../conf.ts";
+import { globalAppDirectoriesFinder } from "./finders.ts";
 
 export { FileSystemStorage, type FileSystemStorageOptions };
 
@@ -150,6 +151,9 @@ export interface StaticFileStorage {
 export class StaticFilesStorage extends FileSystemStorage
   implements StaticFileStorage {
   private readonly debug: boolean;
+  private manifestCache:
+    | { mtimeMs: number; files: Record<string, string> }
+    | null = null;
 
   constructor(options: StorageOptions = {}) {
     const defaultLocation = isSettingsConfigured()
@@ -166,6 +170,83 @@ export class StaticFilesStorage extends FileSystemStorage
     });
 
     this.debug = options.debug ?? false;
+  }
+
+  /**
+   * Read (and mtime-cache) `<location>/staticfiles.json` if present.
+   */
+  private async readRootManifest(): Promise<Record<string, string>> {
+    if (typeof Deno === "undefined") {
+      return {};
+    }
+
+    const manifestPath = `${this.location}/staticfiles.json`;
+    try {
+      const stat = await Deno.stat(manifestPath);
+      if (!stat.isFile) {
+        this.manifestCache = null;
+        return {};
+      }
+      const mtimeMs = stat.mtime?.getTime() ?? 0;
+      if (this.manifestCache && this.manifestCache.mtimeMs === mtimeMs) {
+        return this.manifestCache.files;
+      }
+
+      const raw = await Deno.readTextFile(manifestPath);
+      const parsed = JSON.parse(raw) as {
+        version?: number;
+        files?: Record<string, string>;
+      };
+      const files = parsed.version === 1 && typeof parsed.files === "object" &&
+          parsed.files !== null
+        ? parsed.files
+        : {};
+      this.manifestCache = { mtimeMs, files };
+      return files;
+    } catch {
+      this.manifestCache = null;
+      return {};
+    }
+  }
+
+  /**
+   * Return the public URL for a static file, resolving content-hashed
+   * filenames via `staticfiles.json` when available.
+   *
+   * - In debug mode (`this.debug` or `conf.DEBUG`), checks per-app manifests
+   *   via `globalAppDirectoriesFinder` first (matching `runserver` finder
+   *   serving), then falls back to `<location>/staticfiles.json`.
+   * - In non-debug mode, checks `<location>/staticfiles.json` (`STATIC_ROOT`).
+   * - Falls back to the unhashed URL when no manifest entry exists.
+   */
+  override async url(name: string): Promise<string> {
+    const normalized = this.normalizePath(name);
+    let resolved = normalized;
+
+    if (typeof Deno !== "undefined") {
+      const isDebug = this.debug ||
+        (isSettingsConfigured() && Boolean(conf.DEBUG));
+
+      let mapped: string | null = null;
+      if (isDebug) {
+        mapped = await globalAppDirectoriesFinder.resolveManifestPath(
+          normalized,
+        );
+      }
+      if (!mapped) {
+        const rootManifest = await this.readRootManifest();
+        if (normalized in rootManifest) {
+          mapped = rootManifest[normalized];
+        }
+      }
+
+      if (mapped && !mapped.includes("..") && !mapped.startsWith("/")) {
+        resolved = this.normalizePath(mapped);
+      }
+    }
+
+    const base = this.baseUrl.endsWith("/") ? this.baseUrl : `${this.baseUrl}/`;
+    return `${base}${resolved}`;
   }
 
   /**

@@ -435,13 +435,21 @@ Deno.test({
 });
 
 Deno.test({
-  name: "Browser: home page registers Service Worker (fire-and-forget)",
+  name:
+    "Browser: home page registers Service Worker with root scope and zero 404s",
   sanitizeOps: false,
   sanitizeResources: false,
   async fn() {
     const page = await browser.newPage();
+    const failedSameOrigin: Array<{ url: string; status: number }> = [];
+    page.on("response", (res) => {
+      const url = res.url();
+      if (url.startsWith(baseUrl) && res.status() >= 400) {
+        failedSameOrigin.push({ url, status: res.status() });
+      }
+    });
     try {
-      await page.goto(`${baseUrl}/`);
+      await page.goto(`${baseUrl}/`, { waitUntil: "load" });
       const html = await page.content();
       assertEquals(
         html.includes("serviceWorker"),
@@ -452,6 +460,29 @@ Deno.test({
         html.includes("worker.js"),
         true,
         "SW registration must reference worker.js",
+      );
+      assertEquals(
+        html.includes('scope: "/"'),
+        true,
+        'SW registration must specify { scope: "/" }',
+      );
+
+      // Verify the Service Worker actually activates with root scope "/"
+      const swScope = await page.evaluate(async () => {
+        const reg = await navigator.serviceWorker.ready;
+        return reg.scope;
+      });
+      assertEquals(
+        swScope,
+        `${baseUrl}/`,
+        `Service Worker must activate with root scope ${baseUrl}/`,
+      );
+      assertEquals(
+        failedSameOrigin,
+        [],
+        `Expected zero same-origin >=400 responses, got: ${
+          JSON.stringify(failedSameOrigin)
+        }`,
       );
     } finally {
       await page.close();
@@ -511,7 +542,7 @@ Deno.test({
 });
 
 Deno.test({
-  name: "Browser: bundled worker.js is served",
+  name: "Browser: bundled worker.js is served with Service-Worker-Allowed: /",
   sanitizeOps: false,
   sanitizeResources: false,
   async fn() {
@@ -520,6 +551,11 @@ Deno.test({
       `${baseUrl}/static/${projectName}/worker.js`,
     );
     assertEquals(response.status, 200, "worker.js must be served");
+    assertEquals(
+      response.headers.get("Service-Worker-Allowed"),
+      "/",
+      "worker.js must be served with Service-Worker-Allowed: / header",
+    );
     const body = await response.text();
     assertEquals(body.length > 0, true, "worker.js must not be empty");
     assertEquals(

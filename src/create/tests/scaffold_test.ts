@@ -754,6 +754,197 @@ Deno.test({
       );
     });
 
+    await t.step(
+      "base.html uses {% static %} and registers Service Worker with root scope",
+      async () => {
+        const content = await Deno.readTextFile(
+          `${project.path}/src/${project.name}/templates/${project.name}/base.html`,
+        );
+        assertEquals(
+          content.includes("{% load static %}"),
+          true,
+          "base.html should load static template tag library",
+        );
+        assertEquals(
+          content.includes(`{% static '${project.name}/${project.name}.js' %}`),
+          true,
+          "base.html should reference frontend JS bundle via {% static %}",
+        );
+        assertEquals(
+          content.includes(`{% static '${project.name}/worker.js' %}`),
+          true,
+          "base.html should reference worker.js via {% static %}",
+        );
+        assertEquals(
+          content.includes('scope: "/"'),
+          true,
+          'base.html should register Service Worker with { scope: "/" }',
+        );
+      },
+    );
+
+    await t.step(
+      "deno check passes on server, browser, and worker entrypoints (#565)",
+      async () => {
+        const entrypoints = [
+          "manage.ts",
+          "project/http.ts",
+          "project/settings.ts",
+          `src/${project.name}/assets/${project.name}/${project.name}.ts`,
+          `src/${project.name}/workers/${project.name}/worker.ts`,
+        ];
+
+        const cmd = new Deno.Command(Deno.execPath(), {
+          args: ["check", ...entrypoints],
+          cwd: project.path,
+          stdout: "piped",
+          stderr: "piped",
+        });
+        const out = await cmd.output();
+        const stderr = new TextDecoder().decode(out.stderr);
+        const stdout = new TextDecoder().decode(out.stdout);
+        assertEquals(
+          out.success,
+          true,
+          `deno check failed on scaffolded posts project:\nstdout: ${stdout}\nstderr: ${stderr}`,
+        );
+      },
+    );
+
+    await t.step(
+      "bundle + collectstatic renders hashed asset URL and serves assets in non-DEBUG mode with SW scope header (#565)",
+      async () => {
+        const runTask = async (task: string) => {
+          const cmd = new Deno.Command(Deno.execPath(), {
+            args: ["task", task],
+            cwd: project.path,
+            stdout: "piped",
+            stderr: "piped",
+          });
+          const out = await cmd.output();
+          const stdout = new TextDecoder().decode(out.stdout);
+          const stderr = new TextDecoder().decode(out.stderr);
+          assertEquals(
+            out.success,
+            true,
+            `deno task ${task} failed:\nstdout: ${stdout}\nstderr: ${stderr}`,
+          );
+        };
+
+        await runTask("bundle");
+        await runTask("collectstatic");
+
+        // Verify hashed bundle and staticfiles.json manifest were collected into ./static/
+        const manifestRaw = await Deno.readTextFile(
+          `${project.path}/static/staticfiles.json`,
+        );
+        const manifest = JSON.parse(manifestRaw) as {
+          version: number;
+          files: Record<string, string>;
+        };
+        const logicalAsset = `${project.name}/${project.name}.js`;
+        const hashedAsset = manifest.files[logicalAsset];
+        assertExists(
+          hashedAsset,
+          `staticfiles.json must contain mapping for ${logicalAsset}`,
+        );
+        assertEquals(
+          hashedAsset !== logicalAsset &&
+            hashedAsset.startsWith(`${project.name}/${project.name}-`) &&
+            hashedAsset.endsWith(".js"),
+          true,
+          `Expected hashed asset filename, got: ${hashedAsset}`,
+        );
+
+        // Boot app with DEBUG=false (production staticfiles mode) and verify:
+        // 1. GET / renders the hashed script URL from {% static %}
+        // 2. StaticFilesMiddleware (debug: false) serves hashed JS, logical JS, and worker.js with 200
+        // 3. worker.js includes Service-Worker-Allowed: /
+        const verifyCmd = new Deno.Command(Deno.execPath(), {
+          args: [
+            "eval",
+            "--unstable-kv",
+            `
+          import { getHttpApplication } from "@alexi/core";
+          import { staticFilesMiddleware } from "@alexi/core/staticfiles";
+          import * as settings from "./project/settings.ts";
+
+          const app = await getHttpApplication({
+            ...settings,
+            DEBUG: false,
+            MIDDLEWARE: [
+              staticFilesMiddleware({
+                installedApps: [],
+                appPaths: {},
+                staticRoot: settings.STATIC_ROOT,
+                staticUrl: settings.STATIC_URL,
+                debug: false,
+              }),
+              ...settings.MIDDLEWARE,
+            ],
+          });
+
+          const homeRes = await app.handler(new Request("http://localhost:8000/"));
+          const homeHtml = await homeRes.text();
+          const hashedRes = await app.handler(
+            new Request("http://localhost:8000/static/${hashedAsset}"),
+          );
+          const logicalRes = await app.handler(
+            new Request("http://localhost:8000/static/${logicalAsset}"),
+          );
+          const workerRes = await app.handler(
+            new Request("http://localhost:8000/static/${project.name}/worker.js"),
+          );
+
+          console.log(JSON.stringify({
+            homeStatus: homeRes.status,
+            hasHashedScript: homeHtml.includes("/static/${hashedAsset}"),
+            hasWorkerRegister: homeHtml.includes("/static/${project.name}/worker.js") && homeHtml.includes('scope: "/"'),
+            hashedStatus: hashedRes.status,
+            logicalStatus: logicalRes.status,
+            workerStatus: workerRes.status,
+            workerAllowed: workerRes.headers.get("Service-Worker-Allowed"),
+          }));
+          Deno.exit(0);
+          `,
+          ],
+          cwd: project.path,
+          env: {
+            ...Deno.env.toObject(),
+            DEBUG: "false",
+          },
+          stdout: "piped",
+          stderr: "piped",
+        });
+
+        const verifyOut = await verifyCmd.output();
+        const verifyStderr = new TextDecoder().decode(verifyOut.stderr);
+        assertEquals(
+          verifyOut.success,
+          true,
+          `Verification eval failed: ${verifyStderr}`,
+        );
+
+        const verifyStdout = new TextDecoder().decode(verifyOut.stdout).trim();
+        const result = JSON.parse(verifyStdout.split("\n").pop()!);
+        assertEquals(result.homeStatus, 200);
+        assertEquals(
+          result.hasHashedScript,
+          true,
+          "Rendered HTML must reference hashed JS bundle",
+        );
+        assertEquals(
+          result.hasWorkerRegister,
+          true,
+          "Rendered HTML must register worker.js with root scope",
+        );
+        assertEquals(result.hashedStatus, 200);
+        assertEquals(result.logicalStatus, 200);
+        assertEquals(result.workerStatus, 200);
+        assertEquals(result.workerAllowed, "/");
+      },
+    );
+
     await t.step("worker endpoints.ts defines PostEndpoint", async () => {
       const content = await Deno.readTextFile(
         `${project.path}/src/${project.name}/workers/${project.name}/endpoints.ts`,

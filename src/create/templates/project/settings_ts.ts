@@ -639,7 +639,7 @@ import { UserModel } from "@${name}/models.ts";
 // Environment
 // =============================================================================
 
-export const DEBUG = Deno.env.get("DEBUG") === "true";
+export const DEBUG = Deno.env.get("DEBUG") !== "false";
 
 export const SECRET_KEY = Deno.env.get("SECRET_KEY") ??
   "development-secret-key-change-in-production";
