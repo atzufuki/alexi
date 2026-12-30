@@ -63,6 +63,8 @@ Then register \`MyappConfig\` in \`project/settings.ts\` and mount its URLs in \
 deno task test
 \`\`\`
 
+No test files are included yet — \`deno task test\` passes cleanly via \`--permit-no-files\` and will run any \`*_test.ts\` files you add.
+
 ## Learn More
 
 - [Alexi Documentation](https://github.com/atzufuki/alexi)
@@ -119,6 +121,8 @@ Then register your ViewSets on the \`DefaultRouter\` in \`project/urls.ts\`.
 \`\`\`bash
 deno task test
 \`\`\`
+
+No test files are included yet — \`deno task test\` passes cleanly via \`--permit-no-files\` and will run any \`*_test.ts\` files you add.
 
 ## Learn More
 

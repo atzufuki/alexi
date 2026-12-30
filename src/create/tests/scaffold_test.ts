@@ -1266,6 +1266,39 @@ Deno.test({
           ["collectstatic", "dev", "serve", "test"],
           "Minimal deno.jsonc must only define dev, serve, test, collectstatic tasks",
         );
+
+        assertEquals(
+          config.tasks.test.includes("--permit-no-files"),
+          true,
+          "Minimal deno.jsonc test task must include --permit-no-files",
+        );
+      },
+    );
+
+    await t.step(
+      "deno task test succeeds on fresh minimal scaffold without test files",
+      async () => {
+        const readme = await Deno.readTextFile(`${project.path}/README.md`);
+        assertEquals(
+          readme.includes("--permit-no-files"),
+          true,
+          "Minimal README.md should note --permit-no-files behavior",
+        );
+
+        const cmd = new Deno.Command(Deno.execPath(), {
+          args: ["task", "test"],
+          cwd: project.path,
+          stdout: "piped",
+          stderr: "piped",
+        });
+        const output = await cmd.output();
+        const stderr = new TextDecoder().decode(output.stderr);
+        const stdout = new TextDecoder().decode(output.stdout);
+        assertEquals(
+          output.success,
+          true,
+          `deno task test failed on fresh minimal scaffold.\nstdout: ${stdout}\nstderr: ${stderr}`,
+        );
       },
     );
 
@@ -1490,6 +1523,38 @@ Deno.test({
         assertEquals(
           Object.keys(config.tasks).sort(),
           ["collectstatic", "dev", "serve", "test"],
+        );
+        assertEquals(
+          config.tasks.test.includes("--permit-no-files"),
+          true,
+          "API deno.jsonc test task must include --permit-no-files",
+        );
+      },
+    );
+
+    await t.step(
+      "deno task test succeeds on fresh api scaffold without test files",
+      async () => {
+        const readme = await Deno.readTextFile(`${project.path}/README.md`);
+        assertEquals(
+          readme.includes("--permit-no-files"),
+          true,
+          "API README.md should note --permit-no-files behavior",
+        );
+
+        const cmd = new Deno.Command(Deno.execPath(), {
+          args: ["task", "test"],
+          cwd: project.path,
+          stdout: "piped",
+          stderr: "piped",
+        });
+        const output = await cmd.output();
+        const stderr = new TextDecoder().decode(output.stderr);
+        const stdout = new TextDecoder().decode(output.stdout);
+        assertEquals(
+          output.success,
+          true,
+          `deno task test failed on fresh api scaffold.\nstdout: ${stdout}\nstderr: ${stderr}`,
         );
       },
     );

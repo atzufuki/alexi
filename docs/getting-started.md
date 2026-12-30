@@ -25,6 +25,15 @@ By default, this generates a minimal project skeleton with `@alexi/core` only,
 `/admin/` pre-mounted, and `DEBUG = true` — just like
 `django-admin startproject`.
 
+> **Notes:**
+>
+> - **Project naming:** Project names must use lowercase letters, numbers, and
+>   hyphens (`kebab-case`, e.g., `my-project`) — underscores are not allowed.
+> - **Fresh releases (Deno 2.9+):** Deno 2.9+ applies a default 24-hour
+>   dependency-age policy to brand-new JSR releases. If you are installing a
+>   release published within the last 24 hours, pass `--min-dep-age=0` (e.g.,
+>   `deno run -A --min-dep-age=0 jsr:@alexi/create my-project`).
+
 You can also choose a pre-wired starter template via `--template` (`-t`):
 
 | Template            | Description                                                                          |
