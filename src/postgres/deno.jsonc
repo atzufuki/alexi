@@ -1,12 +1,12 @@
 {
   "name": "@alexi/postgres",
-  "version": "0.60.0",
+  "version": "0.60.1",
   "license": "MIT",
   "exports": {
     ".": "./mod.ts",
     "./schema": "./migration_schema_editor.ts"
   },
   "imports": {
-    "@alexi/core": "jsr:@alexi/core@0.60.0"
+    "@alexi/core": "jsr:@alexi/core@0.60.1"
   }
 }

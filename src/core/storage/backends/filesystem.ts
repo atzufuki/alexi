@@ -122,9 +122,9 @@ export interface FileSystemStorageOptions {
  * ```
  */
 export class FileSystemStorage extends Storage {
-  private readonly location: string;
-  private readonly baseUrl: string;
-  private readonly allowOverwrite: boolean;
+  protected readonly location: string;
+  protected readonly baseUrl: string;
+  protected readonly allowOverwrite: boolean;
 
   constructor(options: FileSystemStorageOptions) {
     super();

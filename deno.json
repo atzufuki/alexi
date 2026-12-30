@@ -1,6 +1,6 @@
 {
   "name": "@atzufuki/alexi",
-  "version": "0.60.0",
+  "version": "0.60.1",
   "workspace": [
     "./src/core",
     "./src/postgres",
@@ -124,6 +124,10 @@
   "compilerOptions": {
     "strict": true,
     "noImplicitAny": true,
-    "lib": ["deno.ns", "deno.unstable", "deno.window"]
+    "lib": [
+      "deno.ns",
+      "deno.unstable",
+      "deno.window"
+    ]
   }
 }

@@ -40,6 +40,10 @@ deno run -A jsr:@alexi/create my-api --template api
 deno run -A jsr:@alexi/create my-blog --template posts
 ```
 
+> **Note:** Project names use hyphens (`kebab-case`, not underscores). On Deno
+> 2.9+, pass `--min-dep-age=0` when installing a brand-new JSR release published
+> within the last 24 hours (see [Getting Started](./docs/getting-started.md)).
+
 ## Package Architecture
 
 Starting with **v0.60.0**, Alexi ships **one zero-FFI, pure-TypeScript core
