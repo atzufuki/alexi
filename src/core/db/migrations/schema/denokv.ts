@@ -12,10 +12,11 @@
 import type { Model } from "../../models/model.ts";
 import type { Field } from "../../fields/field.ts";
 import type { SchemaEditor } from "../../backends/backend.ts";
-import type {
-  CreateIndexOptions,
-  IBackendSchemaEditor,
-  SQLStatement,
+import {
+  type CreateIndexOptions,
+  defaultIndexName,
+  type IBackendSchemaEditor,
+  type SQLStatement,
 } from "../schema_editor.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -84,19 +85,35 @@ export class DenoKVMigrationSchemaEditor
 
     if (this._dryRun) return;
 
+    // Store column metadata for each concrete column field
+    // deno-lint-ignore no-explicit-any
+    const instance = new (model as any)();
+    const pkFields = typeof instance.getPrimaryKeyFields === "function"
+      ? instance.getPrimaryKeyFields()
+      : [];
+    const primaryKey = pkFields.length > 1
+      ? pkFields.map((f: { getColumnName: () => string }) => f.getColumnName())
+      : (pkFields[0]?.getColumnName() ?? "id");
+
     // Store table metadata
     await this._kv.set(["_schema", "tables", tableName], {
       name: tableName,
       model: model.name,
+      primaryKey,
       createdAt: new Date().toISOString(),
     });
 
-    // Store column metadata for each field
-    // deno-lint-ignore no-explicit-any
-    const instance = new (model as any)();
     for (const [fieldName, field] of Object.entries(instance)) {
       if (fieldName.startsWith("_") || fieldName === "pk") continue;
       if (!field || typeof field !== "object") continue;
+      if (
+        typeof (field as { contributesToColumns?: () => boolean })
+            .contributesToColumns === "function" &&
+        !(field as { contributesToColumns: () => boolean })
+          .contributesToColumns()
+      ) {
+        continue;
+      }
 
       await this._kv.set(["_schema", "columns", tableName, fieldName], {
         name: fieldName,
@@ -338,7 +355,7 @@ export class DenoKVMigrationSchemaEditor
     const tableName = typeof modelOrTable === "string"
       ? modelOrTable
       : modelOrTable.getTableName();
-    const indexName = options?.name ?? `idx_${tableName}_${columns.join("_")}`;
+    const indexName = options?.name ?? defaultIndexName(tableName, columns);
 
     this._log(
       `CREATE INDEX ${indexName} ON ${tableName}(${columns.join(", ")})`,

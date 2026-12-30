@@ -19,7 +19,9 @@
 import { isAbstractModel, Model, ModelRegistry } from "../../db/models/mod.ts";
 import type { ModelMeta } from "../../db/models/mod.ts";
 import {
+  AutoField,
   CharField,
+  CompositePrimaryKey,
   ForeignKey,
   ManyToManyField,
   OnDelete,
@@ -98,13 +100,18 @@ export function checkModels(context: CheckContext): CheckMessage[] {
     concreteModels.push(model as (new () => Model) & typeof Model);
   }
 
-  // Known model names (from provided models + global ModelRegistry)
+  // Known models by name (from provided models + global ModelRegistry)
   const knownModelNames = new Set<string>();
+  const knownModelsByName = new Map<string, (new () => Model) & typeof Model>();
+  for (const [name, m] of ModelRegistry.instance.getAll().entries()) {
+    knownModelNames.add(name);
+    if (typeof m === "function" && m.prototype instanceof Model) {
+      knownModelsByName.set(name, m as (new () => Model) & typeof Model);
+    }
+  }
   for (const model of concreteModels) {
     knownModelNames.add(model.name);
-  }
-  for (const name of ModelRegistry.instance.getAll().keys()) {
-    knownModelNames.add(name);
+    knownModelsByName.set(model.name, model);
   }
 
   // 1. Check for duplicate table names across concrete models
@@ -205,9 +212,14 @@ export function checkModels(context: CheckContext): CheckMessage[] {
           );
         }
 
+        const resolvedTarget = field.getRelatedModel() ??
+          (typeof field.relatedModel === "string"
+            ? knownModelsByName.get(field.relatedModel)
+            : undefined);
+
         if (
           typeof field.relatedModel === "string" &&
-          !field.getRelatedModel() &&
+          !resolvedTarget &&
           !knownModelNames.has(field.relatedModel)
         ) {
           messages.push(
@@ -218,30 +230,166 @@ export function checkModels(context: CheckContext): CheckMessage[] {
                   "Ensure the related model is imported/registered or pass the model class directly.",
                 obj: `${modelClass.name}.${fieldName}`,
                 id: "fields.E300",
+              },
+            ),
+          );
+        } else if (resolvedTarget) {
+          try {
+            const targetInst = new resolvedTarget() as Model;
+            const targetPk = targetInst.getPrimaryKeyField();
+            if (targetPk instanceof CompositePrimaryKey) {
+              const targetField = field.toField
+                ? targetInst.getFields()[field.toField]
+                : undefined;
+              const validSingleUniqueTarget = Boolean(
+                field.toField &&
+                  field.toField !== targetPk.name &&
+                  targetField &&
+                  !(targetField instanceof CompositePrimaryKey) &&
+                  targetField.contributesToColumns() &&
+                  targetField.options.unique,
+              );
+              if (!validSingleUniqueTarget) {
+                messages.push(
+                  new CheckError(
+                    `Field '${fieldName}' cannot reference '${resolvedTarget.name}' because it uses a CompositePrimaryKey (${
+                      targetPk.fields.join(", ")
+                    }).`,
+                    {
+                      hint:
+                        "ForeignKey targeting a composite primary key is not supported (Django 5.2 limitation). Use a single-column AutoField/UUIDField primary key + meta.uniqueTogether on the target model, or specify 'toField' pointing to a single unique field.",
+                      obj: `${modelClass.name}.${fieldName}`,
+                      id: "fields.E347",
+                    },
+                  ),
+                );
+              }
+            }
+          } catch {
+            // Skip if target model cannot be instantiated
+          }
+        }
+      }
+
+      // ManyToManyField unresolved target & composite PK checks
+      if (field instanceof ManyToManyField) {
+        const resolvedTarget = field.getRelatedModel() ??
+          (typeof field.relatedModel === "string"
+            ? knownModelsByName.get(field.relatedModel)
+            : undefined);
+
+        if (
+          typeof field.relatedModel === "string" &&
+          !resolvedTarget &&
+          !knownModelNames.has(field.relatedModel)
+        ) {
+          messages.push(
+            new CheckError(
+              `Field '${fieldName}' defines a relation with model '${field.relatedModel}', which is either not installed or is abstract.`,
+              {
+                hint:
+                  "Ensure the related model is imported/registered or pass the model class directly.",
+                obj: `${modelClass.name}.${fieldName}`,
+                id: "fields.E300",
+              },
+            ),
+          );
+        } else if (resolvedTarget) {
+          try {
+            const targetInst = new resolvedTarget() as Model;
+            const targetPk = targetInst.getPrimaryKeyField();
+            if (targetPk instanceof CompositePrimaryKey) {
+              messages.push(
+                new CheckError(
+                  `ManyToManyField '${fieldName}' cannot reference '${resolvedTarget.name}' because it uses a CompositePrimaryKey (${
+                    targetPk.fields.join(", ")
+                  }).`,
+                  {
+                    hint:
+                      "ManyToManyField targeting a composite primary key is not supported (Django 5.2 limitation).",
+                    obj: `${modelClass.name}.${fieldName}`,
+                    id: "fields.E347",
+                  },
+                ),
+              );
+            }
+          } catch {
+            // Skip if target model cannot be instantiated
+          }
+        }
+
+        if (instance.hasCompositePrimaryKey()) {
+          messages.push(
+            new CheckError(
+              `ManyToManyField '${fieldName}' cannot be defined on '${modelClass.name}' because it uses a CompositePrimaryKey.`,
+              {
+                hint:
+                  "ManyToManyField is not supported on models with a CompositePrimaryKey (Django 5.2 limitation).",
+                obj: `${modelClass.name}.${fieldName}`,
+                id: "fields.E347",
               },
             ),
           );
         }
       }
 
-      // ManyToManyField unresolved target check
-      if (field instanceof ManyToManyField) {
-        if (
-          typeof field.relatedModel === "string" &&
-          !field.getRelatedModel() &&
-          !knownModelNames.has(field.relatedModel)
-        ) {
-          messages.push(
-            new CheckError(
-              `Field '${fieldName}' defines a relation with model '${field.relatedModel}', which is either not installed or is abstract.`,
-              {
-                hint:
-                  "Ensure the related model is imported/registered or pass the model class directly.",
-                obj: `${modelClass.name}.${fieldName}`,
-                id: "fields.E300",
-              },
-            ),
-          );
+      // CompositePrimaryKey constituent field validation
+      if (field instanceof CompositePrimaryKey) {
+        for (const memberName of field.fields) {
+          const memberField = fields[memberName];
+          if (!memberField) {
+            messages.push(
+              new CheckError(
+                `CompositePrimaryKey '${fieldName}' refers to nonexistent field '${memberName}'.`,
+                {
+                  hint: `Available fields on ${modelClass.name}: ${
+                    Array.from(fieldNames).filter((n) => n !== fieldName).join(
+                      ", ",
+                    ) || "(none)"
+                  }.`,
+                  obj: `${modelClass.name}.${fieldName}`,
+                  id: "models.E042",
+                },
+              ),
+            );
+          } else if (
+            memberField instanceof CompositePrimaryKey ||
+            !memberField.contributesToColumns()
+          ) {
+            messages.push(
+              new CheckError(
+                `CompositePrimaryKey '${fieldName}' cannot include non-column field '${memberName}' (${memberField.constructor.name}).`,
+                {
+                  obj: `${modelClass.name}.${fieldName}`,
+                  id: "models.E042",
+                },
+              ),
+            );
+          } else if (memberField instanceof AutoField) {
+            messages.push(
+              new CheckError(
+                `CompositePrimaryKey '${fieldName}' cannot include AutoField '${memberName}'.`,
+                {
+                  hint:
+                    "Use concrete non-auto fields (e.g. IntegerField, CharField, UUIDField, ForeignKey) in CompositePrimaryKey.",
+                  obj: `${modelClass.name}.${fieldName}`,
+                  id: "models.E042",
+                },
+              ),
+            );
+          } else if (memberField.options.null) {
+            messages.push(
+              new CheckError(
+                `CompositePrimaryKey '${fieldName}' field '${memberName}' cannot have 'null: true'.`,
+                {
+                  hint:
+                    "Remove 'null: true' from fields participating in a CompositePrimaryKey.",
+                  obj: `${modelClass.name}.${fieldName}`,
+                  id: "models.E042",
+                },
+              ),
+            );
+          }
         }
       }
     }

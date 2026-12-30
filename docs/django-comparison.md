@@ -22,26 +22,26 @@ and features unique to each ecosystem.
 
 ### ORM & Database (`@alexi/core/db`, `@alexi/postgres`, `@alexi/sqlite`)
 
-| Feature                             | Django | Alexi | Notes                                                                                                   |
-| ----------------------------------- | ------ | ----- | ------------------------------------------------------------------------------------------------------- |
-| Model definitions & fields          | ✅     | ✅    | `AutoField`, `CharField`, `UUIDField`, `ForeignKey`, `ManyToManyField`, `FileField`, `ImageField`, etc. |
-| `Model.meta` options                | ✅     | ✅    | `dbTable`, `ordering`, `indexes`, `uniqueTogether`, `abstract`                                          |
-| QuerySet & Manager API              | ✅     | ✅    | `filter()`, `exclude()`, `orderBy()`, `distinct()`, `reverse()`, `first()`, `last()`, `count()`         |
-| Field lookups (`__icontains`, etc.) | ✅     | ✅    | Same double-underscore lookup syntax                                                                    |
-| Compound `Q` expressions            | ✅     | ✅    | `Q.and()`, `Q.or()`, `Q.not()` across SQL & NoSQL backends                                              |
-| `F()` expressions                   | ✅     | ✅    | Field-to-field comparisons and atomic field updates                                                     |
-| `selectRelated()`                   | ✅     | ✅    | SQL JOIN eager loading + hydration                                                                      |
-| `prefetchRelated()`                 | ✅     | ✅    | Batched secondary queries for reverse FKs and M2M                                                       |
-| `ManyToManyField` through tables    | ✅     | ✅    | Auto-created junction tables + `add`/`remove`/`set`/`clear`                                             |
-| `OnDelete` enforcement              | ✅     | ✅    | SQL DDL + ORM `Collector` (`CASCADE`, `PROTECT`, `SET_NULL`, etc.)                                      |
-| `annotate()` & aggregations         | ✅     | ✅    | `Count`, `Sum`, `Avg`, `Min`, `Max` with `GROUP BY`                                                     |
-| Transactions & savepoints           | ✅     | ✅    | Context-bound `atomic()` via `AsyncLocalStorage` + `onCommit()`                                         |
-| Migrations                          | ✅     | ✅    | `Migration` subclasses, `makemigrations`, `migrate`, `showmigrations`, `sqlmigrate`                     |
-| JSON fixtures                       | ✅     | ✅    | `dumpdata` (`--indent`, `--output`, `--exclude`, `--natural-foreign`) & transactional `loaddata`        |
-| System check framework              | ✅     | ✅    | `manage.ts check` (`--deploy`, `--tag`, `--fail-level`), `registerCheck()`, `SILENCED_SYSTEM_CHECKS`    |
-| Signals                             | ✅     | ✅    | `preSave`, `postSave`, `preDelete`, `postDelete` (`@alexi/core/signals`)                                |
-| Model validation                    | ✅     | ✅    | `clean()` / `fullClean()`                                                                               |
-| Multiple databases                  | ✅     | ✅    | `DATABASES` dict + `.using()`                                                                           |
+| Feature                             | Django | Alexi | Notes                                                                                                                                       |
+| ----------------------------------- | ------ | ----- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Model definitions & fields          | ✅     | ✅    | `AutoField`, `CompositePrimaryKey` (Django 5.2), `CharField`, `UUIDField`, `ForeignKey`, `ManyToManyField`, `FileField`, `ImageField`, etc. |
+| `Model.meta` options                | ✅     | ✅    | `dbTable`, `ordering`, `indexes`, `uniqueTogether`, `abstract`                                                                              |
+| QuerySet & Manager API              | ✅     | ✅    | `filter()`, `exclude()`, `orderBy()`, `distinct()`, `reverse()`, `first()`, `last()`, `count()`                                             |
+| Field lookups (`__icontains`, etc.) | ✅     | ✅    | Same double-underscore lookup syntax                                                                                                        |
+| Compound `Q` expressions            | ✅     | ✅    | `Q.and()`, `Q.or()`, `Q.not()` across SQL & NoSQL backends                                                                                  |
+| `F()` expressions                   | ✅     | ✅    | Field-to-field comparisons and atomic field updates                                                                                         |
+| `selectRelated()`                   | ✅     | ✅    | SQL JOIN eager loading + hydration                                                                                                          |
+| `prefetchRelated()`                 | ✅     | ✅    | Batched secondary queries for reverse FKs and M2M                                                                                           |
+| `ManyToManyField` through tables    | ✅     | ✅    | Auto-created junction tables + `add`/`remove`/`set`/`clear`                                                                                 |
+| `OnDelete` enforcement              | ✅     | ✅    | SQL DDL + ORM `Collector` (`CASCADE`, `PROTECT`, `SET_NULL`, etc.)                                                                          |
+| `annotate()` & aggregations         | ✅     | ✅    | `Count`, `Sum`, `Avg`, `Min`, `Max` with `GROUP BY`                                                                                         |
+| Transactions & savepoints           | ✅     | ✅    | Context-bound `atomic()` via `AsyncLocalStorage` + `onCommit()`                                                                             |
+| Migrations                          | ✅     | ✅    | `Migration` subclasses, `makemigrations`, `migrate`, `showmigrations`, `sqlmigrate`                                                         |
+| JSON fixtures                       | ✅     | ✅    | `dumpdata` (`--indent`, `--output`, `--exclude`, `--natural-foreign`) & transactional `loaddata`                                            |
+| System check framework              | ✅     | ✅    | `manage.ts check` (`--deploy`, `--tag`, `--fail-level`), `registerCheck()`, `SILENCED_SYSTEM_CHECKS`                                        |
+| Signals                             | ✅     | ✅    | `preSave`, `postSave`, `preDelete`, `postDelete` (`@alexi/core/signals`)                                                                    |
+| Model validation                    | ✅     | ✅    | `clean()` / `fullClean()`                                                                                                                   |
+| Multiple databases                  | ✅     | ✅    | `DATABASES` dict + `.using()`                                                                                                               |
 
 ### Database Backends
 

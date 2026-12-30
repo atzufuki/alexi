@@ -11,7 +11,11 @@
 
 import { assertEquals, assertRejects } from "jsr:@std/assert@1";
 import type { IBackendSchemaEditor } from "./schema_editor.ts";
-import { MigrationSchemaEditor } from "./schema_editor.ts";
+import {
+  defaultIndexName,
+  MigrationSchemaEditor,
+  parseIndexField,
+} from "./schema_editor.ts";
 import type { DatabaseBackend } from "../backends/backend.ts";
 import {
   AutoField,
@@ -551,3 +555,42 @@ Deno.test(
     }
   },
 );
+
+Deno.test("parseIndexField and defaultIndexName: handle ascending, descending, and mixed fields", () => {
+  assertEquals(parseIndexField("created_at"), {
+    name: "created_at",
+    descending: false,
+  });
+  assertEquals(parseIndexField("-created_at"), {
+    name: "created_at",
+    descending: true,
+  });
+  assertEquals(
+    defaultIndexName("posts", ["created_at"]),
+    "idx_posts_created_at",
+  );
+  assertEquals(
+    defaultIndexName("posts", ["-created_at"]),
+    "idx_posts_created_at_desc",
+  );
+  assertEquals(
+    defaultIndexName("entries", ["account", "-document_date"]),
+    "idx_entries_account_document_date_desc",
+  );
+});
+
+Deno.test("MigrationSchemaEditor: records descending index with _desc default name", async () => {
+  const editor = makeEditor();
+  await editor.createIndex(ArticleModel, ["category", "-created_at"]);
+
+  const log = editor.getOperationLog();
+  assertEquals(log.length, 1);
+  assertEquals(log[0].type, "createIndex");
+  if (log[0].type === "createIndex") {
+    assertEquals(log[0].fields, ["category", "-created_at"]);
+    assertEquals(
+      log[0].resolvedIndexName,
+      "idx_articles_category_created_at_desc",
+    );
+  }
+});

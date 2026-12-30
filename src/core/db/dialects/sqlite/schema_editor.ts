@@ -14,16 +14,19 @@
  */
 
 import type { Field } from "../../fields/field.ts";
+import { CompositePrimaryKey } from "../../fields/composite_pk.ts";
 import {
   type Model,
   type ModelMeta,
   ModelRegistry,
 } from "../../models/model.ts";
 import type { SchemaEditor } from "../../backends/backend.ts";
-import type {
-  CreateIndexOptions,
-  IBackendSchemaEditor,
-  SQLStatement,
+import {
+  type CreateIndexOptions,
+  defaultIndexName,
+  type IBackendSchemaEditor,
+  parseIndexField,
+  type SQLStatement,
 } from "../../migrations/schema_editor.ts";
 import { FIELD_TYPE_MAP } from "./types.ts";
 
@@ -214,8 +217,40 @@ export abstract class BaseSQLiteSchemaEditor
   ): { column: string; sqlType: string } {
     const modelClass = this.resolveRelatedModelClass(relatedModel);
     if (modelClass) {
+      let inst: Model | null = null;
       try {
-        const inst = new modelClass();
+        inst = new modelClass();
+      } catch {
+        // Fallback when related model cannot be instantiated
+      }
+      if (inst) {
+        const pkField = inst.getPrimaryKeyField();
+        if (pkField instanceof CompositePrimaryKey) {
+          // Only allow FK targeting a composite-PK model if `toField` explicitly
+          // references a separate single unique column field (not the composite PK).
+          const target = toField ? inst.getFields()[toField] : undefined;
+          if (
+            !toField ||
+            toField === pkField.name ||
+            !target ||
+            target instanceof CompositePrimaryKey ||
+            !target.contributesToColumns() ||
+            !target.options.unique
+          ) {
+            throw new Error(
+              `ForeignKey cannot reference model '${modelClass.name}' because it uses a ` +
+                `CompositePrimaryKey (${pkField.fields.join(", ")}). ` +
+                `ForeignKey targeting composite primary keys is not supported (Django 5.2 limitation).`,
+            );
+          }
+          const targetType = getFieldType(target);
+          return {
+            column: target.getColumnName(),
+            sqlType: targetType
+              ? this.mapFkTargetSqlType(targetType)
+              : "INTEGER",
+          };
+        }
         if (toField && toField !== "id") {
           const target = inst.getFields()[toField];
           const targetType = getFieldType(target);
@@ -227,14 +262,11 @@ export abstract class BaseSQLiteSchemaEditor
             sqlType: mapped,
           };
         }
-        const pkField = inst.getPrimaryKeyField();
         const pkType = getFieldType(pkField);
         return {
           column: pkField?.getColumnName() ?? "id",
           sqlType: pkType ? this.mapFkTargetSqlType(pkType) : "INTEGER",
         };
-      } catch {
-        // Fallback when related model cannot be instantiated
       }
     }
     return { column: toField ?? "id", sqlType: "INTEGER" };
@@ -296,8 +328,11 @@ export abstract class BaseSQLiteSchemaEditor
     fieldType: string,
     field: unknown,
     explicitColumnName?: string,
+    inCompositePk = false,
   ): string | null {
-    if (fieldType === "ManyToManyField") {
+    if (
+      fieldType === "ManyToManyField" || fieldType === "CompositePrimaryKey"
+    ) {
       return null;
     }
 
@@ -346,13 +381,15 @@ export abstract class BaseSQLiteSchemaEditor
 
     const parts: string[] = [this.quote(columnName), sqlType];
 
-    // PRIMARY KEY (for non-AutoField primary keys like UUIDField, CharField)
-    if (options.primaryKey && !sqlType.includes("PRIMARY KEY")) {
+    // PRIMARY KEY (for non-AutoField single primary keys like UUIDField, CharField)
+    if (
+      !inCompositePk && options.primaryKey && !sqlType.includes("PRIMARY KEY")
+    ) {
       parts.push("PRIMARY KEY");
     }
 
-    // NOT NULL
-    if (options.null === false && !options.primaryKey) {
+    // NOT NULL (constituent columns of a composite primary key are always NOT NULL)
+    if (inCompositePk || (options.null === false && !options.primaryKey)) {
       parts.push("NOT NULL");
     }
 
@@ -382,9 +419,14 @@ export abstract class BaseSQLiteSchemaEditor
     columns: string[],
     options?: CreateIndexOptions,
   ): string {
-    const indexName = options?.name ?? `idx_${tableName}_${columns.join("_")}`;
+    const indexName = options?.name ?? defaultIndexName(tableName, columns);
     const unique = options?.unique ? "UNIQUE " : "";
-    const columnList = columns.map((c) => this.quote(c)).join(", ");
+    const columnList = columns
+      .map((c) => {
+        const { name, descending } = parseIndexField(c);
+        return descending ? `${this.quote(name)} DESC` : this.quote(name);
+      })
+      .join(", ");
 
     let sql = `CREATE ${unique}INDEX IF NOT EXISTS ${this.quote(indexName)} ` +
       `ON ${this.quote(tableName)} (${columnList})`;
@@ -425,17 +467,42 @@ export abstract class BaseSQLiteSchemaEditor
     const dbIndexColumns: string[] = [];
     const m2mFields: Array<{ name: string; field: unknown }> = [];
 
+    // Detect CompositePrimaryKey (Django 5.2-style virtual field)
+    let compositePkField: CompositePrimaryKey | null = null;
+    const compositePkFieldSet = new Set<string>();
+    for (const [fieldName, field] of Object.entries(instance)) {
+      if (fieldName.startsWith("_") || fieldName === "pk") continue;
+      if (field instanceof CompositePrimaryKey) {
+        compositePkField = field;
+        for (const f of field.fields) {
+          compositePkFieldSet.add(f);
+        }
+        break;
+      }
+    }
+
     for (const [fieldName, field] of Object.entries(instance)) {
       if (fieldName.startsWith("_") || fieldName === "pk") continue;
       const fieldType = getFieldType(field);
       if (!fieldType) continue;
+
+      if (fieldType === "CompositePrimaryKey") {
+        continue;
+      }
 
       if (fieldType === "ManyToManyField") {
         m2mFields.push({ name: fieldName, field });
         continue;
       }
 
-      const columnDef = this.buildColumnDefinition(fieldName, fieldType, field);
+      const inCompositePk = compositePkFieldSet.has(fieldName);
+      const columnDef = this.buildColumnDefinition(
+        fieldName,
+        fieldType,
+        field,
+        undefined,
+        inCompositePk,
+      );
       if (columnDef) {
         columns.push(columnDef);
         const opts = getFieldOptions(field);
@@ -447,6 +514,19 @@ export abstract class BaseSQLiteSchemaEditor
 
     if (columns.length === 0) {
       throw new Error(`Model ${model.name} has no valid fields`);
+    }
+
+    // CompositePrimaryKey table-level PRIMARY KEY constraint
+    if (compositePkField) {
+      const pkCols = compositePkField.fields.map((f) => {
+        if (!(f in instance)) {
+          throw new Error(
+            `CompositePrimaryKey on '${model.name}' references nonexistent field '${f}'.`,
+          );
+        }
+        return this.quote(this.resolveColumnName(instance, f));
+      });
+      constraints.push(`PRIMARY KEY (${pkCols.join(", ")})`);
     }
 
     // ModelMeta.uniqueTogether constraints
@@ -479,7 +559,11 @@ export abstract class BaseSQLiteSchemaEditor
     if (meta.indexes && meta.indexes.length > 0) {
       for (const idx of meta.indexes) {
         if (!idx.fields || idx.fields.length === 0) continue;
-        const cols = idx.fields.map((f) => this.resolveColumnName(instance, f));
+        const cols = idx.fields.map((f) => {
+          const { name, descending } = parseIndexField(f);
+          const col = this.resolveColumnName(instance, name);
+          return descending ? `-${col}` : col;
+        });
         const idxSql = this.buildCreateIndexSQL(tableName, cols, {
           name: idx.name,
           unique: idx.unique,

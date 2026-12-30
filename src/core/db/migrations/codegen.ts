@@ -339,9 +339,9 @@ export function generateMigrationFile(
  * 1. `create_model` — referenced models before referencing models
  * 2. `add_field` — columns added before indexes reference them
  * 3. `alter_field`
- * 4. `add_index` — after models and columns exist
- * 5. `alter_unique_together` — after added columns exist and before removed columns are dropped
- * 6. `remove_index` — before indexed columns or tables are removed
+ * 4. `remove_index` — before `add_index` (so same-name replacements recreate cleanly) and before columns/tables are removed
+ * 5. `add_index` — after models and columns exist
+ * 6. `alter_unique_together` — after added columns exist and before removed columns are dropped
  * 7. `remove_field`
  * 8. `delete_model` — reverse topological order (referencing before referenced)
  * 9. Other changes (`rename_model`, `rename_field`)
@@ -408,9 +408,9 @@ export function orderChangesTopologically(
     ...orderedCreates,
     ...addFields,
     ...alterFields,
+    ...removeIndexes,
     ...addIndexes,
     ...alterUniqueTogethers,
-    ...removeIndexes,
     ...removeFields,
     ...orderedDeletes,
     ...others,
@@ -822,6 +822,20 @@ export function serializeFieldState(
   const imports = new Set<string>([fieldType]);
   const todos: string[] = [];
 
+  // CompositePrimaryKey takes variadic field names: new CompositePrimaryKey("a", "b")
+  if (fieldType === "CompositePrimaryKey") {
+    const compositeFields = field.compositeFields ??
+      (Array.isArray(field.options?.fields)
+        ? (field.options.fields as string[])
+        : []);
+    const args = compositeFields.map((f) => JSON.stringify(f)).join(", ");
+    return {
+      expression: `new CompositePrimaryKey(${args})`,
+      imports: ["CompositePrimaryKey"],
+      todos,
+    };
+  }
+
   const rawOptions: Record<string, unknown> = { ...(field.options ?? {}) };
 
   // Strip internal/redundant options already set by the field constructor
@@ -1192,6 +1206,14 @@ function serializeChangeOperation(
       break;
 
     case "add_field": {
+      if (change.field.type === "CompositePrimaryKey") {
+        lines.push(
+          `    // TODO: Adding CompositePrimaryKey ${change.modelName}.${change.fieldName} requires recreating the table or using schema.executeSQL().`,
+        );
+        unimplemented =
+          `add CompositePrimaryKey ${change.modelName}.${change.fieldName}`;
+        break;
+      }
       const fieldRes = serializeFieldState(change.field, {
         fieldName: `${change.modelName}.${change.fieldName}`,
         availableModelNames,
@@ -1209,6 +1231,14 @@ function serializeChangeOperation(
     }
 
     case "remove_field": {
+      if (change.field.type === "CompositePrimaryKey") {
+        lines.push(
+          `    // TODO: Removing CompositePrimaryKey ${change.modelName}.${change.fieldName} requires recreating the table or using schema.executeSQL().`,
+        );
+        unimplemented =
+          `remove CompositePrimaryKey ${change.modelName}.${change.fieldName}`;
+        break;
+      }
       if (needsExplicitFieldForDeprecate(change.field)) {
         const fieldRes = serializeFieldState(change.field, {
           fieldName: `${change.modelName}.${change.fieldName}`,
@@ -1234,6 +1264,17 @@ function serializeChangeOperation(
     }
 
     case "alter_field": {
+      if (
+        change.oldField.type === "CompositePrimaryKey" ||
+        change.newField.type === "CompositePrimaryKey"
+      ) {
+        lines.push(
+          `    // TODO: Altering CompositePrimaryKey ${change.modelName}.${change.fieldName} requires recreating the table or using schema.executeSQL().`,
+        );
+        unimplemented =
+          `alter CompositePrimaryKey ${change.modelName}.${change.fieldName}`;
+        break;
+      }
       const fieldRes = serializeFieldState(change.newField, {
         fieldName: `${change.modelName}.${change.fieldName}`,
         availableModelNames,

@@ -13,6 +13,7 @@
 import type { DatabaseBackend } from "../backends/backend.ts";
 import { unwrapTransactionBackend } from "../transaction.ts";
 import { type Model, ModelRegistry } from "./model.ts";
+import { serializePrimaryKeyValue } from "../fields/composite_pk.ts";
 import { ManyToManyField, OnDelete } from "../fields/relations.ts";
 import { postDelete, preDelete } from "../../signals/mod.ts";
 
@@ -97,7 +98,7 @@ export class Collector {
       const name = obj.constructor.name;
       const pk = obj.pk;
       if (pk === null || pk === undefined) return false;
-      return !this._toDelete.get(name)?.has(String(pk));
+      return !this._toDelete.get(name)?.has(serializePrimaryKeyValue(pk));
     });
 
     if (remainingProtected.length > 0) {
@@ -124,7 +125,7 @@ export class Collector {
       if (pk === null || pk === undefined) continue;
 
       const modelName = instance.constructor.name;
-      const pkKey = String(pk);
+      const pkKey = serializePrimaryKeyValue(pk);
 
       let bucket = this._toDelete.get(modelName);
       if (!bucket) {
@@ -270,7 +271,7 @@ export class Collector {
       for (const item of items) {
         this._deleteOrder.push({
           modelName,
-          pkKey: String(item.pk),
+          pkKey: serializePrimaryKeyValue(item.pk),
         });
       }
     }
@@ -311,7 +312,7 @@ export class Collector {
         if (
           depPk !== null &&
           depPk !== undefined &&
-          this._toDelete.get(depName)?.has(String(depPk))
+          this._toDelete.get(depName)?.has(serializePrimaryKeyValue(depPk))
         ) {
           // Dependent object is also being deleted; skip updating it
           continue;

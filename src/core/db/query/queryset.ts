@@ -35,9 +35,12 @@ import {
   type OrderByField,
   type ParsedFilter,
   type ParsedOrdering,
+  parseOrderingField,
   type QueryState,
 } from "./types.ts";
+import { Field } from "../fields/field.ts";
 import { ForeignKey, ManyToManyField } from "../fields/relations.ts";
+import { CompositePrimaryKey } from "../fields/composite_pk.ts";
 import { FileField } from "../fields/types.ts";
 
 export type { Model } from "../models/model.ts";
@@ -293,7 +296,8 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
 
   /**
    * Resolve filter conditions (plain object or Q tree) into flat AND filters
-   * and/or compound ResolvedQ trees with ForeignKey column translation applied.
+   * and/or compound ResolvedQ trees with ForeignKey column translation and
+   * composite primary key expansion applied.
    */
   private _resolveConditions(
     conditions: FilterConditions<T> | Q<T>,
@@ -303,9 +307,8 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
         return { filters: [], qFilters: [] };
       }
 
-      const resolved = conditions.resolve((field) =>
-        this._getColumnNameForField(field)
-      );
+      const rawResolved = conditions.resolve();
+      const resolved = this._expandResolvedQ(rawResolved);
 
       // Simple leaf node without children can be flattened into state.filters
       // unless it's a negated multi-condition group (which requires NOT (a AND b)).
@@ -330,19 +333,24 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
     }
 
     const filters: ParsedFilter[] = [];
+    const qFilters: ResolvedQ[] = [];
 
     for (const [key, value] of Object.entries(conditions)) {
-      const parsed = this._parseConditionKey(key, value);
-      filters.push(parsed);
+      const parsed = this._parseRawConditionKey(key, value);
+      const expanded = this._expandFilter(parsed);
+      filters.push(...expanded.filters);
+      if (expanded.qNode) {
+        qFilters.push(expanded.qNode);
+      }
     }
 
-    return { filters, qFilters: [] };
+    return { filters, qFilters };
   }
 
   /**
-   * Parse a condition key into field and lookup
+   * Parse a condition key into raw field name and lookup (before column/PK translation)
    */
-  private _parseConditionKey(key: string, value: unknown): ParsedFilter {
+  private _parseRawConditionKey(key: string, value: unknown): ParsedFilter {
     const parts = key.split("__");
     let field: string;
     let lookup: LookupType = "exact";
@@ -360,12 +368,8 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
       }
     }
 
-    // Translate ForeignKey field names to column names for database filtering
-    // e.g., "projectRole" -> "projectRole_id"
-    const columnField = this._getColumnNameForField(field);
-
     return {
-      field: columnField,
+      field,
       lookup,
       value,
       negated: false,
@@ -373,10 +377,242 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
   }
 
   /**
-   * Get the column name for a field (handles ForeignKey translation)
-   *
-   * For ForeignKey fields, this returns the column name (e.g., "projectRole_id")
-   * instead of the field name (e.g., "projectRole").
+   * Unwrap a Model instance to its referenced FK value when a ForeignKey
+   * filter or composite PK tuple component is supplied as a Model instance.
+   */
+  private _unwrapFieldValue(field: unknown, value: unknown): unknown {
+    if (
+      field instanceof ForeignKey &&
+      value !== null &&
+      typeof value === "object" &&
+      typeof (value as { getFields?: unknown }).getFields === "function"
+    ) {
+      const inst = value as Record<string, unknown>;
+      const target = inst[field.toField];
+      if (target && typeof (target as { get?: unknown }).get === "function") {
+        return (target as { get: () => unknown }).get();
+      }
+      if ("pk" in inst) {
+        return inst.pk;
+      }
+    }
+    return value;
+  }
+
+  /**
+   * Expand a single parsed filter, translating `pk` (including composite
+   * primary keys) and ForeignKey field names to column filters / Q trees.
+   */
+  private _expandFilter(
+    parsed: ParsedFilter,
+  ): { filters: ParsedFilter[]; qNode?: ResolvedQ } {
+    let sample: T | null = null;
+    try {
+      sample = new this._state.model();
+    } catch {
+      sample = null;
+    }
+
+    if (sample) {
+      const pkField = sample.getPrimaryKeyField();
+      const isCompositeTarget = pkField instanceof CompositePrimaryKey &&
+        (parsed.field === "pk" || parsed.field === pkField.name);
+
+      if (isCompositeTarget) {
+        const pkFields = sample.getPrimaryKeyFields();
+        const modelName = this._state.model.name;
+
+        if (parsed.lookup === "exact") {
+          if (
+            !Array.isArray(parsed.value) ||
+            parsed.value.length !== pkFields.length
+          ) {
+            throw new Error(
+              `Composite primary key lookup on '${modelName}' requires an array of ${pkFields.length} values (${
+                pkField.fields.join(", ")
+              }).`,
+            );
+          }
+
+          const componentFilters: ParsedFilter[] = pkFields.map((f, i) => ({
+            field: f.getColumnName(),
+            lookup: "exact" as const,
+            value: this._unwrapFieldValue(
+              f,
+              (parsed.value as unknown[])[i],
+            ),
+            negated: false,
+          }));
+
+          if (parsed.negated) {
+            return {
+              filters: [],
+              qNode: {
+                conditions: componentFilters,
+                connector: "AND",
+                negated: true,
+                children: [],
+              },
+            };
+          }
+          return { filters: componentFilters };
+        }
+
+        if (parsed.lookup === "in") {
+          if (!Array.isArray(parsed.value)) {
+            throw new Error(
+              `Composite primary key 'in' lookup on '${modelName}' requires an array of ${pkFields.length}-element tuples.`,
+            );
+          }
+          const tuples = parsed.value as unknown[];
+          for (const tuple of tuples) {
+            if (!Array.isArray(tuple) || tuple.length !== pkFields.length) {
+              throw new Error(
+                `Each tuple in '${modelName}' pk__in lookup must be an array of ${pkFields.length} values (${
+                  pkField.fields.join(", ")
+                }).`,
+              );
+            }
+          }
+          if (tuples.length === 0) {
+            return {
+              filters: [
+                {
+                  field: pkFields[0].getColumnName(),
+                  lookup: "in",
+                  value: [],
+                  negated: parsed.negated,
+                },
+              ],
+            };
+          }
+
+          return {
+            filters: [],
+            qNode: {
+              conditions: [],
+              connector: "OR",
+              negated: parsed.negated,
+              children: tuples.map((tuple) => ({
+                conditions: pkFields.map((f, i) => ({
+                  field: f.getColumnName(),
+                  lookup: "exact" as const,
+                  value: this._unwrapFieldValue(f, (tuple as unknown[])[i]),
+                  negated: false,
+                })),
+                connector: "AND" as const,
+                negated: false,
+                children: [],
+              })),
+            },
+          };
+        }
+
+        throw new Error(
+          `Unsupported lookup '${parsed.lookup}' for CompositePrimaryKey on '${modelName}'. Supported lookups are 'exact' and 'in'.`,
+        );
+      }
+
+      // Single-PK `pk` alias
+      if (parsed.field === "pk" && pkField !== null) {
+        return {
+          filters: [
+            {
+              ...parsed,
+              field: pkField.getColumnName(),
+              value: parsed.lookup === "exact"
+                ? this._unwrapFieldValue(pkField, parsed.value)
+                : parsed.value,
+            },
+          ],
+        };
+      }
+
+      // Regular field (including ForeignKey column name translation)
+      const fields = sample.getFields();
+      const targetField = fields[parsed.field];
+      if (targetField instanceof ForeignKey) {
+        return {
+          filters: [
+            {
+              ...parsed,
+              field: targetField.getColumnName(),
+              value: parsed.lookup === "exact"
+                ? this._unwrapFieldValue(targetField, parsed.value)
+                : parsed.value,
+            },
+          ],
+        };
+      }
+    }
+
+    return {
+      filters: [
+        {
+          ...parsed,
+          field: this._getColumnNameForField(parsed.field),
+        },
+      ],
+    };
+  }
+
+  /**
+   * Recursively expand a ResolvedQ tree so composite `pk` lookups and
+   * ForeignKey column translations apply at every node level.
+   */
+  private _expandResolvedQ(node: ResolvedQ): ResolvedQ {
+    const newConditions: ParsedFilter[] = [];
+    const extraAndChildren: ResolvedQ[] = [];
+
+    for (const cond of node.conditions) {
+      const expanded = this._expandFilter(cond);
+      newConditions.push(...expanded.filters);
+      if (expanded.qNode) {
+        extraAndChildren.push(expanded.qNode);
+      }
+    }
+
+    const expandedChildren = node.children.map((child) =>
+      this._expandResolvedQ(child)
+    );
+
+    if (extraAndChildren.length === 0) {
+      return {
+        conditions: newConditions,
+        connector: node.connector,
+        negated: node.negated,
+        children: expandedChildren,
+      };
+    }
+
+    if (node.connector === "AND" || expandedChildren.length === 0) {
+      return {
+        conditions: newConditions,
+        connector: "AND",
+        negated: node.negated,
+        children: [...extraAndChildren, ...expandedChildren],
+      };
+    }
+
+    return {
+      conditions: [],
+      connector: node.connector,
+      negated: node.negated,
+      children: [
+        {
+          conditions: newConditions,
+          connector: "AND",
+          negated: false,
+          children: extraAndChildren,
+        },
+        ...expandedChildren,
+      ],
+    };
+  }
+
+  /**
+   * Get the column name for a field (handles ForeignKey and custom `dbColumn`
+   * translation for all concrete column-backed fields).
    */
   private _getColumnNameForField(fieldName: string): string {
     try {
@@ -384,7 +620,7 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
       const fields = instance.getFields();
       const field = fields[fieldName];
 
-      if (field instanceof ForeignKey) {
+      if (field && field.contributesToColumns()) {
         return field.getColumnName();
       }
 
@@ -533,9 +769,10 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
    * Get the value of a field from a model instance
    * Supports nested field access (e.g., "author__name")
    *
-   * Handles both the field name form ("author") and the column name form
-   * ("author_id") so that in-memory filtering after `.fetch()` works correctly
-   * for ForeignKey fields regardless of which form was stored in the filter.
+   * Handles both the field name form ("author", "periodKey") and the column
+   * name form ("author_id", "period_key") so that in-memory filtering after
+   * `.fetch()` works correctly for ForeignKey fields and regular fields with
+   * custom `dbColumn` names regardless of which form was stored in the filter.
    */
   private _getFieldValue(item: T, fieldPath: string): unknown {
     const parts = fieldPath.split("__");
@@ -554,17 +791,29 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
         current = current[part];
       } else {
         // `part` was not found directly — it may be the column name of a FK
-        // (e.g. "author_id").  Walk the object's fields looking for a
-        // ForeignKey whose getColumnName() matches `part`.
+        // (e.g. "author_id") or a regular Field with a custom `dbColumn`
+        // (e.g. "period_key"). Walk the object's fields looking for a concrete
+        // column field whose getColumnName() matches `part`.
         let resolved = false;
         if (typeof current === "object") {
-          for (const key of Object.keys(current)) {
-            const fieldObj = current[key];
+          const fieldValues = typeof current.getFields === "function"
+            ? Object.values(current.getFields() as Record<string, unknown>)
+            : Object.values(current as Record<string, unknown>);
+          for (const fieldObj of fieldValues) {
             if (
               fieldObj instanceof ForeignKey &&
               fieldObj.getColumnName() === part
             ) {
               current = fieldObj.id;
+              resolved = true;
+              break;
+            }
+            if (
+              fieldObj instanceof Field &&
+              fieldObj.contributesToColumns() &&
+              fieldObj.getColumnName() === part
+            ) {
+              current = fieldObj.get();
               resolved = true;
               break;
             }
@@ -627,25 +876,18 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
    */
   orderBy(...fields: OrderByField<T>[]): QuerySet<T> {
     return this._clone((state) => {
-      state.ordering = fields.map((field) => this._parseOrdering(field));
+      state.ordering = fields.flatMap((field) => this._parseOrdering(field));
       state.reversed = false;
     });
   }
 
   /**
-   * Parse an ordering field string
+   * Parse an ordering field string (expands `pk` / `-pk` and virtual composite
+   * PK field names, and translates concrete fields to their configured column
+   * names).
    */
-  private _parseOrdering(field: string): ParsedOrdering {
-    if (field.startsWith("-")) {
-      return {
-        field: field.slice(1),
-        direction: "DESC",
-      };
-    }
-    return {
-      field,
-      direction: "ASC",
-    };
+  private _parseOrdering(field: string): ParsedOrdering[] {
+    return parseOrderingField(this._state.model, field);
   }
 
   /**
@@ -1047,18 +1289,13 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
       const relatedModelClass = firstField?.getRelatedModel();
 
       if (firstField && relatedModelClass) {
-        const sampleRelated = new relatedModelClass();
-        const relatedPkCol = sampleRelated.getPrimaryKeyField()
-          ?.getColumnName() ?? "id";
-        const lookupCol = firstField.toField && firstField.toField !== "id"
-          ? firstField.toField
-          : relatedPkCol;
+        const target = firstField.resolveTargetField(relatedModelClass);
 
         const relatedData = await backend.execute({
           model: relatedModelClass,
           filters: [
             {
-              field: lookupCol,
+              field: target.columnName,
               lookup: "in",
               value: Array.from(ids),
               negated: false,
@@ -1085,9 +1322,10 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
           (relatedInstance as any)._backend = unwrappedBackend;
           // deno-lint-ignore no-explicit-any
           (relatedInstance as any).fromDB(data);
-          const keyVal = firstField.toField && firstField.toField !== "id"
-            ? relatedInstance.getFields()[firstField.toField]?.get()
-            : relatedInstance.pk;
+          const targetField = relatedInstance.getFields()[target.fieldName];
+          const keyVal = targetField instanceof ForeignKey
+            ? targetField.id
+            : (targetField?.get() ?? relatedInstance.pk);
           if (keyVal !== null && keyVal !== undefined) {
             relatedMap.set(String(keyVal), relatedInstance);
             allRelatedInstances.push(relatedInstance);
@@ -1299,11 +1537,38 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
       const childSample = new childModelClass();
       const fkField = childSample.getFields()[reverseFk.fieldName];
       const fkCol = fkField?.getColumnName() ?? `${reverseFk.fieldName}_id`;
+      const target = fkField instanceof ForeignKey
+        ? fkField.resolveTargetField(
+          sourceModelClass as unknown as new () => Model,
+        )
+        : null;
 
-      const parentPks = instances
-        .map((i) => i.pk)
-        .filter((pk) => pk !== null && pk !== undefined);
-      if (parentPks.length === 0) return;
+      const getParentKey = (inst: Model): unknown => {
+        if (target) {
+          const targetField = inst.getFields()[target.fieldName];
+          if (targetField instanceof ForeignKey) {
+            return targetField.id;
+          }
+          if (targetField) {
+            return targetField.get();
+          }
+          // deno-lint-ignore no-explicit-any
+          const raw = (inst as any)[target.fieldName];
+          if (raw instanceof ForeignKey) {
+            return raw.id;
+          }
+          if (raw && typeof raw.get === "function") {
+            return raw.get();
+          }
+          return raw;
+        }
+        return inst.pk;
+      };
+
+      const parentKeys = instances
+        .map((i) => getParentKey(i))
+        .filter((k) => k !== null && k !== undefined);
+      if (parentKeys.length === 0) return;
 
       // Single batched query for all children belonging to all parent instances
       const childRows = await backend.execute({
@@ -1312,7 +1577,7 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
           {
             field: fkCol,
             lookup: "in",
-            value: parentPks,
+            value: parentKeys,
             negated: false,
           },
         ],
@@ -1355,7 +1620,12 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
       for (const inst of instances) {
         const manager = inst.getRelatedManager(currentRelation);
         if (manager) {
-          manager.setPrefetchedItems(grouped.get(String(inst.pk)) ?? []);
+          const key = getParentKey(inst);
+          manager.setPrefetchedItems(
+            key !== null && key !== undefined
+              ? (grouped.get(String(key)) ?? [])
+              : [],
+          );
         }
       }
 
@@ -1969,12 +2239,11 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
         const relatedModelClass = fkField.getRelatedModel();
         if (!relatedModelClass) continue;
 
-        // If the joined row's PK is null (LEFT JOIN miss / NULL FK), skip hydration
-        const sampleRel = new relatedModelClass();
-        const relPkCol = sampleRel.getPrimaryKeyField()?.getColumnName() ??
-          "id";
-        const relPkVal = relData[relPkCol];
-        if (relPkVal === null || relPkVal === undefined) {
+        // If the joined row's target column is null (LEFT JOIN miss / NULL FK), skip hydration
+        const target = fkField.resolveTargetField(relatedModelClass);
+        const relTargetVal = relData[target.columnName] ??
+          relData[target.fieldName];
+        if (relTargetVal === null || relTargetVal === undefined) {
           continue;
         }
 

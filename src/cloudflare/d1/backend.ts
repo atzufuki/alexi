@@ -59,6 +59,7 @@ import {
   prepareSQLiteData,
   processSQLiteRow,
   SQLiteQueryBuilder,
+  toSQLiteValue,
 } from "@alexi/core/db/dialects/sqlite";
 import type { IBackendSchemaEditor } from "@alexi/core/db/migrations";
 import { D1SchemaEditor } from "./schema_editor.ts";
@@ -491,13 +492,29 @@ export class D1Backend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
-    const pkCol = this.getPrimaryKeyColumn(instance);
+    const pkCols = this.getPrimaryKeyColumns(instance);
+    const isComposite = pkCols.length > 1;
+    const pkCol = pkCols[0];
     const data = prepareSQLiteData(instance.toDB());
 
-    const explicitPk = data[pkCol];
-    const hasExplicitPk = explicitPk !== null && explicitPk !== undefined;
-    if (!hasExplicitPk) {
-      delete data[pkCol];
+    let hasExplicitPk: boolean;
+    if (isComposite) {
+      hasExplicitPk = pkCols.every(
+        (col) => data[col] !== null && data[col] !== undefined,
+      );
+      if (!hasExplicitPk) {
+        throw new Error(
+          `Cannot insert '${instance.constructor.name}': all composite primary key columns (${
+            pkCols.join(", ")
+          }) must be non-null.`,
+        );
+      }
+    } else {
+      const explicitPk = data[pkCol];
+      hasExplicitPk = explicitPk !== null && explicitPk !== undefined;
+      if (!hasExplicitPk) {
+        delete data[pkCol];
+      }
     }
 
     const compiled = SQLiteQueryBuilder.buildInsert(tableName, data);
@@ -539,10 +556,19 @@ export class D1Backend extends DatabaseBackend {
     // Fallback for simplified D1 mocks that do not return rows from RETURNING *
     let rows: Record<string, unknown>[] = [];
     let fallback: Record<string, unknown>;
-    if (hasExplicitPk) {
+    if (isComposite) {
+      const whereClause = pkCols.map((c) => `"${c}" = ?`).join(" AND ");
+      const pkVals = pkCols.map((c) => data[c]);
+      const selectRes = await this.prepareStatement(
+        `SELECT * FROM "${tableName}" WHERE ${whereClause}`,
+        pkVals,
+      ).all<Record<string, unknown>>();
+      rows = selectRes.results ?? [];
+      fallback = { ...data };
+    } else if (hasExplicitPk) {
       const selectRes = await this.prepareStatement(
         `SELECT * FROM "${tableName}" WHERE "${pkCol}" = ?`,
-        [explicitPk],
+        [data[pkCol]],
       ).all<Record<string, unknown>>();
       rows = selectRes.results ?? [];
       fallback = { ...data };
@@ -574,21 +600,37 @@ export class D1Backend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
-    const pkCol = this.getPrimaryKeyColumn(instance);
+    const pkCols = this.getPrimaryKeyColumns(instance);
+    const isComposite = pkCols.length > 1;
     const data = prepareSQLiteData(instance.toDB());
-    const id = data[pkCol];
 
-    if (id === null || id === undefined) {
-      throw new Error("Cannot update a record without an ID");
+    let id: unknown;
+    if (isComposite) {
+      const pkVals = pkCols.map((col) => data[col]);
+      if (pkVals.some((v) => v === null || v === undefined)) {
+        throw new Error(
+          "Cannot update a record without a complete primary key",
+        );
+      }
+      id = pkVals;
+      for (const col of pkCols) {
+        delete data[col];
+      }
+    } else {
+      id = data[pkCols[0]];
+      if (id === null || id === undefined) {
+        throw new Error("Cannot update a record without an ID");
+      }
+      delete data[pkCols[0]];
     }
 
-    delete data[pkCol];
+    if (Object.keys(data).length === 0) return;
 
     const compiled = SQLiteQueryBuilder.buildUpdate(
       tableName,
       id,
       data,
-      pkCol,
+      isComposite ? pkCols : pkCols[0],
     );
 
     if (this._debug) {
@@ -620,20 +662,33 @@ export class D1Backend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
-    const pkCol = this.getPrimaryKeyColumn(instance);
+    const pkCols = this.getPrimaryKeyColumns(instance);
+    const isComposite = pkCols.length > 1;
+    const pkColSet = new Set(pkCols);
     const fullData = prepareSQLiteData(instance.toDB());
-    const id = fullData[pkCol];
 
-    if (id === null || id === undefined) {
-      throw new Error("Cannot update a record without an ID");
+    let id: unknown;
+    if (isComposite) {
+      const pkVals = pkCols.map((col) => fullData[col]);
+      if (pkVals.some((v) => v === null || v === undefined)) {
+        throw new Error(
+          "Cannot update a record without a complete primary key",
+        );
+      }
+      id = pkVals;
+    } else {
+      id = fullData[pkCols[0]];
+      if (id === null || id === undefined) {
+        throw new Error("Cannot update a record without an ID");
+      }
     }
 
     const data: Record<string, unknown> = {};
     for (const fieldName of fields) {
       const colName = this.resolveFieldColumnName(instance, fieldName);
-      if (colName !== pkCol && colName in fullData) {
+      if (!pkColSet.has(colName) && colName in fullData) {
         data[colName] = fullData[colName];
-      } else if (fieldName !== pkCol && fieldName in fullData) {
+      } else if (!pkColSet.has(fieldName) && fieldName in fullData) {
         data[fieldName] = fullData[fieldName];
       }
     }
@@ -644,7 +699,7 @@ export class D1Backend extends DatabaseBackend {
       tableName,
       id,
       data,
-      pkCol,
+      isComposite ? pkCols : pkCols[0],
     );
 
     if (this._debug) {
@@ -676,14 +731,23 @@ export class D1Backend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
-    const pkCol = this.getPrimaryKeyColumn(instance);
+    const pkCols = this.getPrimaryKeyColumns(instance);
+    const isComposite = pkCols.length > 1;
     const id = instance.pk;
 
     if (id === null || id === undefined) {
       throw new Error("Cannot delete a record without an ID");
     }
 
-    const compiled = SQLiteQueryBuilder.buildDelete(tableName, id, pkCol);
+    const preparedId = isComposite && Array.isArray(id)
+      ? id.map((v) => toSQLiteValue(v))
+      : toSQLiteValue(id);
+
+    const compiled = SQLiteQueryBuilder.buildDelete(
+      tableName,
+      preparedId,
+      isComposite ? pkCols : pkCols[0],
+    );
 
     if (this._debug) {
       console.log("[D1Backend] Delete:", compiled.sql, compiled.params);
@@ -756,12 +820,28 @@ export class D1Backend extends DatabaseBackend {
 
     const preparedItems = instances.map((instance) => {
       const tableName = instance.getTableName();
-      const pkCol = this.getPrimaryKeyColumn(instance);
+      const pkCols = this.getPrimaryKeyColumns(instance);
+      const isComposite = pkCols.length > 1;
+      const pkCol = pkCols[0];
       const data = prepareSQLiteData(instance.toDB());
-      const explicitPk = data[pkCol];
-      const hasExplicitPk = explicitPk !== null && explicitPk !== undefined;
-      if (!hasExplicitPk) {
-        delete data[pkCol];
+      let hasExplicitPk: boolean;
+      if (isComposite) {
+        hasExplicitPk = pkCols.every(
+          (col) => data[col] !== null && data[col] !== undefined,
+        );
+        if (!hasExplicitPk) {
+          throw new Error(
+            `Cannot bulkInsert '${instance.constructor.name}': all composite primary key columns (${
+              pkCols.join(", ")
+            }) must be non-null.`,
+          );
+        }
+      } else {
+        const explicitPk = data[pkCol];
+        hasExplicitPk = explicitPk !== null && explicitPk !== undefined;
+        if (!hasExplicitPk) {
+          delete data[pkCol];
+        }
       }
       const compiled = SQLiteQueryBuilder.buildInsert(tableName, data);
       return { instance, tableName, pkCol, data, hasExplicitPk, compiled };
@@ -841,24 +921,36 @@ export class D1Backend extends DatabaseBackend {
     const compiledUpdates: CompiledQuery[] = [];
     for (const instance of instances) {
       const tableName = instance.getTableName();
-      const pkCol = this.getPrimaryKeyColumn(instance);
+      const pkCols = this.getPrimaryKeyColumns(instance);
+      const isComposite = pkCols.length > 1;
+      const pkColSet = new Set(pkCols);
       const fullData = prepareSQLiteData(instance.toDB());
-      const id = fullData[pkCol];
+      const id = isComposite
+        ? pkCols.map((col) => fullData[col])
+        : fullData[pkCols[0]];
+      const hasValidPk = isComposite
+        ? (id as unknown[]).every((v) => v !== null && v !== undefined)
+        : id !== null && id !== undefined;
 
-      if (id !== null && id !== undefined) {
+      if (hasValidPk) {
         const updateData: Record<string, unknown> = {};
         for (const fieldName of fields) {
           const colName = this.resolveFieldColumnName(instance, fieldName);
-          if (colName !== pkCol && colName in fullData) {
+          if (!pkColSet.has(colName) && colName in fullData) {
             updateData[colName] = fullData[colName];
-          } else if (fieldName !== pkCol && fieldName in fullData) {
+          } else if (!pkColSet.has(fieldName) && fieldName in fullData) {
             updateData[fieldName] = fullData[fieldName];
           }
         }
         if (Object.keys(updateData).length === 0) continue;
 
         compiledUpdates.push(
-          SQLiteQueryBuilder.buildUpdate(tableName, id, updateData, pkCol),
+          SQLiteQueryBuilder.buildUpdate(
+            tableName,
+            id,
+            updateData,
+            isComposite ? pkCols : pkCols[0],
+          ),
         );
       }
     }
@@ -1193,11 +1285,13 @@ export class D1Backend extends DatabaseBackend {
 
     const instance = new model();
     const tableName = instance.getTableName();
-    const pkCol = this.getPrimaryKeyColumn(instance);
+    const entries = this.resolvePrimaryKeyEntries(instance, id);
+    const whereClause = entries.map((e) => `"${e.column}" = ?`).join(" AND ");
+    const params = entries.map((e) => toSQLiteValue(e.value));
 
     const res = await this.prepareStatement(
-      `SELECT * FROM "${tableName}" WHERE "${pkCol}" = ?`,
-      [id],
+      `SELECT * FROM "${tableName}" WHERE ${whereClause}`,
+      params,
     ).all<Record<string, unknown>>();
     this.assertSuccess(res, "getById");
 
@@ -1222,11 +1316,13 @@ export class D1Backend extends DatabaseBackend {
 
     const instance = new model();
     const tableName = instance.getTableName();
-    const pkCol = this.getPrimaryKeyColumn(instance);
+    const entries = this.resolvePrimaryKeyEntries(instance, id);
+    const whereClause = entries.map((e) => `"${e.column}" = ?`).join(" AND ");
+    const params = entries.map((e) => toSQLiteValue(e.value));
 
     const res = await this.prepareStatement(
-      `SELECT COUNT(*) AS cnt FROM "${tableName}" WHERE "${pkCol}" = ?`,
-      [id],
+      `SELECT COUNT(*) AS cnt FROM "${tableName}" WHERE ${whereClause}`,
+      params,
     ).all<{ cnt: number }>();
     this.assertSuccess(res, "existsById");
 

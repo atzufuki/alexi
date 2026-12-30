@@ -252,6 +252,51 @@ export interface QueryState<T extends Model> {
 }
 
 /**
+ * Parse an ordering field string into one or more concrete `ParsedOrdering`
+ * entries, expanding `"pk"` / `"-pk"` and virtual `CompositePrimaryKey` field
+ * names into constituent column names, and translating concrete model field
+ * names to their configured `dbColumn` (or ForeignKey column name).
+ */
+export function parseOrderingField<T extends Model>(
+  model: new () => T,
+  field: string,
+): ParsedOrdering[] {
+  const direction: "ASC" | "DESC" = field.startsWith("-") ? "DESC" : "ASC";
+  const clean = field.startsWith("-") ? field.slice(1) : field;
+
+  try {
+    const sample = new model();
+    const pkField = typeof sample.getPrimaryKeyField === "function"
+      ? sample.getPrimaryKeyField()
+      : null;
+    if (
+      typeof sample.hasCompositePrimaryKey === "function" &&
+      sample.hasCompositePrimaryKey() &&
+      (clean === "pk" || (pkField !== null && clean === pkField.name))
+    ) {
+      return sample.getPrimaryKeyFields().map((f) => ({
+        field: f.getColumnName(),
+        direction,
+      }));
+    }
+    if (clean === "pk" && pkField !== null) {
+      return [{ field: pkField.getColumnName(), direction }];
+    }
+
+    if (typeof sample.getFields === "function") {
+      const targetField = sample.getFields()[clean];
+      if (targetField && targetField.contributesToColumns()) {
+        return [{ field: targetField.getColumnName(), direction }];
+      }
+    }
+  } catch {
+    // Fallback to literal field name (e.g. annotation alias or mock model)
+  }
+
+  return [{ field: clean, direction }];
+}
+
+/**
  * Create a new empty query state.
  *
  * Automatically applies `ModelMeta.ordering` when declared on the model class.
@@ -265,11 +310,7 @@ export function createQueryState<T extends Model>(
   const meta = (model as unknown as typeof Model).meta;
   if (meta?.ordering && meta.ordering.length > 0) {
     for (const field of meta.ordering) {
-      if (field.startsWith("-")) {
-        defaultOrdering.push({ field: field.slice(1), direction: "DESC" });
-      } else {
-        defaultOrdering.push({ field, direction: "ASC" });
-      }
+      defaultOrdering.push(...parseOrderingField(model, field));
     }
   }
 

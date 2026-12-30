@@ -324,3 +324,61 @@ Deno.test(
     }
   },
 );
+
+Deno.test("PostgresSchemaEditor: emits DESC for descending and mixed-direction indexes", async () => {
+  class PgDescEntry extends Model {
+    id = new AutoField({ primaryKey: true });
+    author = new ForeignKey<PgAuthor>(PgAuthor, { onDelete: OnDelete.CASCADE });
+    account = new CharField({ maxLength: 64 });
+    documentDate = new CharField({ maxLength: 32, dbColumn: "document_date" });
+    createdAt = new CharField({ maxLength: 32, dbColumn: "created_at" });
+
+    static objects = new Manager(PgDescEntry);
+    static override meta: ModelMeta = {
+      dbTable: "pg_desc_entries",
+      indexes: [
+        { fields: ["-createdAt"] },
+        { fields: ["account", "-documentDate"], name: "idx_pg_acct_doc" },
+        { fields: ["-author"] },
+      ],
+    };
+  }
+
+  const mockPool = { query: async () => ({ rows: [] }) };
+  const editor = new PostgresSchemaEditor(mockPool, {
+    schema: "public",
+    dryRun: true,
+  });
+
+  await editor.createTable(PgDescEntry);
+  await editor.createIndex(PgDescEntry, ["account", "-document_date"], {
+    unique: true,
+    where: `"account" <> ''`,
+  });
+
+  const sqls = editor.getGeneratedSQL().map((s) => s.sql);
+  assertEquals(
+    sqls.includes(
+      'CREATE INDEX IF NOT EXISTS "idx_pg_desc_entries_created_at_desc" ON "public"."pg_desc_entries" ("created_at" DESC)',
+    ),
+    true,
+  );
+  assertEquals(
+    sqls.includes(
+      'CREATE INDEX IF NOT EXISTS "idx_pg_acct_doc" ON "public"."pg_desc_entries" ("account", "document_date" DESC)',
+    ),
+    true,
+  );
+  assertEquals(
+    sqls.includes(
+      'CREATE INDEX IF NOT EXISTS "idx_pg_desc_entries_author_id_desc" ON "public"."pg_desc_entries" ("author_id" DESC)',
+    ),
+    true,
+  );
+  assertEquals(
+    sqls.includes(
+      `CREATE UNIQUE INDEX IF NOT EXISTS "idx_pg_desc_entries_account_document_date_desc" ON "public"."pg_desc_entries" ("account", "document_date" DESC) WHERE "account" <> ''`,
+    ),
+    true,
+  );
+});

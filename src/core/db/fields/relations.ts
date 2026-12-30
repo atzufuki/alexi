@@ -389,8 +389,43 @@ export class ForeignKey<T> extends Field<T> {
       backend = getBackend();
     }
 
+    // Resolve the target column (respecting explicit `toField` and rejecting
+    // invalid/missing `toField` on composite-PK target models).
+    const target = this.resolveTargetField(modelClass);
+    const sample = new modelClass() as unknown as Model;
+    const pkFields = sample.getPrimaryKeyFields();
+    const isSinglePkTarget = pkFields.length === 1 &&
+      pkFields[0].getColumnName() === target.columnName;
+
     // Fetch the related object
-    const data = await backend.getById(modelClass, this._foreignKeyId);
+    let data: Record<string, unknown> | null = null;
+    if (isSinglePkTarget) {
+      data = await backend.getById(modelClass, this._foreignKeyId);
+    } else {
+      const rows = await backend.execute({
+        model: modelClass,
+        filters: [
+          {
+            field: target.columnName,
+            lookup: "exact",
+            value: this._foreignKeyId,
+            negated: false,
+          },
+        ],
+        qFilters: [],
+        ordering: [],
+        limit: 1,
+        offset: null,
+        distinctFields: [],
+        selectRelated: [],
+        prefetchRelated: [],
+        annotations: {},
+        selectFields: [],
+        deferFields: [],
+        reversed: false,
+      });
+      data = rows[0] ?? null;
+    }
     if (data) {
       const instance = new modelClass();
       // Assign _backend BEFORE fromDB() so nested ForeignKey fields receive it
@@ -471,6 +506,81 @@ export class ForeignKey<T> extends Field<T> {
   }
 
   /**
+   * Resolve the concrete target field and database column on the related model
+   * referenced by this foreign key (`options.toField` when explicitly provided,
+   * or the related model's single primary key column).
+   *
+   * Throws an explicit error if `toField` references a missing or
+   * virtual/composite field, or if the target model uses a composite primary
+   * key without an explicit single-column `toField`.
+   */
+  resolveTargetField(
+    relatedModel?: ModelClass<unknown>,
+  ): { fieldName: string; columnName: string; field?: Field<unknown> } {
+    const modelClass = relatedModel ?? this.getRelatedModel();
+    if (!modelClass) {
+      const explicitToField = typeof this.options.toField === "string"
+        ? this.options.toField
+        : undefined;
+      return {
+        fieldName: explicitToField ?? this.toField ?? "id",
+        columnName: explicitToField ?? this.toField ?? "id",
+      };
+    }
+
+    const relatedInst = new modelClass() as unknown as Model;
+    const fields = relatedInst.getFields();
+    const pkFields = relatedInst.getPrimaryKeyFields();
+    const explicitToField = typeof this.options.toField === "string"
+      ? this.options.toField
+      : (typeof this.toField === "string" && this.toField !== "id"
+        ? this.toField
+        : undefined);
+
+    if (explicitToField) {
+      const targetField = fields[explicitToField];
+      if (!targetField) {
+        if (explicitToField === "id" && pkFields.length === 1) {
+          return {
+            fieldName: pkFields[0].name,
+            columnName: pkFields[0].getColumnName(),
+            field: pkFields[0],
+          };
+        }
+        throw new Error(
+          `ForeignKey '${this.name}' specifies toField '${explicitToField}', which does not exist on model '${modelClass.name}'.`,
+        );
+      }
+      if (!targetField.contributesToColumns()) {
+        throw new Error(
+          `ForeignKey '${this.name}' cannot reference virtual/composite field '${explicitToField}' on model '${modelClass.name}'. Specify a single concrete unique column via 'toField'.`,
+        );
+      }
+      return {
+        fieldName: targetField.name || explicitToField,
+        columnName: targetField.getColumnName(),
+        field: targetField,
+      };
+    }
+
+    if (pkFields.length > 1) {
+      throw new Error(
+        `ForeignKey '${this.name}' cannot target composite primary key model '${modelClass.name}' without an explicit single-column 'toField'.`,
+      );
+    }
+
+    if (pkFields.length === 1) {
+      return {
+        fieldName: pkFields[0].name,
+        columnName: pkFields[0].getColumnName(),
+        field: pkFields[0],
+      };
+    }
+
+    return { fieldName: "id", columnName: "id" };
+  }
+
+  /**
    * Get the column name for the foreign key
    * By convention, FK columns are named `{fieldName}_id`
    */
@@ -539,7 +649,7 @@ export class ForeignKey<T> extends Field<T> {
       ...this.options,
       onDelete: this.onDelete,
       relatedName: this.relatedName,
-      toField: this.toField,
+      toField: (this.options as ForeignKeyOptions<T>).toField,
       ...options,
     } as ForeignKeyOptions<T>);
 
@@ -599,7 +709,7 @@ export class OneToOneField<T> extends ForeignKey<T> {
       ...this.options,
       onDelete: this.onDelete,
       relatedName: this.relatedName,
-      toField: this.toField,
+      toField: (this.options as ForeignKeyOptions<T>).toField,
       ...options,
     } as ForeignKeyOptions<T>);
 
@@ -1651,6 +1761,51 @@ export class RelatedManager<T extends Model = Model> {
   }
 
   /**
+   * Resolve the key value on the source instance referenced by the child
+   * ForeignKey (respecting explicit `toField`, falling back to `pk`).
+   */
+  private _getSourceKeyValue(): unknown {
+    let fkField: unknown;
+    try {
+      const relatedSample = new this._relatedModel() as unknown as Model;
+      fkField = typeof relatedSample.getFields === "function"
+        ? relatedSample.getFields()[this._fieldName]
+        : undefined;
+    } catch {
+      fkField = undefined;
+    }
+
+    if (fkField instanceof ForeignKey) {
+      const sourceModelClass = (this._sourceInstance as Model)
+        .constructor as ModelClass<unknown>;
+      const target = fkField.resolveTargetField(sourceModelClass);
+      // deno-lint-ignore no-explicit-any
+      const sourceAny = this._sourceInstance as any;
+      const sourceFields = typeof sourceAny.getFields === "function"
+        ? sourceAny.getFields()
+        : undefined;
+      const targetField = sourceFields?.[target.fieldName];
+      if (targetField instanceof ForeignKey) {
+        return targetField.id;
+      }
+      if (targetField && typeof targetField.get === "function") {
+        return targetField.get();
+      }
+      const raw = sourceAny[target.fieldName];
+      if (raw instanceof ForeignKey) {
+        return raw.id;
+      }
+      if (raw && typeof raw.get === "function") {
+        return raw.get();
+      }
+      return raw;
+    }
+
+    // deno-lint-ignore no-explicit-any
+    return (this._sourceInstance as any).pk;
+  }
+
+  /**
    * Get all related objects as a QuerySet
    *
    * If this relation was populated by `prefetchRelated()`, returns an
@@ -1667,9 +1822,8 @@ export class RelatedManager<T extends Model = Model> {
    * ```
    */
   all(): RelatedQuerySetLike<T> {
-    // deno-lint-ignore no-explicit-any
-    const sourcePk = (this._sourceInstance as any).pk;
-    const filter = { [this._fieldName]: sourcePk };
+    const sourceKey = this._getSourceKeyValue();
+    const filter = { [this._fieldName]: sourceKey };
     // deno-lint-ignore no-explicit-any
     let qs = (this._relatedModel as any).objects.filter(filter);
     const backend = this._getBackend();
@@ -1709,9 +1863,8 @@ export class RelatedManager<T extends Model = Model> {
    * ```
    */
   using(backend: string | object): RelatedQuerySetLike<T> {
-    // deno-lint-ignore no-explicit-any
-    const sourcePk = (this._sourceInstance as any).pk;
-    const filter = { [this._fieldName]: sourcePk };
+    const sourceKey = this._getSourceKeyValue();
+    const filter = { [this._fieldName]: sourceKey };
     // deno-lint-ignore no-explicit-any
     const qs = (this._relatedModel as any).objects.filter(filter);
     return qs.using(backend) as RelatedQuerySetLike<T>;
@@ -1779,11 +1932,10 @@ export class RelatedManager<T extends Model = Model> {
    * ```
    */
   async create(data: Partial<Record<string, unknown>>): Promise<T> {
-    // deno-lint-ignore no-explicit-any
-    const sourcePk = (this._sourceInstance as any).pk;
+    const sourceKey = this._getSourceKeyValue();
     const createData = {
       ...data,
-      [this._fieldName]: sourcePk,
+      [this._fieldName]: sourceKey,
     };
     // deno-lint-ignore no-explicit-any
     let manager = (this._relatedModel as any).objects;
@@ -1814,15 +1966,14 @@ export class RelatedManager<T extends Model = Model> {
     lookup: Record<string, unknown>,
     defaults?: Partial<Record<string, unknown>>,
   ): Promise<[T, boolean]> {
-    // deno-lint-ignore no-explicit-any
-    const sourcePk = (this._sourceInstance as any).pk;
+    const sourceKey = this._getSourceKeyValue();
     const lookupWithFk = {
       ...lookup,
-      [this._fieldName]: sourcePk,
+      [this._fieldName]: sourceKey,
     };
     const defaultsWithFk = {
       ...defaults,
-      [this._fieldName]: sourcePk,
+      [this._fieldName]: sourceKey,
     };
     // deno-lint-ignore no-explicit-any
     let manager = (this._relatedModel as any).objects;
@@ -1852,15 +2003,14 @@ export class RelatedManager<T extends Model = Model> {
     lookup: Record<string, unknown>,
     defaults?: Partial<Record<string, unknown>>,
   ): Promise<[T, boolean]> {
-    // deno-lint-ignore no-explicit-any
-    const sourcePk = (this._sourceInstance as any).pk;
+    const sourceKey = this._getSourceKeyValue();
     const lookupWithFk = {
       ...lookup,
-      [this._fieldName]: sourcePk,
+      [this._fieldName]: sourceKey,
     };
     const defaultsWithFk = {
       ...defaults,
-      [this._fieldName]: sourcePk,
+      [this._fieldName]: sourceKey,
     };
     // deno-lint-ignore no-explicit-any
     let manager = (this._relatedModel as any).objects;

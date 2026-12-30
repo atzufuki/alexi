@@ -96,7 +96,13 @@ export {
 // Fields
 // ============================================================================
 
-export { Field, FieldValidationError } from "./fields/mod.ts";
+export {
+  CompositePrimaryKey,
+  Field,
+  FieldValidationError,
+  isCompositePrimaryKey,
+  serializePrimaryKeyValue,
+} from "./fields/mod.ts";
 export type {
   FieldOptions,
   ValidationResult,

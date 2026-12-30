@@ -41,7 +41,13 @@ import { InlineModelAdmin, StackedInline, TabularInline } from "./inline.ts";
 import { autodiscover, resetAutodiscover } from "./autodiscover.ts";
 
 export { AdminSite, register, site } from "./site.ts";
-export { ModelAdmin } from "./model_admin.ts";
+export {
+  coercePrimaryKey,
+  decodeCompositePk,
+  encodeCompositePk,
+  encodeObjectPk,
+  ModelAdmin,
+} from "./model_admin.ts";
 export type { AdminActionFn, PaginationResult } from "./model_admin.ts";
 export {
   InlineModelAdmin,
