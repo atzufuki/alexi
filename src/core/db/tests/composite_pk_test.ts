@@ -383,6 +383,173 @@ Deno.test("CompositePrimaryKey (DenoKV): full CRUD, lookups, refreshFromDb, vali
   }
 });
 
+Deno.test("CompositePrimaryKey: in-memory QuerySet pk filtering with custom dbColumn", async () => {
+  const backend = new DenoKVBackend({
+    name: "cpk_in_memory_dbcol_test",
+    path: ":memory:",
+  });
+  await backend.connect();
+
+  try {
+    const schema = backend.getMigrationSchemaEditor();
+    await schema.createTable(CpkObligation);
+    await schema.createTable(CpkObligationCompletion);
+
+    const ob1 = await CpkObligation.objects.using(backend).create({
+      name: "Monthly VAT",
+    });
+    const ob2 = await CpkObligation.objects.using(backend).create({
+      name: "Payroll Tax",
+    });
+
+    await CpkObligationCompletion.objects.using(backend).create({
+      obligation: ob1,
+      periodKey: "2026-01",
+      status: "done",
+    });
+    await CpkObligationCompletion.objects.using(backend).create({
+      obligation: ob1,
+      periodKey: "2026-02",
+      status: "pending",
+    });
+    await CpkObligationCompletion.objects.using(backend).create({
+      obligation: ob2,
+      periodKey: "2026-01",
+      status: "done",
+    });
+
+    // Fetch all rows once so subsequent filter()/exclude() run in memory
+    const fetched = await CpkObligationCompletion.objects.using(backend)
+      .orderBy("pk")
+      .fetch();
+    assertEquals(fetched.array().length, 3);
+
+    // filter({ pk: [...] }) matches despite periodKey having dbColumn: "period_key"
+    const exactMatch = fetched.filter({ pk: [ob1.id.get(), "2026-01"] });
+    assertEquals(exactMatch.array().map((r) => r.pk), [
+      [ob1.id.get(), "2026-01"],
+    ]);
+
+    // filter({ pk: [ModelInstance, ...] }) also matches in memory
+    const modelInstMatch = fetched.filter({ pk: [ob2, "2026-01"] });
+    assertEquals(modelInstMatch.array().map((r) => r.pk), [
+      [ob2.id.get(), "2026-01"],
+    ]);
+
+    // filter({ pk__in: [...] }) matches in memory
+    const inMatches = fetched.filter({
+      pk__in: [
+        [ob1.id.get(), "2026-01"],
+        [ob2.id.get(), "2026-01"],
+      ],
+    });
+    assertEquals(inMatches.array().map((r) => r.pk), [
+      [ob1.id.get(), "2026-01"],
+      [ob2.id.get(), "2026-01"],
+    ]);
+
+    // exclude({ pk: [...] }) excludes the matching row in memory
+    const excluded = fetched.exclude({ pk: [ob1.id.get(), "2026-02"] });
+    assertEquals(excluded.array().map((r) => r.pk), [
+      [ob1.id.get(), "2026-01"],
+      [ob2.id.get(), "2026-01"],
+    ]);
+
+    // Q expression with composite pk in memory
+    const qMatches = fetched.filter(
+      new Q({ pk: [ob1.id.get(), "2026-02"] }).or(
+        new Q({ pk: [ob2.id.get(), "2026-01"] }),
+      ),
+    );
+    assertEquals(qMatches.array().map((r) => r.pk), [
+      [ob1.id.get(), "2026-02"],
+      [ob2.id.get(), "2026-01"],
+    ]);
+  } finally {
+    await backend.disconnect();
+  }
+});
+
+Deno.test("CompositePrimaryKey (DenoKV): bulkInsert rejects in-batch and existing-row duplicates atomically", async () => {
+  const backend = new DenoKVBackend({
+    name: "cpk_denokv_bulkinsert_dup_test",
+    path: ":memory:",
+  });
+  await backend.connect();
+
+  try {
+    const schema = backend.getMigrationSchemaEditor();
+    await schema.createTable(CpkObligation);
+    await schema.createTable(CpkObligationCompletion);
+
+    const ob = await CpkObligation.objects.using(backend).create({
+      name: "Quarterly Report",
+    });
+
+    // Seed initial rows via bulkCreate
+    const initial = await CpkObligationCompletion.objects.using(backend)
+      .bulkCreate([
+        { pk: [ob.id.get(), "2026-01"], status: "original", notes: "keep me" },
+        { pk: [ob.id.get(), "2026-02"], status: "original", notes: "keep 2" },
+      ]);
+    assertEquals(initial.length, 2);
+
+    // 1. In-batch duplicate composite PK is rejected and writes nothing
+    await assertRejects(
+      () =>
+        CpkObligationCompletion.objects.using(backend).bulkCreate([
+          { pk: [ob.id.get(), "2026-03"], status: "batch-a" },
+          { pk: [ob.id.get(), "2026-03"], status: "batch-b" },
+        ]),
+      Error,
+      "Unique constraint violation",
+    );
+    assertEquals(
+      await backend.existsById(CpkObligationCompletion, [
+        ob.id.get(),
+        "2026-03",
+      ]),
+      false,
+    );
+
+    // 2. Duplicate against an existing row is rejected atomically:
+    //    - existing row is NOT overwritten
+    //    - other new rows in the same batch are NOT committed
+    await assertRejects(
+      () =>
+        CpkObligationCompletion.objects.using(backend).bulkCreate([
+          { pk: [ob.id.get(), "2026-04"], status: "should-rollback" },
+          {
+            pk: [ob.id.get(), "2026-01"],
+            status: "overwritten",
+            notes: "corrupted",
+          },
+        ]),
+      Error,
+      "Unique constraint violation",
+    );
+
+    const untouched = await CpkObligationCompletion.objects.using(backend).get({
+      pk: [ob.id.get(), "2026-01"],
+    });
+    assertEquals(untouched.status.get(), "original");
+    assertEquals(untouched.notes.get(), "keep me");
+    assertEquals(
+      await backend.existsById(CpkObligationCompletion, [
+        ob.id.get(),
+        "2026-04",
+      ]),
+      false,
+    );
+    assertEquals(
+      await CpkObligationCompletion.objects.using(backend).count(),
+      2,
+    );
+  } finally {
+    await backend.disconnect();
+  }
+});
+
 // ============================================================================
 // IndexedDB Full CRUD & Compound keyPath Schema Editor
 // ============================================================================

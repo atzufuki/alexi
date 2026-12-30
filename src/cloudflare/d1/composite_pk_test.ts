@@ -14,6 +14,7 @@ import {
   AutoField,
   CharField,
   CompositePrimaryKey,
+  Count,
   ForeignKey,
   IntegerField,
   Manager,
@@ -125,7 +126,10 @@ class D1Obligation extends Model {
 
 class D1ObligationCompletion extends Model {
   id = new CompositePrimaryKey("obligation", "periodKey");
-  obligation = new ForeignKey(D1Obligation, { onDelete: OnDelete.CASCADE });
+  obligation = new ForeignKey(D1Obligation, {
+    onDelete: OnDelete.CASCADE,
+    relatedName: "completions",
+  });
   periodKey = new CharField({ maxLength: 20, dbColumn: "period_key" });
   status = new CharField({ maxLength: 20, default: "done" });
   attempts = new IntegerField({ default: 1 });
@@ -236,6 +240,26 @@ Deno.test("Cloudflare D1 CompositePrimaryKey: DDL, CRUD, atomic() batch, and FK 
         "2026-01",
       ]),
       false,
+    );
+
+    // Reverse-FK annotate() on parent pointing to composite-PK child model
+    // Remaining completions for `ob`: 2026-02, 2026-03, 2026-04 (3 rows)
+    const obEmpty = await D1Obligation.objects.using(backend).create({
+      name: "D1 Empty Obligation",
+    });
+    const annotatedParents = await D1Obligation.objects.using(backend)
+      .annotate({ completionCount: Count("completions") })
+      .orderBy("id")
+      .fetch();
+    assertEquals(
+      annotatedParents.array().map((o) => ({
+        id: o.id.get(),
+        count: (o as unknown as Record<string, unknown>).completionCount,
+      })),
+      [
+        { id: ob.id.get(), count: 3 },
+        { id: obEmpty.id.get(), count: 0 },
+      ],
     );
   } finally {
     await backend.disconnect();

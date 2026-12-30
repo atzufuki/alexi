@@ -37,7 +37,10 @@ class PgObligation extends Model {
 
 class PgObligationCompletion extends Model {
   id = new CompositePrimaryKey("obligation", "periodKey");
-  obligation = new ForeignKey(PgObligation, { onDelete: OnDelete.CASCADE });
+  obligation = new ForeignKey(PgObligation, {
+    onDelete: OnDelete.CASCADE,
+    relatedName: "completions",
+  });
   periodKey = new CharField({ maxLength: 20, dbColumn: "period_key" });
   status = new CharField({ maxLength: 20, default: "done" });
   externalCode = new CharField({ maxLength: 50, unique: true, null: true });
@@ -176,5 +179,26 @@ Deno.test("PostgresQueryBuilder: composite PK UPDATE, DELETE, GROUP BY, reversed
   assertStringIncludes(
     aggCompiled.sql!,
     'ORDER BY "obligation_id" DESC, "period_key" DESC',
+  );
+
+  // Reverse-FK annotate() on parent pointing to composite-PK child model uses
+  // a concrete PK column instead of the virtual CompositePrimaryKey name "id"
+  new PgObligationCompletion(); // ensure reverse relation is registered
+  const revAnnotateQs = PgObligation.objects.annotate({
+    completionCount: Count("completions"),
+  });
+  const revCompiled = new PostgresQueryBuilder(revAnnotateQs.state)
+    .buildSelect();
+  assertStringIncludes(
+    revCompiled.sql!,
+    'COUNT("pg_cpk_obligations_completions"."obligation_id") AS "completionCount"',
+  );
+  assertStringIncludes(
+    revCompiled.sql!,
+    'LEFT JOIN "public"."pg_cpk_obligation_completions" AS "pg_cpk_obligations_completions" ON "pg_cpk_obligations_completions"."obligation_id" = "public"."pg_cpk_obligations"."id"',
+  );
+  assertEquals(
+    revCompiled.sql!.includes('"pg_cpk_obligations_completions"."id"'),
+    false,
   );
 });

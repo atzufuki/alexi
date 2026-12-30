@@ -37,6 +37,7 @@ import {
   type ParsedOrdering,
   type QueryState,
 } from "./types.ts";
+import { Field } from "../fields/field.ts";
 import { ForeignKey, ManyToManyField } from "../fields/relations.ts";
 import { CompositePrimaryKey } from "../fields/composite_pk.ts";
 import { FileField } from "../fields/types.ts";
@@ -769,9 +770,10 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
    * Get the value of a field from a model instance
    * Supports nested field access (e.g., "author__name")
    *
-   * Handles both the field name form ("author") and the column name form
-   * ("author_id") so that in-memory filtering after `.fetch()` works correctly
-   * for ForeignKey fields regardless of which form was stored in the filter.
+   * Handles both the field name form ("author", "periodKey") and the column
+   * name form ("author_id", "period_key") so that in-memory filtering after
+   * `.fetch()` works correctly for ForeignKey fields and regular fields with
+   * custom `dbColumn` names regardless of which form was stored in the filter.
    */
   private _getFieldValue(item: T, fieldPath: string): unknown {
     const parts = fieldPath.split("__");
@@ -790,17 +792,29 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
         current = current[part];
       } else {
         // `part` was not found directly — it may be the column name of a FK
-        // (e.g. "author_id").  Walk the object's fields looking for a
-        // ForeignKey whose getColumnName() matches `part`.
+        // (e.g. "author_id") or a regular Field with a custom `dbColumn`
+        // (e.g. "period_key"). Walk the object's fields looking for a concrete
+        // column field whose getColumnName() matches `part`.
         let resolved = false;
         if (typeof current === "object") {
-          for (const key of Object.keys(current)) {
-            const fieldObj = current[key];
+          const fieldValues = typeof current.getFields === "function"
+            ? Object.values(current.getFields() as Record<string, unknown>)
+            : Object.values(current as Record<string, unknown>);
+          for (const fieldObj of fieldValues) {
             if (
               fieldObj instanceof ForeignKey &&
               fieldObj.getColumnName() === part
             ) {
               current = fieldObj.id;
+              resolved = true;
+              break;
+            }
+            if (
+              fieldObj instanceof Field &&
+              fieldObj.contributesToColumns() &&
+              fieldObj.getColumnName() === part
+            ) {
+              current = fieldObj.get();
               resolved = true;
               break;
             }

@@ -187,6 +187,27 @@ Deno.test("SQLite CompositePrimaryKey: full CRUD, lookups, ordering, reverse/las
       .fetch();
     assertEquals(annotated.array().length, 3);
 
+    // Reverse-FK annotate() on parent pointing to composite-PK child model
+    // (including a parent with 0 children to verify LEFT JOIN counts 0, not 1)
+    const ob3 = await SqliteObligation.objects.using(backend).create({
+      title: "Q3 Filing",
+    });
+    const annotatedParents = await SqliteObligation.objects.using(backend)
+      .annotate({ completionCount: Count("completions") })
+      .orderBy("id")
+      .fetch();
+    assertEquals(
+      annotatedParents.array().map((o) => ({
+        id: o.id.get(),
+        count: (o as unknown as Record<string, unknown>).completionCount,
+      })),
+      [
+        { id: ob1.id.get(), count: 2 },
+        { id: ob2.id.get(), count: 1 },
+        { id: ob3.id.get(), count: 0 },
+      ],
+    );
+
     // Q OR lookup
     const qRes = await SqliteObligationCompletion.objects.using(backend)
       .filter(

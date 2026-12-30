@@ -868,8 +868,14 @@ export class DenoKVBackend extends DatabaseBackend {
   ): Promise<Record<string, unknown>[]> {
     this.ensureConnected();
 
+    if (instances.length === 0) {
+      return [];
+    }
+
     const results: Record<string, unknown>[] = [];
     const atomic = this._kv!.atomic();
+    const seenCompositeKeys = new Set<string>();
+    let hasComposite = false;
 
     for (const instance of instances) {
       const tableName = instance.getTableName();
@@ -879,6 +885,7 @@ export class DenoKVBackend extends DatabaseBackend {
 
       let key: Deno.KvKey;
       if (isComposite) {
+        hasComposite = true;
         const pkVals = pkCols.map((c) => data[c]);
         if (pkVals.some((v) => v === null || v === undefined)) {
           throw new Error(
@@ -888,6 +895,20 @@ export class DenoKVBackend extends DatabaseBackend {
           );
         }
         key = this._buildKvKey(tableName, pkVals);
+        const dedupeKey = key
+          .map((part) =>
+            typeof part === "bigint" ? `b:${part}` : JSON.stringify(part)
+          )
+          .join("\0");
+        if (seenCompositeKeys.has(dedupeKey)) {
+          throw new Error(
+            `Unique constraint violation: duplicate composite primary key (${
+              pkCols.join(", ")
+            }) in bulkInsert for ${tableName}`,
+          );
+        }
+        seenCompositeKeys.add(dedupeKey);
+        atomic.check({ key, versionstamp: null });
       } else {
         const pkCol = pkCols[0];
         // Generate ID if not provided
@@ -903,6 +924,11 @@ export class DenoKVBackend extends DatabaseBackend {
 
     const result = await atomic.commit();
     if (!result || !result.ok) {
+      if (hasComposite) {
+        throw new Error(
+          "Unique constraint violation: composite primary key already exists during bulkInsert",
+        );
+      }
       throw new Error("DenoKV bulk insert failed");
     }
 

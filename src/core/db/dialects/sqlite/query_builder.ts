@@ -307,9 +307,12 @@ export class SQLiteQueryBuilder<T extends Model> {
         if (relatedModel && !isLast) {
           const relatedTable = this.getRelatedTableName(relatedModel);
           const joinAlias = `${currentAlias}_${part}`;
-          const relatedPkCol = new relatedModel()
-            .getPrimaryKeyField()
-            ?.getColumnName() ?? "id";
+          const relatedInst = new relatedModel();
+          const relatedPkCol = (typeof field.options.toField === "string"
+            ? relatedInst.getFields()[field.options.toField]?.getColumnName()
+            : undefined) ??
+            relatedInst.getPrimaryKeyFields()[0]?.getColumnName() ??
+            "id";
           this.addJoin({
             alias: joinAlias,
             sql: `LEFT JOIN ${this.quote(relatedTable)} AS ${
@@ -392,10 +395,14 @@ export class SQLiteQueryBuilder<T extends Model> {
           const childTable = this.getRelatedTableName(childModel);
           const fkField = childInst.getFields()[reverseFk.fieldName];
           const fkCol = fkField?.getColumnName() ?? `${reverseFk.fieldName}_id`;
-          const parentPkCol = instance.getPrimaryKeyField()?.getColumnName() ??
+          const parentPkCol = (fkField instanceof ForeignKey &&
+              typeof fkField.options.toField === "string"
+            ? instance.getFields()[fkField.options.toField]?.getColumnName()
+            : undefined) ??
+            instance.getPrimaryKeyFields()[0]?.getColumnName() ??
             "id";
-          const childPkCol = childInst.getPrimaryKeyField()?.getColumnName() ??
-            "id";
+          const childPkCol = childInst.getPrimaryKeyFields()[0]
+            ?.getColumnName() ?? "id";
           const joinAlias = `${currentAlias}_${part}`;
 
           this.addJoin({
