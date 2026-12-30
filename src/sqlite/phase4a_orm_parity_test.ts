@@ -19,7 +19,12 @@
  * @module
  */
 
-import { assertEquals, assertExists, assertRejects } from "jsr:@std/assert";
+import {
+  assertEquals,
+  assertExists,
+  assertRejects,
+  assertStringIncludes,
+} from "jsr:@std/assert";
 import {
   atomic,
   AutoField,
@@ -1185,5 +1190,75 @@ Deno.test("Phase 4a: backend-agnostic cleanup() drops deprecated table & column 
       await schemaEditor.columnExists("p4_cleanup_items", depColName),
       false,
     );
+  });
+});
+
+Deno.test("Descending and mixed-direction indexes in ModelMeta.indexes and SQLiteSchemaEditor.createIndex", async () => {
+  class DescEntry extends Model {
+    id = new AutoField({ primaryKey: true });
+    author = new ForeignKey<P4Author>(P4Author, {
+      onDelete: OnDelete.CASCADE,
+    });
+    account = new CharField({ maxLength: 64 });
+    documentDate = new CharField({ maxLength: 32, dbColumn: "document_date" });
+    createdAt = new CharField({ maxLength: 32, dbColumn: "created_at" });
+
+    static objects = new Manager(DescEntry);
+    static override meta = {
+      dbTable: "desc_entries",
+      indexes: [
+        { fields: ["-createdAt"] },
+        { fields: ["account", "-documentDate"], name: "idx_desc_acct_doc" },
+        { fields: ["-author"] },
+      ],
+    };
+  }
+
+  await withSQLite(async (backend) => {
+    const schema = backend.getSchemaEditor();
+    await schema.createTable(P4Author);
+    await schema.createTable(DescEntry);
+
+    const rows = await backend.executeRaw<{ name: string; sql: string }>(
+      `SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'desc_entries' AND sql IS NOT NULL`,
+    );
+    const byName = new Map(rows.map((r) => [r.name, r.sql]));
+
+    assertStringIncludes(
+      byName.get("idx_desc_entries_created_at_desc") ?? "",
+      '("created_at" DESC)',
+    );
+    assertStringIncludes(
+      byName.get("idx_desc_acct_doc") ?? "",
+      '("account", "document_date" DESC)',
+    );
+    assertStringIncludes(
+      byName.get("idx_desc_entries_author_id_desc") ?? "",
+      '("author_id" DESC)',
+    );
+
+    // Verify SQLite actually recorded column sort directions in PRAGMA index_xinfo
+    const xinfo = await backend.executeRaw<
+      { name: string | null; desc: number; key: number }
+    >(`PRAGMA index_xinfo("idx_desc_acct_doc")`);
+    const keyCols = xinfo.filter((c) => c.key === 1);
+    assertEquals(
+      keyCols.map((c) => ({ name: c.name, desc: c.desc })),
+      [
+        { name: "account", desc: 0 },
+        { name: "document_date", desc: 1 },
+      ],
+    );
+
+    // Direct createIndex() with descending + partial WHERE clause
+    await schema.createIndex(DescEntry, ["-document_date"], {
+      where: `"account" <> ''`,
+    });
+    const directRows = await backend.executeRaw<{ name: string; sql: string }>(
+      `SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_desc_entries_document_date_desc'`,
+    );
+    assertEquals(directRows.length, 1);
+    assertStringIncludes(directRows[0].sql, '("document_date" DESC)');
+    assertStringIncludes(directRows[0].sql, `WHERE "account" <> ''`);
   });
 });

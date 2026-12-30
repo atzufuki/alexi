@@ -26,10 +26,12 @@ import type {
   IDBObjectStoreLike,
   IndexedDBBackendLike,
 } from "../../backends/indexeddb/idb_types.ts";
-import type {
-  CreateIndexOptions,
-  IBackendSchemaEditor,
-  SQLStatement,
+import {
+  type CreateIndexOptions,
+  defaultIndexName,
+  type IBackendSchemaEditor,
+  parseIndexField,
+  type SQLStatement,
 } from "../schema_editor.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -148,9 +150,10 @@ export class IndexedDBSchemaEditor
 
         for (const idx of missingIndexes) {
           if (!store.indexNames.contains(idx.name)) {
-            const indexKeyPath = idx.columns.length === 1
-              ? idx.columns[0]
-              : idx.columns;
+            const keyPathCols = idx.columns.map((c) => parseIndexField(c).name);
+            const indexKeyPath = keyPathCols.length === 1
+              ? keyPathCols[0]
+              : keyPathCols;
             store.createIndex(idx.name, indexKeyPath, { unique: idx.unique });
           }
         }
@@ -518,7 +521,7 @@ export class IndexedDBSchemaEditor
     const tableName = typeof modelOrTable === "string"
       ? modelOrTable
       : this._getTableName(modelOrTable);
-    const indexName = options?.name ?? `idx_${tableName}_${columns.join("_")}`;
+    const indexName = options?.name ?? defaultIndexName(tableName, columns);
     const unique = options?.unique ?? false;
 
     this._log(
@@ -539,7 +542,8 @@ export class IndexedDBSchemaEditor
       return;
     }
 
-    const keyPath = columns.length === 1 ? columns[0] : columns;
+    const keyPathCols = columns.map((c) => parseIndexField(c).name);
+    const keyPath = keyPathCols.length === 1 ? keyPathCols[0] : keyPathCols;
 
     await this._backend.runSchemaUpgrade((_db, tx) => {
       const store = tx.objectStore(tableName);
@@ -850,10 +854,14 @@ export class IndexedDBSchemaEditor
     if (meta?.indexes) {
       for (const idx of meta.indexes) {
         const cols = idx.fields.map((f) => {
-          const field = fields[f];
-          return (field ? this._resolveFieldColumnName(f, field) : null) ?? f;
+          const { name, descending } = parseIndexField(f);
+          const field = fields[name];
+          const col =
+            (field ? this._resolveFieldColumnName(name, field) : null) ??
+              name;
+          return descending ? `-${col}` : col;
         });
-        const name = idx.name ?? `idx_${tableName}_${cols.join("_")}`;
+        const name = idx.name ?? defaultIndexName(tableName, cols);
         addPlanned(name, cols, Boolean(idx.unique));
       }
     }

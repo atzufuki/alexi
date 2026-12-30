@@ -114,7 +114,12 @@ export interface ModelOperationOptions {
  * Index definition for model metadata
  */
 export interface IndexDefinition {
-  /** Fields to include in the index */
+  /**
+   * Fields to include in the index.
+   *
+   * Prefix a field name with `"-"` for a descending index column
+   * (e.g., `["account", "-document_date"]`).
+   */
   fields: string[];
   /** Index name (auto-generated if not provided) */
   name?: string;

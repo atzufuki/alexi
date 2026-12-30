@@ -339,9 +339,9 @@ export function generateMigrationFile(
  * 1. `create_model` — referenced models before referencing models
  * 2. `add_field` — columns added before indexes reference them
  * 3. `alter_field`
- * 4. `add_index` — after models and columns exist
- * 5. `alter_unique_together` — after added columns exist and before removed columns are dropped
- * 6. `remove_index` — before indexed columns or tables are removed
+ * 4. `remove_index` — before `add_index` (so same-name replacements recreate cleanly) and before columns/tables are removed
+ * 5. `add_index` — after models and columns exist
+ * 6. `alter_unique_together` — after added columns exist and before removed columns are dropped
  * 7. `remove_field`
  * 8. `delete_model` — reverse topological order (referencing before referenced)
  * 9. Other changes (`rename_model`, `rename_field`)
@@ -408,9 +408,9 @@ export function orderChangesTopologically(
     ...orderedCreates,
     ...addFields,
     ...alterFields,
+    ...removeIndexes,
     ...addIndexes,
     ...alterUniqueTogethers,
-    ...removeIndexes,
     ...removeFields,
     ...orderedDeletes,
     ...others,

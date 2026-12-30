@@ -1030,4 +1030,78 @@ Deno.test("D1SchemaEditor & MigrationExecutor", async (t) => {
       }
     },
   );
+
+  await t.step(
+    "D1SchemaEditor emits DESC for descending and mixed-direction indexes",
+    async () => {
+      class D1DescEntry extends Model {
+        id = new AutoField({ primaryKey: true });
+        account = new CharField({ maxLength: 64 });
+        documentDate = new CharField({
+          maxLength: 32,
+          dbColumn: "document_date",
+        });
+        createdAt = new CharField({ maxLength: 32, dbColumn: "created_at" });
+
+        static objects = new Manager(D1DescEntry);
+        static override meta = {
+          dbTable: "d1_desc_entries",
+          indexes: [
+            { fields: ["-createdAt"] },
+            { fields: ["account", "-documentDate"], name: "idx_d1_acct_doc" },
+          ],
+        };
+      }
+
+      const d1 = new MockD1DB();
+      try {
+        const dryEditor = new D1SchemaEditor(d1, { dryRun: true });
+        await dryEditor.createTable(D1DescEntry);
+        await dryEditor.createIndex(D1DescEntry, ["-account"], {
+          unique: true,
+        });
+        const drySql = dryEditor.getGeneratedSQL().map((s) => s.sql);
+        assertEquals(
+          drySql.some((s) =>
+            s.includes(
+              'CREATE INDEX IF NOT EXISTS "idx_d1_desc_entries_created_at_desc" ON "d1_desc_entries" ("created_at" DESC)',
+            )
+          ),
+          true,
+        );
+        assertEquals(
+          drySql.some((s) =>
+            s.includes(
+              'CREATE INDEX IF NOT EXISTS "idx_d1_acct_doc" ON "d1_desc_entries" ("account", "document_date" DESC)',
+            )
+          ),
+          true,
+        );
+        assertEquals(
+          drySql.some((s) =>
+            s.includes(
+              'CREATE UNIQUE INDEX IF NOT EXISTS "idx_d1_desc_entries_account_desc" ON "d1_desc_entries" ("account" DESC)',
+            )
+          ),
+          true,
+        );
+
+        const liveEditor = new D1SchemaEditor(d1);
+        await liveEditor.createTable(D1DescEntry);
+        const info = await d1.prepare(`PRAGMA index_xinfo("idx_d1_acct_doc")`)
+          .all<{ name: string | null; desc: number; key: number }>();
+        assertEquals(
+          info.results
+            .filter((c) => c.key === 1)
+            .map((c) => ({ name: c.name, desc: c.desc })),
+          [
+            { name: "account", desc: 0 },
+            { name: "document_date", desc: 1 },
+          ],
+        );
+      } finally {
+        d1.close();
+      }
+    },
+  );
 });

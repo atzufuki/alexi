@@ -45,7 +45,11 @@ export {
 } from "./migration.ts";
 export type { MigrationDependency, MigrationOptions } from "./migration.ts";
 
-export { MigrationSchemaEditor } from "./schema_editor.ts";
+export {
+  defaultIndexName,
+  MigrationSchemaEditor,
+  parseIndexField,
+} from "./schema_editor.ts";
 export type {
   AlterFieldOptions,
   AlterUniqueTogetherOptions,
