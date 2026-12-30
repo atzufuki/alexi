@@ -22,7 +22,7 @@ import {
   type ModelAdmin,
   normalizeQueryset,
 } from "../model_admin.ts";
-import type { DatabaseBackend } from "../../db/mod.ts";
+import type { DatabaseBackend, Model } from "../../db/mod.ts";
 import { getModelFields, getModelMeta } from "../introspection.ts";
 import {
   buildNavItems,
@@ -379,7 +379,10 @@ export async function renderChangeList(
     : fields.slice(0, 6).map((f) => f.name);
 
   // --- Load data via wired ModelAdmin queryset pipeline ---
-  let allData: Record<string, unknown>[] = [];
+  let loadedRows: Array<{
+    row: Model | Record<string, unknown>;
+    item: Record<string, unknown>;
+  }> = [];
   let totalCount = 0;
   let currentPage = requestedPage;
   let totalPages = 1;
@@ -407,13 +410,13 @@ export async function renderChangeList(
     currentPage = pageResult.currentPage;
     totalPages = pageResult.totalPages;
 
-    allData = pageResult.objects.map((row) => {
-      const obj: Record<string, unknown> = {};
+    loadedRows = pageResult.objects.map((row) => {
+      const item: Record<string, unknown> = {};
       const r = row as unknown as Record<string, unknown>;
       for (const f of fields) {
-        obj[f.name] = safeGetFieldValue(r[f.name]);
+        item[f.name] = safeGetFieldValue(r[f.name]);
       }
-      return obj;
+      return { row, item };
     });
   } catch (err) {
     console.error(`[Admin] Failed to load ${modelName} list:`, err);
@@ -443,10 +446,11 @@ export async function renderChangeList(
 
   // --- Build table rows ---
   const emptyDisplay = modelAdmin.emptyValueDisplay ?? "-";
-  const rows = allData.map((item) => {
+  const rows = loadedRows.map(({ row, item }) => {
     const id = meta.isCompositePrimaryKey
-      ? encodeObjectPk(modelAdmin.model, item)
-      : String(item[pkFieldName] ?? item.id ?? item[fields[0]?.name] ?? "");
+      ? encodeObjectPk(modelAdmin.model, row)
+      : (encodeObjectPk(modelAdmin.model, row) ||
+        String(item[pkFieldName] ?? item.id ?? item[fields[0]?.name] ?? ""));
     const changeUrl = modelAdmin.getDetailUrl(id);
 
     const cells = listDisplay.map((fieldName) => ({

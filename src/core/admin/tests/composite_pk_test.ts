@@ -301,3 +301,113 @@ Deno.test("Admin CompositePrimaryKey: changelist, add, edit (readonly PK), delet
     await backend.disconnect();
   }
 });
+
+Deno.test("Admin CompositePrimaryKey: changelist encodes loaded toField ForeignKey component using stored FK value", async () => {
+  class AdminToFieldOrg extends Model {
+    id = new AutoField({ primaryKey: true });
+    orgCode = new CharField({
+      maxLength: 32,
+      unique: true,
+      dbColumn: "org_code",
+    });
+    name = new CharField({ maxLength: 100 });
+
+    static objects = new Manager(AdminToFieldOrg);
+    static override meta = {
+      dbTable: "admin_cpk_tofield_orgs",
+      verboseName: "Org",
+      verboseNamePlural: "Orgs",
+    };
+  }
+
+  class AdminToFieldQuota extends Model {
+    id = new CompositePrimaryKey("org", "periodKey");
+    org = new ForeignKey(AdminToFieldOrg, {
+      toField: "orgCode",
+      onDelete: OnDelete.CASCADE,
+    });
+    periodKey = new CharField({ maxLength: 32, dbColumn: "period_key" });
+    limit = new CharField({ maxLength: 32, default: "100" });
+
+    static objects = new Manager(AdminToFieldQuota);
+    static override meta = {
+      dbTable: "admin_cpk_tofield_quotas",
+      verboseName: "Quota",
+      verboseNamePlural: "Quotas",
+    };
+  }
+
+  class AdminToFieldQuotaAdmin extends ModelAdmin {
+    override listDisplay = ["org", "periodKey", "limit"];
+  }
+
+  const backend = new DenoKVBackend({
+    name: "admin_cpk_tofield_changelist_test",
+    path: ":memory:",
+  });
+  await backend.connect();
+  configureSettings({ SECRET_KEY: TEST_SECRET, DEBUG: true });
+  await setup({ DATABASES: { default: backend } });
+
+  try {
+    const site = new AdminSite({ urlPrefix: "/admin" });
+    site.register(AdminToFieldQuota, AdminToFieldQuotaAdmin);
+
+    const org = await AdminToFieldOrg.objects.using(backend).create({
+      orgCode: "ACME-EU",
+      name: "Acme Europe",
+    });
+    const orgAutoId = org.id.get()!;
+
+    await AdminToFieldQuota.objects.using(backend).create({
+      org,
+      periodKey: "2026-Q2",
+      limit: "250",
+    });
+
+    // renderChangeList eagerly loads `org` via selectRelated("org").
+    // The encoded composite PK must use the stored toField value ("ACME-EU"),
+    // NOT related.pk (numeric orgAutoId).
+    const listRes = await renderChangeList(
+      {
+        request: makeGet("/admin/admintofieldquota/"),
+        params: {},
+        adminSite: site,
+        backend,
+        settings: { SECRET_KEY: TEST_SECRET },
+      },
+      "admintofieldquota",
+    );
+    assertEquals(listRes.status, 200);
+    const listHtml = await listRes.text();
+    assertStringIncludes(
+      listHtml,
+      "/admin/admintofieldquota/ACME-EU,2026-Q2/",
+    );
+    assertStringIncludes(listHtml, 'value="ACME-EU,2026-Q2"');
+    assertEquals(
+      listHtml.includes(`/admin/admintofieldquota/${orgAutoId},2026-Q2/`),
+      false,
+    );
+
+    // Following the encoded changelist link resolves the record cleanly
+    const changeGet = await renderChangeForm(
+      {
+        request: makeGet("/admin/admintofieldquota/ACME-EU,2026-Q2/"),
+        params: { id: "ACME-EU,2026-Q2" },
+        adminSite: site,
+        backend,
+        settings: { SECRET_KEY: TEST_SECRET },
+      },
+      "admintofieldquota",
+      "ACME-EU,2026-Q2",
+    );
+    assertEquals(changeGet.status, 200);
+    const changeHtml = await changeGet.text();
+    assertStringIncludes(changeHtml, "250");
+  } finally {
+    await reset();
+    resetSettings();
+    await backend.disconnect();
+  }
+});

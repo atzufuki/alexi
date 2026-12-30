@@ -20,6 +20,7 @@ import {
   AutoField,
   CharField,
   CompositePrimaryKey,
+  Count,
   ForeignKey,
   IntegerField,
   isCompositePrimaryKey,
@@ -30,6 +31,7 @@ import {
   OneToOneField,
   Q,
   serializePrimaryKeyValue,
+  Sum,
   ValidationError,
 } from "../mod.ts";
 import { DenoKVBackend } from "../backends/denokv/mod.ts";
@@ -684,6 +686,264 @@ Deno.test("CompositePrimaryKey (DenoKV): toField selectRelated resolves custom d
     );
   } finally {
     await backend.disconnect();
+  }
+});
+
+Deno.test("CompositePrimaryKey (DenoKV & IndexedDB): NoSQL nested FK filters with toField + dbColumn and DenoKV reverse-FK annotations", async () => {
+  class CpkNoSqlTarget extends Model {
+    id = new CompositePrimaryKey("tenantId", "periodKey");
+    tenantId = new IntegerField({ dbColumn: "tenant_id" });
+    periodKey = new CharField({ maxLength: 20, dbColumn: "period_key" });
+    externalCode = new CharField({
+      maxLength: 40,
+      unique: true,
+      dbColumn: "external_code",
+    });
+
+    static objects = new Manager(CpkNoSqlTarget);
+    static override meta = { dbTable: "cpk_nosql_targets" };
+  }
+
+  class CpkNoSqlRef extends Model {
+    id = new AutoField({ primaryKey: true });
+    target = new ForeignKey(CpkNoSqlTarget, {
+      toField: "externalCode",
+      relatedName: "refs",
+      onDelete: OnDelete.CASCADE,
+    });
+    label = new CharField({ maxLength: 50 });
+    weight = new IntegerField({ dbColumn: "ref_weight", default: 1 });
+
+    static objects = new Manager(CpkNoSqlRef);
+    static override meta = { dbTable: "cpk_nosql_refs" };
+  }
+
+  class CpkNoSqlLeaf extends Model {
+    id = new AutoField({ primaryKey: true });
+    ref = new ForeignKey(CpkNoSqlRef, {
+      onDelete: OnDelete.CASCADE,
+    });
+    tag = new CharField({ maxLength: 50 });
+
+    static objects = new Manager(CpkNoSqlLeaf);
+    static override meta = { dbTable: "cpk_nosql_leaves" };
+  }
+
+  class CpkNoSqlInvalidRef extends Model {
+    id = new AutoField({ primaryKey: true });
+    target = new ForeignKey(CpkNoSqlTarget, {
+      onDelete: OnDelete.CASCADE,
+    });
+
+    static objects = new Manager(CpkNoSqlInvalidRef);
+    static override meta = { dbTable: "cpk_nosql_invalid_refs" };
+  }
+
+  // --- 1. DenoKV: nested FK filters (1-hop & 2-hop, toField + custom dbColumn) + reverse-FK annotations ---
+  const kvBackend = new DenoKVBackend({
+    name: "cpk_denokv_tofield_nested_annotate_test",
+    path: ":memory:",
+  });
+  await kvBackend.connect();
+
+  try {
+    const t1 = await CpkNoSqlTarget.objects.using(kvBackend).create({
+      tenantId: 1,
+      periodKey: "2026-05",
+      externalCode: "EXT-A",
+    });
+    const t2 = await CpkNoSqlTarget.objects.using(kvBackend).create({
+      tenantId: 2,
+      periodKey: "2026-06",
+      externalCode: "EXT-B",
+    });
+    await CpkNoSqlTarget.objects.using(kvBackend).create({
+      tenantId: 3,
+      periodKey: "2026-07",
+      externalCode: "EXT-C",
+    });
+
+    const r1 = await CpkNoSqlRef.objects.using(kvBackend).create({
+      target: t1,
+      label: "ref-a1",
+      weight: 10,
+    });
+    await CpkNoSqlRef.objects.using(kvBackend).create({
+      target: t1,
+      label: "ref-a2",
+      weight: 5,
+    });
+    const r3 = await CpkNoSqlRef.objects.using(kvBackend).create({
+      target: t2,
+      label: "ref-b1",
+      weight: 7,
+    });
+
+    await CpkNoSqlLeaf.objects.using(kvBackend).create({
+      ref: r1,
+      tag: "leaf-a1",
+    });
+    await CpkNoSqlLeaf.objects.using(kvBackend).create({
+      ref: r3,
+      tag: "leaf-b1",
+    });
+
+    // Single-hop nested filter through toField + custom dbColumn ("period_key")
+    const refsForMay = await CpkNoSqlRef.objects.using(kvBackend)
+      .filter({ target__periodKey: "2026-05" })
+      .orderBy("label")
+      .fetch();
+    assertEquals(
+      refsForMay.array().map((r) => r.label.get()),
+      ["ref-a1", "ref-a2"],
+    );
+
+    // Count with nested filter through toField + custom dbColumn ("tenant_id")
+    assertEquals(
+      await CpkNoSqlRef.objects.using(kvBackend)
+        .filter({ target__tenantId: 2 })
+        .count(),
+      1,
+    );
+
+    // Multi-hop nested filter (exercises fetchIdsMatchingFilters + toField + dbColumn)
+    const leavesForJune = await CpkNoSqlLeaf.objects.using(kvBackend)
+      .filter({ ref__target__periodKey: "2026-06" })
+      .fetch();
+    assertEquals(
+      leavesForJune.array().map((l) => l.tag.get()),
+      ["leaf-b1"],
+    );
+
+    // Compound Q with nested toField filter
+    const qRefs = await CpkNoSqlRef.objects.using(kvBackend)
+      .filter(
+        new Q({ target__periodKey: "2026-05" }).or(
+          new Q({ target__externalCode: "EXT-B" }),
+        ),
+      )
+      .fetch();
+    assertEquals(qRefs.array().length, 3);
+
+    // Reverse-FK annotations on composite-PK parent over toField ("external_code")
+    // including custom dbColumn ("ref_weight") and a parent with 0 children
+    const annotated = await CpkNoSqlTarget.objects.using(kvBackend)
+      .annotate({
+        refCount: Count("refs"),
+        totalWeight: Sum("refs__weight"),
+      })
+      .orderBy("pk")
+      .fetch();
+    assertEquals(
+      annotated.array().map((t) => ({
+        code: t.externalCode.get(),
+        refCount: (t as unknown as Record<string, unknown>).refCount,
+        totalWeight: (t as unknown as Record<string, unknown>).totalWeight,
+      })),
+      [
+        { code: "EXT-A", refCount: 2, totalWeight: 15 },
+        { code: "EXT-B", refCount: 1, totalWeight: 7 },
+        { code: "EXT-C", refCount: 0, totalWeight: null },
+      ],
+    );
+
+    // Invalid composite-PK FK without toField fails clearly in nested filters
+    await assertRejects(
+      () =>
+        CpkNoSqlInvalidRef.objects.using(kvBackend)
+          .filter({ target__periodKey: "2026-05" })
+          .fetch(),
+      Error,
+      "toField",
+    );
+  } finally {
+    await kvBackend.disconnect();
+  }
+
+  // --- 2. IndexedDB: nested FK filters (1-hop & 2-hop, toField + custom dbColumn) ---
+  const idbBackend = new IndexedDBBackend({
+    name: `cpk_idb_tofield_nested_${Date.now()}_${Math.random()}`,
+    version: 1,
+  });
+  await idbBackend.connect();
+
+  try {
+    const schema = idbBackend.getMigrationSchemaEditor();
+    await schema.createTable(CpkNoSqlTarget);
+    await schema.createTable(CpkNoSqlRef);
+    await schema.createTable(CpkNoSqlLeaf);
+
+    const t1 = await CpkNoSqlTarget.objects.using(idbBackend).create({
+      tenantId: 10,
+      periodKey: "2026-Q1",
+      externalCode: "IDB-1",
+    });
+    const t2 = await CpkNoSqlTarget.objects.using(idbBackend).create({
+      tenantId: 20,
+      periodKey: "2026-Q2",
+      externalCode: "IDB-2",
+    });
+
+    const r1 = await CpkNoSqlRef.objects.using(idbBackend).create({
+      target: t1,
+      label: "idb-ref-1",
+      weight: 4,
+    });
+    const r2 = await CpkNoSqlRef.objects.using(idbBackend).create({
+      target: t2,
+      label: "idb-ref-2",
+      weight: 8,
+    });
+
+    await CpkNoSqlLeaf.objects.using(idbBackend).create({
+      ref: r1,
+      tag: "idb-leaf-1",
+    });
+    await CpkNoSqlLeaf.objects.using(idbBackend).create({
+      ref: r2,
+      tag: "idb-leaf-2",
+    });
+
+    const idbSingleHop = await CpkNoSqlRef.objects.using(idbBackend)
+      .filter({ target__periodKey: "2026-Q1" })
+      .fetch();
+    assertEquals(
+      idbSingleHop.array().map((r) => r.label.get()),
+      ["idb-ref-1"],
+    );
+
+    const idbMultiHop = await CpkNoSqlLeaf.objects.using(idbBackend)
+      .filter({ ref__target__periodKey: "2026-Q2" })
+      .fetch();
+    assertEquals(
+      idbMultiHop.array().map((l) => l.tag.get()),
+      ["idb-leaf-2"],
+    );
+
+    // Non-matching nested filter returns empty; negated returns all rows
+    assertEquals(
+      await CpkNoSqlRef.objects.using(idbBackend)
+        .filter({ target__periodKey: "2099-Q9" })
+        .count(),
+      0,
+    );
+    assertEquals(
+      await CpkNoSqlRef.objects.using(idbBackend)
+        .exclude({ target__periodKey: "2099-Q9" })
+        .count(),
+      2,
+    );
+
+    await assertRejects(
+      () =>
+        CpkNoSqlInvalidRef.objects.using(idbBackend)
+          .filter({ target__periodKey: "2026-Q1" })
+          .fetch(),
+      Error,
+      "toField",
+    );
+  } finally {
+    await idbBackend.disconnect();
   }
 });
 

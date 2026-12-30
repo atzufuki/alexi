@@ -88,7 +88,7 @@ declare namespace Deno {
 }
 
 import { type Model, ModelRegistry } from "../../models/model.ts";
-import { ManyToManyField } from "../../fields/relations.ts";
+import { ForeignKey, ManyToManyField } from "../../fields/relations.ts";
 import type {
   Aggregation,
   Aggregations,
@@ -480,9 +480,12 @@ export class DenoKVBackend extends DatabaseBackend {
           const childTable = childInst.getTableName();
           const fkField = childInst.getFields()[reverseFk.fieldName];
           const fkCol = fkField?.getColumnName() ?? `${reverseFk.fieldName}_id`;
+          const parentMatchCol = fkField instanceof ForeignKey
+            ? fkField.resolveTargetField(modelClass).columnName
+            : pkCol;
           const childPkCol = this.getPrimaryKeyColumn(childInst);
           const valueCol = parts.length > 1
-            ? parts[parts.length - 1]
+            ? this.getColumnNameForField(childInst, parts[parts.length - 1])
             : childPkCol;
 
           const childRecords: Record<string, unknown>[] = [];
@@ -495,12 +498,14 @@ export class DenoKVBackend extends DatabaseBackend {
           }
 
           for (const rec of records) {
-            const pkVal = String(rec[pkCol]);
-            const matching = childRecords.filter(
-              (c) =>
-                c[fkCol] !== null && c[fkCol] !== undefined &&
-                String(c[fkCol]) === pkVal,
-            );
+            const parentVal = rec[parentMatchCol];
+            const matching = parentVal === null || parentVal === undefined
+              ? []
+              : childRecords.filter(
+                (c) =>
+                  c[fkCol] !== null && c[fkCol] !== undefined &&
+                  String(c[fkCol]) === String(parentVal),
+              );
             rec[alias] = this._reduceValues(
               agg,
               matching.map((m) => m[valueCol]),

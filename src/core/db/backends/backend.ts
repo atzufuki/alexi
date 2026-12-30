@@ -787,8 +787,14 @@ export abstract class DatabaseBackend {
           resolvedFilters.push(resolved);
         } else {
           // No matching IDs found - add impossible filter
+          const fkFieldName = filter.field.split("__")[0];
+          const instance = new modelClass();
+          const fkColumnName = this.getColumnNameForField(
+            instance,
+            fkFieldName,
+          );
           resolvedFilters.push({
-            field: filter.field.split("__")[0],
+            field: fkColumnName,
             lookup: "in",
             value: [],
             negated: filter.negated,
@@ -845,19 +851,26 @@ export abstract class DatabaseBackend {
       );
     }
 
+    // Resolve the concrete target column referenced by this FK (respecting
+    // explicit `toField` and rejecting composite-PK targets without `toField`).
+    const targetColumnName = fkField.resolveTargetField(
+      relatedModelClass,
+    ).columnName;
+
     // Determine if this is a simple lookup (e.g., "project") or deeper nesting
     const remainingParts = remainingPath.split("__").filter((p) => p);
 
     if (remainingParts.length === 1) {
       // Simple case: projectRole__project = 123
       // Query related model for records where `project` = 123
-      // and collect their IDs
+      // and collect their target column values
       const targetField = remainingParts[0];
       const matchingIds = await this.fetchMatchingForeignKeyIds(
         relatedModelClass,
         targetField,
         filter.lookup,
         filter.value,
+        targetColumnName,
       );
 
       if (matchingIds.length === 0) {
@@ -893,10 +906,11 @@ export abstract class DatabaseBackend {
         return null;
       }
 
-      // Now fetch IDs from the related model that match the resolved filter
+      // Now fetch target column values from the related model that match the resolved filter
       const matchingIds = await this.fetchIdsMatchingFilters(
         relatedModelClass,
         resolvedNestedFilters,
+        targetColumnName,
       );
 
       if (matchingIds.length === 0) {
@@ -916,24 +930,27 @@ export abstract class DatabaseBackend {
   }
 
   /**
-   * Fetch IDs from a related model where a field matches a condition
+   * Fetch referenced target column values from a related model where a field
+   * matches a condition.
    *
    * @param modelClass - The related model class
    * @param targetField - The field to filter on (field name, not column name)
    * @param lookup - The lookup type
    * @param value - The value to match
-   * @returns Array of matching primary key values
+   * @param targetColumn - Optional referenced target column name (defaults to PK column)
+   * @returns Array of matching target column values
    */
   protected async fetchMatchingForeignKeyIds<T extends Model>(
     modelClass: new () => T,
     targetField: string,
     lookup: LookupType,
     value: unknown,
+    targetColumn?: string,
   ): Promise<unknown[]> {
     const instance = new modelClass();
     const tableName = instance.getTableName();
 
-    // Translate field name to column name (handles ForeignKey -> _id suffix)
+    // Translate field name to column name (handles ForeignKey & custom dbColumn)
     const columnName = this.getColumnNameForField(instance, targetField);
 
     // Create a minimal query state for the related model
@@ -947,17 +964,20 @@ export abstract class DatabaseBackend {
     // Use the backend's own execute method with a simple filter
     const records = await this.executeSimpleFilter(tableName, [filter]);
 
-    // Extract primary keys
-    const pkName = this.getPrimaryKeyColumn(instance);
+    // Extract referenced target column values (defaults to primary key column)
+    const valueCol = targetColumn ?? this.getPrimaryKeyColumn(instance);
 
-    return records.map((r) => r[pkName]);
+    return records
+      .map((r) => r[valueCol])
+      .filter((v) => v !== null && v !== undefined);
   }
 
   /**
-   * Get the column name for a field (handles ForeignKey translation)
+   * Get the column name for a field (handles ForeignKey and custom `dbColumn`)
    *
-   * For ForeignKey fields, this returns the column name (e.g., "project_id")
-   * instead of the field name (e.g., "project").
+   * For concrete fields, this returns `field.getColumnName()` (e.g.,
+   * `"project_id"` for ForeignKey `"project"` or `"period_key"` for a field
+   * with `dbColumn: "period_key"`).
    *
    * @param instance - A model instance to get fields from
    * @param fieldName - The field name to translate
@@ -967,10 +987,17 @@ export abstract class DatabaseBackend {
     instance: T,
     fieldName: string,
   ): string {
+    if (fieldName === "pk") {
+      const pkFields = instance.getPrimaryKeyFields();
+      if (pkFields.length === 1) {
+        return pkFields[0].getColumnName();
+      }
+    }
+
     const fields = instance.getFields();
     const field = fields[fieldName];
 
-    if (field instanceof ForeignKey) {
+    if (field && field.contributesToColumns()) {
       return field.getColumnName();
     }
 
@@ -978,24 +1005,28 @@ export abstract class DatabaseBackend {
   }
 
   /**
-   * Fetch IDs from a model that match a set of filters
+   * Fetch referenced target column values from a model that match a set of filters.
    *
    * @param modelClass - The model class
    * @param filters - Filters to apply
-   * @returns Array of matching primary key values
+   * @param targetColumn - Optional referenced target column name (defaults to PK column)
+   * @returns Array of matching target column values
    */
   protected async fetchIdsMatchingFilters<T extends Model>(
     modelClass: new () => T,
     filters: ParsedFilter[],
+    targetColumn?: string,
   ): Promise<unknown[]> {
     const instance = new modelClass();
     const tableName = instance.getTableName();
 
     const records = await this.executeSimpleFilter(tableName, filters);
 
-    const pkName = this.getPrimaryKeyColumn(instance);
+    const valueCol = targetColumn ?? this.getPrimaryKeyColumn(instance);
 
-    return records.map((r) => r[pkName]);
+    return records
+      .map((r) => r[valueCol])
+      .filter((v) => v !== null && v !== undefined);
   }
 
   /**
