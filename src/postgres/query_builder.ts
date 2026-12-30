@@ -71,7 +71,7 @@ export class PostgresQueryBuilder<T extends Model> {
     try {
       const inst = new this.state.model();
       const field = inst.getFields()[fieldName];
-      if (field) {
+      if (field && field.contributesToColumns()) {
         return field.getColumnName();
       }
     } catch {
@@ -723,7 +723,9 @@ export class PostgresQueryBuilder<T extends Model> {
       }
       return `"${joinAlias}"."${column}"`;
     }
-    return `${this.qualifiedTable()}.${this.quote(field)}`;
+    return `${this.qualifiedTable()}.${
+      this.quote(this.resolveFieldColumn(field))
+    }`;
   }
 
   /**
@@ -865,11 +867,10 @@ export class PostgresQueryBuilder<T extends Model> {
       if (o.field in this.state.annotations) {
         return `${this.quote(o.field)} ${o.direction}`;
       }
+      const colName = this.resolveFieldColumn(o.field);
       const col = hasJoins
-        ? `${this.qualifiedTable()}.${
-          this.quote(this.resolveFieldColumn(o.field))
-        }`
-        : this.quote(o.field);
+        ? `${this.qualifiedTable()}.${this.quote(colName)}`
+        : this.quote(colName);
       return `${col} ${o.direction}`;
     }).join(", ");
   }

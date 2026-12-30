@@ -1761,6 +1761,51 @@ export class RelatedManager<T extends Model = Model> {
   }
 
   /**
+   * Resolve the key value on the source instance referenced by the child
+   * ForeignKey (respecting explicit `toField`, falling back to `pk`).
+   */
+  private _getSourceKeyValue(): unknown {
+    let fkField: unknown;
+    try {
+      const relatedSample = new this._relatedModel() as unknown as Model;
+      fkField = typeof relatedSample.getFields === "function"
+        ? relatedSample.getFields()[this._fieldName]
+        : undefined;
+    } catch {
+      fkField = undefined;
+    }
+
+    if (fkField instanceof ForeignKey) {
+      const sourceModelClass = (this._sourceInstance as Model)
+        .constructor as ModelClass<unknown>;
+      const target = fkField.resolveTargetField(sourceModelClass);
+      // deno-lint-ignore no-explicit-any
+      const sourceAny = this._sourceInstance as any;
+      const sourceFields = typeof sourceAny.getFields === "function"
+        ? sourceAny.getFields()
+        : undefined;
+      const targetField = sourceFields?.[target.fieldName];
+      if (targetField instanceof ForeignKey) {
+        return targetField.id;
+      }
+      if (targetField && typeof targetField.get === "function") {
+        return targetField.get();
+      }
+      const raw = sourceAny[target.fieldName];
+      if (raw instanceof ForeignKey) {
+        return raw.id;
+      }
+      if (raw && typeof raw.get === "function") {
+        return raw.get();
+      }
+      return raw;
+    }
+
+    // deno-lint-ignore no-explicit-any
+    return (this._sourceInstance as any).pk;
+  }
+
+  /**
    * Get all related objects as a QuerySet
    *
    * If this relation was populated by `prefetchRelated()`, returns an
@@ -1777,9 +1822,8 @@ export class RelatedManager<T extends Model = Model> {
    * ```
    */
   all(): RelatedQuerySetLike<T> {
-    // deno-lint-ignore no-explicit-any
-    const sourcePk = (this._sourceInstance as any).pk;
-    const filter = { [this._fieldName]: sourcePk };
+    const sourceKey = this._getSourceKeyValue();
+    const filter = { [this._fieldName]: sourceKey };
     // deno-lint-ignore no-explicit-any
     let qs = (this._relatedModel as any).objects.filter(filter);
     const backend = this._getBackend();
@@ -1819,9 +1863,8 @@ export class RelatedManager<T extends Model = Model> {
    * ```
    */
   using(backend: string | object): RelatedQuerySetLike<T> {
-    // deno-lint-ignore no-explicit-any
-    const sourcePk = (this._sourceInstance as any).pk;
-    const filter = { [this._fieldName]: sourcePk };
+    const sourceKey = this._getSourceKeyValue();
+    const filter = { [this._fieldName]: sourceKey };
     // deno-lint-ignore no-explicit-any
     const qs = (this._relatedModel as any).objects.filter(filter);
     return qs.using(backend) as RelatedQuerySetLike<T>;
@@ -1889,11 +1932,10 @@ export class RelatedManager<T extends Model = Model> {
    * ```
    */
   async create(data: Partial<Record<string, unknown>>): Promise<T> {
-    // deno-lint-ignore no-explicit-any
-    const sourcePk = (this._sourceInstance as any).pk;
+    const sourceKey = this._getSourceKeyValue();
     const createData = {
       ...data,
-      [this._fieldName]: sourcePk,
+      [this._fieldName]: sourceKey,
     };
     // deno-lint-ignore no-explicit-any
     let manager = (this._relatedModel as any).objects;
@@ -1924,15 +1966,14 @@ export class RelatedManager<T extends Model = Model> {
     lookup: Record<string, unknown>,
     defaults?: Partial<Record<string, unknown>>,
   ): Promise<[T, boolean]> {
-    // deno-lint-ignore no-explicit-any
-    const sourcePk = (this._sourceInstance as any).pk;
+    const sourceKey = this._getSourceKeyValue();
     const lookupWithFk = {
       ...lookup,
-      [this._fieldName]: sourcePk,
+      [this._fieldName]: sourceKey,
     };
     const defaultsWithFk = {
       ...defaults,
-      [this._fieldName]: sourcePk,
+      [this._fieldName]: sourceKey,
     };
     // deno-lint-ignore no-explicit-any
     let manager = (this._relatedModel as any).objects;
@@ -1962,15 +2003,14 @@ export class RelatedManager<T extends Model = Model> {
     lookup: Record<string, unknown>,
     defaults?: Partial<Record<string, unknown>>,
   ): Promise<[T, boolean]> {
-    // deno-lint-ignore no-explicit-any
-    const sourcePk = (this._sourceInstance as any).pk;
+    const sourceKey = this._getSourceKeyValue();
     const lookupWithFk = {
       ...lookup,
-      [this._fieldName]: sourcePk,
+      [this._fieldName]: sourceKey,
     };
     const defaultsWithFk = {
       ...defaults,
-      [this._fieldName]: sourcePk,
+      [this._fieldName]: sourceKey,
     };
     // deno-lint-ignore no-explicit-any
     let manager = (this._relatedModel as any).objects;

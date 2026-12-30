@@ -457,3 +457,238 @@ Deno.test("SQLite CompositePrimaryKey: toField FK selectRelated, hydration, cros
     await backend.disconnect();
   }
 });
+
+Deno.test("SQLite CompositePrimaryKey: reverse RelatedManager & prefetchRelated over toField", async () => {
+  const backend = new SQLiteBackend({ path: ":memory:" });
+  await backend.connect();
+
+  try {
+    const schema = backend.getMigrationSchemaEditor();
+    await schema.createTable(SqliteObligation);
+    await schema.createTable(SqliteObligationCompletion);
+    await schema.createTable(SqliteCompletionAudit);
+
+    const ob = await SqliteObligation.objects.using(backend).create({
+      title: "Reverse FK Obligation",
+    });
+
+    const c1 = await SqliteObligationCompletion.objects.using(backend).create({
+      pk: [ob.id.get(), "2026-01"],
+      status: "done",
+      score: 10,
+      externalCode: "REV-001",
+    });
+    const c2 = await SqliteObligationCompletion.objects.using(backend).create({
+      pk: [ob.id.get(), "2026-02"],
+      status: "pending",
+      score: 20,
+      externalCode: "REV-002",
+    });
+    await SqliteObligationCompletion.objects.using(backend).create({
+      pk: [ob.id.get(), "2026-03"],
+      status: "empty",
+      score: 30,
+      externalCode: "REV-003",
+    });
+
+    // Reverse RelatedManager.create() sets the FK to c1.externalCode ("REV-001")
+    const auditsMgr1 = c1.getRelatedManager("audits")!;
+    const a1 = await auditsMgr1.create({
+      note: "first-audit",
+    }) as SqliteCompletionAudit;
+    assertEquals(a1.completion.id, "REV-001");
+
+    const a2 = await auditsMgr1.create({
+      note: "second-audit",
+    }) as SqliteCompletionAudit;
+    assertEquals(a2.completion.id, "REV-001");
+
+    // Reverse RelatedManager.getOrCreate() & updateOrCreate() over toField
+    const [existingA1, createdExisting] = await auditsMgr1.getOrCreate(
+      { note: "first-audit" },
+    );
+    assertEquals(createdExisting, false);
+    assertEquals((existingA1 as SqliteCompletionAudit).id.get(), a1.id.get());
+
+    const auditsMgr2 = c2.getRelatedManager("audits")!;
+    const [b1, createdB1] = await auditsMgr2.updateOrCreate(
+      { note: "c2-audit" },
+      { note: "c2-audit" },
+    );
+    assertEquals(createdB1, true);
+    assertEquals((b1 as SqliteCompletionAudit).completion.id, "REV-002");
+
+    // Reverse RelatedManager queries (all, filter, count, exists, first, last)
+    assertEquals(await auditsMgr1.count(), 2);
+    assertEquals(await auditsMgr1.exists(), true);
+    assertEquals(
+      (await auditsMgr1.all().fetch()).array().map((a) =>
+        (a as SqliteCompletionAudit).note.get()
+      ).sort(),
+      ["first-audit", "second-audit"],
+    );
+    assertEquals(
+      (await auditsMgr1.filter({ note: "second-audit" }).fetch()).array()
+        .length,
+      1,
+    );
+    assertEquals(
+      ((await auditsMgr1.first()) as SqliteCompletionAudit | null)?.note.get(),
+      "first-audit",
+    );
+
+    // prefetchRelated("audits") batches over toField ("external_code")
+    const prefetched = await SqliteObligationCompletion.objects.using(backend)
+      .prefetchRelated("audits")
+      .orderBy("pk")
+      .fetch();
+    const list = prefetched.array();
+    assertEquals(list.length, 3);
+
+    const mgr0 = list[0].getRelatedManager("audits")!;
+    const mgr1 = list[1].getRelatedManager("audits")!;
+    const mgr2 = list[2].getRelatedManager("audits")!;
+
+    assertEquals(mgr0.isPrefetched(), true);
+    assertEquals(mgr1.isPrefetched(), true);
+    assertEquals(mgr2.isPrefetched(), true);
+
+    assertEquals(
+      mgr0.array().map((a) => (a as SqliteCompletionAudit).note.get()).sort(),
+      ["first-audit", "second-audit"],
+    );
+    assertEquals(
+      (await mgr0.all().fetch()).array().map((a) =>
+        (a as SqliteCompletionAudit).note.get()
+      ).sort(),
+      ["first-audit", "second-audit"],
+    );
+    assertEquals(
+      mgr1.array().map((a) => (a as SqliteCompletionAudit).note.get()),
+      ["c2-audit"],
+    );
+    assertEquals(mgr2.array().length, 0);
+  } finally {
+    await backend.disconnect();
+  }
+});
+
+Deno.test("SQLite CompositePrimaryKey: ModelMeta.ordering expands pk/virtual CPK and direct filter/orderBy honor custom dbColumn", async () => {
+  class SqliteOrderedByDescPk extends Model {
+    id = new CompositePrimaryKey("tenantId", "periodKey");
+    tenantId = new IntegerField({ dbColumn: "tenant_id" });
+    periodKey = new CharField({ maxLength: 20, dbColumn: "period_key" });
+    label = new CharField({ maxLength: 50, dbColumn: "item_label" });
+
+    static objects = new Manager(SqliteOrderedByDescPk);
+    static override meta = {
+      dbTable: "sq_cpk_meta_order_desc_pk",
+      ordering: ["-pk"],
+    };
+  }
+
+  class SqliteOrderedByVirtualName extends Model {
+    cpk = new CompositePrimaryKey("tenantId", "periodKey");
+    tenantId = new IntegerField({ dbColumn: "tenant_id" });
+    periodKey = new CharField({ maxLength: 20, dbColumn: "period_key" });
+
+    static objects = new Manager(SqliteOrderedByVirtualName);
+    static override meta = {
+      dbTable: "sq_cpk_meta_order_virtual_name",
+      ordering: ["cpk"],
+    };
+  }
+
+  const backend = new SQLiteBackend({ path: ":memory:" });
+  await backend.connect();
+
+  try {
+    const schema = backend.getMigrationSchemaEditor();
+    await schema.createTable(SqliteOrderedByDescPk);
+    await schema.createTable(SqliteOrderedByVirtualName);
+
+    await SqliteOrderedByDescPk.objects.using(backend).bulkCreate([
+      { tenantId: 1, periodKey: "2026-01", label: "a" },
+      { tenantId: 2, periodKey: "2026-01", label: "b" },
+      { tenantId: 1, periodKey: "2026-03", label: "c" },
+    ]);
+
+    // Default ModelMeta.ordering = ["-pk"] expands to tenant_id DESC, period_key DESC
+    const defaultOrdered = await SqliteOrderedByDescPk.objects.using(backend)
+      .all()
+      .fetch();
+    assertEquals(
+      defaultOrdered.array().map((r) => r.pk),
+      [
+        [2, "2026-01"],
+        [1, "2026-03"],
+        [1, "2026-01"],
+      ],
+    );
+
+    // ModelMeta.ordering = ["cpk"] (virtual CompositePrimaryKey field name)
+    await SqliteOrderedByVirtualName.objects.using(backend).bulkCreate([
+      { tenantId: 2, periodKey: "2026-02" },
+      { tenantId: 1, periodKey: "2026-02" },
+      { tenantId: 1, periodKey: "2026-01" },
+    ]);
+    const virtualOrdered = await SqliteOrderedByVirtualName.objects.using(
+      backend,
+    )
+      .all()
+      .fetch();
+    assertEquals(
+      virtualOrdered.array().map((r) => r.pk),
+      [
+        [1, "2026-01"],
+        [1, "2026-02"],
+        [2, "2026-02"],
+      ],
+    );
+
+    // Direct filter() / exclude() / Q() / orderBy() on custom dbColumn fields
+    const byPeriod = await SqliteOrderedByDescPk.objects.using(backend)
+      .filter({ periodKey: "2026-01" })
+      .orderBy("tenantId")
+      .fetch();
+    assertEquals(
+      byPeriod.array().map((r) => r.pk),
+      [
+        [1, "2026-01"],
+        [2, "2026-01"],
+      ],
+    );
+
+    const byPrefixAndExclude = await SqliteOrderedByDescPk.objects.using(
+      backend,
+    )
+      .filter({ periodKey__startswith: "2026-" })
+      .exclude({ label: "b" })
+      .orderBy("-periodKey", "tenantId")
+      .fetch();
+    assertEquals(
+      byPrefixAndExclude.array().map((r) => r.pk),
+      [
+        [1, "2026-03"],
+        [1, "2026-01"],
+      ],
+    );
+
+    const byQCustomCol = await SqliteOrderedByDescPk.objects.using(backend)
+      .filter(new Q({ periodKey: "2026-03" }).or(new Q({ label: "b" })))
+      .orderBy("label")
+      .fetch();
+    assertEquals(
+      byQCustomCol.array().map((r) => r.label.get()),
+      ["b", "c"],
+    );
+
+    // SQLiteQueryBuilder.buildOrderBy() resolves custom dbColumn even without joins
+    const rawState = SqliteOrderedByDescPk.objects.all().state;
+    rawState.ordering = [{ field: "periodKey", direction: "ASC" }];
+    const compiled = new SQLiteQueryBuilder(rawState).buildSelect();
+    assertStringIncludes(compiled.sql!, 'ORDER BY "period_key" ASC');
+  } finally {
+    await backend.disconnect();
+  }
+});

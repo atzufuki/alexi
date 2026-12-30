@@ -35,6 +35,7 @@ import {
   type OrderByField,
   type ParsedFilter,
   type ParsedOrdering,
+  parseOrderingField,
   type QueryState,
 } from "./types.ts";
 import { Field } from "../fields/field.ts";
@@ -610,10 +611,8 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
   }
 
   /**
-   * Get the column name for a field (handles ForeignKey translation)
-   *
-   * For ForeignKey fields, this returns the column name (e.g., "projectRole_id")
-   * instead of the field name (e.g., "projectRole").
+   * Get the column name for a field (handles ForeignKey and custom `dbColumn`
+   * translation for all concrete column-backed fields).
    */
   private _getColumnNameForField(fieldName: string): string {
     try {
@@ -621,7 +620,7 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
       const fields = instance.getFields();
       const field = fields[fieldName];
 
-      if (field instanceof ForeignKey) {
+      if (field && field.contributesToColumns()) {
         return field.getColumnName();
       }
 
@@ -883,32 +882,12 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
   }
 
   /**
-   * Parse an ordering field string (expands `pk` / `-pk` for composite PKs)
+   * Parse an ordering field string (expands `pk` / `-pk` and virtual composite
+   * PK field names, and translates concrete fields to their configured column
+   * names).
    */
   private _parseOrdering(field: string): ParsedOrdering[] {
-    const direction: "ASC" | "DESC" = field.startsWith("-") ? "DESC" : "ASC";
-    const clean = field.startsWith("-") ? field.slice(1) : field;
-
-    try {
-      const sample = new this._state.model();
-      const pkField = sample.getPrimaryKeyField();
-      if (
-        pkField instanceof CompositePrimaryKey &&
-        (clean === "pk" || clean === pkField.name)
-      ) {
-        return sample.getPrimaryKeyFields().map((f) => ({
-          field: f.getColumnName(),
-          direction,
-        }));
-      }
-      if (clean === "pk" && pkField !== null) {
-        return [{ field: pkField.getColumnName(), direction }];
-      }
-    } catch {
-      // Fallback to literal field name
-    }
-
-    return [{ field: clean, direction }];
+    return parseOrderingField(this._state.model, field);
   }
 
   /**
@@ -1343,8 +1322,10 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
           (relatedInstance as any)._backend = unwrappedBackend;
           // deno-lint-ignore no-explicit-any
           (relatedInstance as any).fromDB(data);
-          const keyVal = relatedInstance.getFields()[target.fieldName]?.get() ??
-            relatedInstance.pk;
+          const targetField = relatedInstance.getFields()[target.fieldName];
+          const keyVal = targetField instanceof ForeignKey
+            ? targetField.id
+            : (targetField?.get() ?? relatedInstance.pk);
           if (keyVal !== null && keyVal !== undefined) {
             relatedMap.set(String(keyVal), relatedInstance);
             allRelatedInstances.push(relatedInstance);
@@ -1556,11 +1537,38 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
       const childSample = new childModelClass();
       const fkField = childSample.getFields()[reverseFk.fieldName];
       const fkCol = fkField?.getColumnName() ?? `${reverseFk.fieldName}_id`;
+      const target = fkField instanceof ForeignKey
+        ? fkField.resolveTargetField(
+          sourceModelClass as unknown as new () => Model,
+        )
+        : null;
 
-      const parentPks = instances
-        .map((i) => i.pk)
-        .filter((pk) => pk !== null && pk !== undefined);
-      if (parentPks.length === 0) return;
+      const getParentKey = (inst: Model): unknown => {
+        if (target) {
+          const targetField = inst.getFields()[target.fieldName];
+          if (targetField instanceof ForeignKey) {
+            return targetField.id;
+          }
+          if (targetField) {
+            return targetField.get();
+          }
+          // deno-lint-ignore no-explicit-any
+          const raw = (inst as any)[target.fieldName];
+          if (raw instanceof ForeignKey) {
+            return raw.id;
+          }
+          if (raw && typeof raw.get === "function") {
+            return raw.get();
+          }
+          return raw;
+        }
+        return inst.pk;
+      };
+
+      const parentKeys = instances
+        .map((i) => getParentKey(i))
+        .filter((k) => k !== null && k !== undefined);
+      if (parentKeys.length === 0) return;
 
       // Single batched query for all children belonging to all parent instances
       const childRows = await backend.execute({
@@ -1569,7 +1577,7 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
           {
             field: fkCol,
             lookup: "in",
-            value: parentPks,
+            value: parentKeys,
             negated: false,
           },
         ],
@@ -1612,7 +1620,12 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
       for (const inst of instances) {
         const manager = inst.getRelatedManager(currentRelation);
         if (manager) {
-          manager.setPrefetchedItems(grouped.get(String(inst.pk)) ?? []);
+          const key = getParentKey(inst);
+          manager.setPrefetchedItems(
+            key !== null && key !== undefined
+              ? (grouped.get(String(key)) ?? [])
+              : [],
+          );
         }
       }
 

@@ -941,6 +941,24 @@ export class IndexedDBBackend extends DatabaseBackend {
       instances[0],
     );
     const isComposite = pkCols.length > 1;
+
+    // Validate all composite primary key rows up front so an invalid item
+    // never causes earlier rows to commit mid-transaction.
+    const rows = instances.map((instance) => {
+      const data = instance.toDB();
+      if (
+        isComposite &&
+        pkCols.some((c) => data[c] === null || data[c] === undefined)
+      ) {
+        throw new Error(
+          `Cannot bulkInsert '${instance.constructor.name}': all composite primary key columns (${
+            pkCols.join(", ")
+          }) must be non-null.`,
+        );
+      }
+      return data;
+    });
+
     await this.ensureStore(tableName, keyPath, autoIncrement);
 
     const results: Record<string, unknown>[] = [];
@@ -952,22 +970,10 @@ export class IndexedDBBackend extends DatabaseBackend {
       let completed = 0;
       let hasError = false;
 
-      for (const instance of instances) {
-        const data = instance.toDB();
+      for (const data of rows) {
         let request: IDBRequest<IDBValidKey>;
 
         if (isComposite) {
-          if (pkCols.some((c) => data[c] === null || data[c] === undefined)) {
-            hasError = true;
-            reject(
-              new Error(
-                `Cannot bulkInsert '${instance.constructor.name}': all composite primary key columns (${
-                  pkCols.join(", ")
-                }) must be non-null.`,
-              ),
-            );
-            return;
-          }
           request = store.add(data);
         } else {
           const pkCol = pkCols[0];
@@ -989,7 +995,7 @@ export class IndexedDBBackend extends DatabaseBackend {
           results.push(data);
           completed++;
 
-          if (completed === instances.length) {
+          if (completed === rows.length) {
             resolve(results);
           }
         };
@@ -997,6 +1003,11 @@ export class IndexedDBBackend extends DatabaseBackend {
         request.onerror = () => {
           if (hasError) return;
           hasError = true;
+          try {
+            tx.abort();
+          } catch {
+            // Transaction may already be aborting
+          }
           reject(request.error);
         };
       }

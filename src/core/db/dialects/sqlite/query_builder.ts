@@ -73,7 +73,7 @@ export class SQLiteQueryBuilder<T extends Model> {
     try {
       const inst = new this.state.model();
       const field = inst.getFields()[fieldName];
-      if (field) {
+      if (field && field.contributesToColumns()) {
         return field.getColumnName();
       }
     } catch {
@@ -727,7 +727,9 @@ export class SQLiteQueryBuilder<T extends Model> {
       }
       return `${this.quote(joinAlias)}.${this.quote(column)}`;
     }
-    return `${this.quote(this.tableName)}.${this.quote(field)}`;
+    return `${this.quote(this.tableName)}.${
+      this.quote(this.resolveFieldColumn(field))
+    }`;
   }
 
   /**
@@ -880,11 +882,10 @@ export class SQLiteQueryBuilder<T extends Model> {
         if (o.field in this.state.annotations) {
           return `${this.quote(o.field)} ${dir}`;
         }
+        const colName = this.resolveFieldColumn(o.field);
         const col = hasJoins
-          ? `${this.quote(this.tableName)}.${
-            this.quote(this.resolveFieldColumn(o.field))
-          }`
-          : this.quote(o.field);
+          ? `${this.quote(this.tableName)}.${this.quote(colName)}`
+          : this.quote(colName);
         return `${col} ${dir}`;
       })
       .join(", ");

@@ -45,6 +45,7 @@ import {
   ProjectState,
   StateComparator,
 } from "../migrations/mod.ts";
+import { createQueryState } from "../query/types.ts";
 import { checkModels } from "../../management/checks/builtins.ts";
 
 // ============================================================================
@@ -1294,4 +1295,276 @@ Deno.test("CompositePrimaryKey: system checks validate rules and reject ForeignK
     ctx([CompositeWithUniqueCode, ChildToUniqueCode]),
   );
   assertEquals(validToFieldMsgs, []);
+});
+
+// ============================================================================
+// Regression Tests: Reverse RelatedManager + prefetchRelated over toField,
+// ModelMeta.ordering expansion, direct filter/orderBy custom dbColumn, and
+// IndexedDB bulkInsert atomicity
+// ============================================================================
+
+Deno.test("CompositePrimaryKey (DenoKV): reverse RelatedManager & prefetchRelated over toField", async () => {
+  class CpkRevTarget extends Model {
+    id = new CompositePrimaryKey("tenantId", "periodKey");
+    tenantId = new IntegerField({ dbColumn: "tenant_id" });
+    periodKey = new CharField({ maxLength: 20, dbColumn: "period_key" });
+    externalCode = new CharField({
+      maxLength: 40,
+      unique: true,
+      dbColumn: "external_code",
+    });
+
+    static objects = new Manager(CpkRevTarget);
+    static override meta = { dbTable: "cpk_rev_targets" };
+  }
+
+  class CpkRevChild extends Model {
+    id = new AutoField({ primaryKey: true });
+    target = new ForeignKey(CpkRevTarget, {
+      toField: "externalCode",
+      relatedName: "children",
+      onDelete: OnDelete.CASCADE,
+    });
+    label = new CharField({ maxLength: 50, dbColumn: "child_label" });
+
+    static objects = new Manager(CpkRevChild);
+    static override meta = { dbTable: "cpk_rev_children" };
+  }
+
+  class CpkRevBadChild extends Model {
+    id = new AutoField({ primaryKey: true });
+    target = new ForeignKey(CpkRevTarget, {
+      relatedName: "badChildren",
+      onDelete: OnDelete.CASCADE,
+    });
+
+    static objects = new Manager(CpkRevBadChild);
+    static override meta = { dbTable: "cpk_rev_bad_children" };
+  }
+
+  const kv = new DenoKVBackend({
+    name: "cpk_denokv_reverse_tofield_test",
+    path: ":memory:",
+  });
+  await kv.connect();
+
+  try {
+    const t1 = await CpkRevTarget.objects.using(kv).create({
+      tenantId: 1,
+      periodKey: "2026-01",
+      externalCode: "CODE-1",
+    });
+    const t2 = await CpkRevTarget.objects.using(kv).create({
+      tenantId: 2,
+      periodKey: "2026-02",
+      externalCode: "CODE-2",
+    });
+
+    const mgr1 = t1.getRelatedManager("children")!;
+    const created1 = await mgr1.create({ label: "alpha" }) as CpkRevChild;
+    assertEquals(created1.target.id, "CODE-1");
+    await mgr1.create({ label: "beta" });
+
+    assertEquals(await mgr1.count(), 2);
+    assertEquals(
+      (await mgr1.all().fetch()).array().map((c) =>
+        (c as CpkRevChild).label.get()
+      ).sort(),
+      ["alpha", "beta"],
+    );
+
+    // Invalid composite-PK reverse FK without toField fails clearly
+    const badMgr = t1.getRelatedManager("badChildren")!;
+    assertThrows(() => badMgr.all(), Error, "toField");
+
+    // prefetchRelated("children") over toField
+    const prefetched = await CpkRevTarget.objects.using(kv)
+      .prefetchRelated("children")
+      .orderBy("pk")
+      .fetch();
+    const targets = prefetched.array();
+    assertEquals(targets.length, 2);
+    assertEquals(
+      targets[0].getRelatedManager("children")!.isPrefetched(),
+      true,
+    );
+    assertEquals(
+      targets[0].getRelatedManager("children")!.array().map((c) =>
+        (c as CpkRevChild).label.get()
+      ).sort(),
+      ["alpha", "beta"],
+    );
+    assertEquals(
+      targets[1].getRelatedManager("children")!.array().length,
+      0,
+    );
+
+    // Ensure t2 manager works too
+    const mgr2 = t2.getRelatedManager("children")!;
+    assertEquals(await mgr2.exists(), false);
+  } finally {
+    await kv.disconnect();
+  }
+});
+
+Deno.test("CompositePrimaryKey: ModelMeta.ordering expands pk/virtual CPK & direct filter/orderBy honor custom dbColumn (DenoKV & IndexedDB)", async () => {
+  class CpkMetaOrderModel extends Model {
+    cpk = new CompositePrimaryKey("tenantId", "periodKey");
+    tenantId = new IntegerField({ dbColumn: "tenant_id" });
+    periodKey = new CharField({ maxLength: 20, dbColumn: "period_key" });
+    displayName = new CharField({ maxLength: 50, dbColumn: "display_name" });
+
+    static objects = new Manager(CpkMetaOrderModel);
+    static override meta = {
+      dbTable: "cpk_meta_order_models",
+      ordering: ["-pk"],
+    };
+  }
+
+  class CpkMetaVirtualOrderModel extends Model {
+    cpk = new CompositePrimaryKey("tenantId", "periodKey");
+    tenantId = new IntegerField({ dbColumn: "tenant_id" });
+    periodKey = new CharField({ maxLength: 20, dbColumn: "period_key" });
+
+    static objects = new Manager(CpkMetaVirtualOrderModel);
+    static override meta = {
+      dbTable: "cpk_meta_virtual_order_models",
+      ordering: ["cpk"],
+    };
+  }
+
+  class CpkMetaCustomColOrderModel extends Model {
+    id = new CompositePrimaryKey("tenantId", "periodKey");
+    tenantId = new IntegerField({ dbColumn: "tenant_id" });
+    periodKey = new CharField({ maxLength: 20, dbColumn: "period_key" });
+
+    static objects = new Manager(CpkMetaCustomColOrderModel);
+    static override meta = {
+      dbTable: "cpk_meta_custom_col_order_models",
+      ordering: ["-periodKey", "tenantId"],
+    };
+  }
+
+  // Unit check: createQueryState expands pk, virtual CPK name, and custom dbColumn
+  assertEquals(createQueryState(CpkMetaOrderModel).ordering, [
+    { field: "tenant_id", direction: "DESC" },
+    { field: "period_key", direction: "DESC" },
+  ]);
+  assertEquals(createQueryState(CpkMetaVirtualOrderModel).ordering, [
+    { field: "tenant_id", direction: "ASC" },
+    { field: "period_key", direction: "ASC" },
+  ]);
+  assertEquals(createQueryState(CpkMetaCustomColOrderModel).ordering, [
+    { field: "period_key", direction: "DESC" },
+    { field: "tenant_id", direction: "ASC" },
+  ]);
+
+  // Verify on both DenoKV and IndexedDB
+  const kv = new DenoKVBackend({
+    name: "cpk_denokv_meta_order_dbcol_test",
+    path: ":memory:",
+  });
+  await kv.connect();
+
+  const idb = new IndexedDBBackend({
+    name: `cpk_idb_meta_order_dbcol_${Date.now()}_${Math.random()}`,
+    version: 1,
+  });
+  await idb.connect();
+
+  try {
+    for (const backend of [kv, idb]) {
+      await CpkMetaOrderModel.objects.using(backend).bulkCreate([
+        { tenantId: 1, periodKey: "2026-01", displayName: "charlie" },
+        { tenantId: 2, periodKey: "2026-01", displayName: "alpha" },
+        { tenantId: 1, periodKey: "2026-03", displayName: "bravo" },
+      ]);
+
+      // ModelMeta.ordering = ["-pk"]
+      const defaultRows = await CpkMetaOrderModel.objects.using(backend)
+        .all()
+        .fetch();
+      assertEquals(
+        defaultRows.array().map((r) => r.pk),
+        [
+          [2, "2026-01"],
+          [1, "2026-03"],
+          [1, "2026-01"],
+        ],
+      );
+
+      // Direct filter() and orderBy() on custom dbColumn fields
+      const filtered = await CpkMetaOrderModel.objects.using(backend)
+        .filter({ periodKey: "2026-01" })
+        .orderBy("displayName")
+        .fetch();
+      assertEquals(
+        filtered.array().map((r) => r.displayName.get()),
+        ["alpha", "charlie"],
+      );
+
+      const orderedDesc = await CpkMetaOrderModel.objects.using(backend)
+        .orderBy("-displayName")
+        .fetch();
+      assertEquals(
+        orderedDesc.array().map((r) => r.displayName.get()),
+        ["charlie", "bravo", "alpha"],
+      );
+    }
+  } finally {
+    await kv.disconnect();
+    await idb.disconnect();
+  }
+});
+
+Deno.test("CompositePrimaryKey (IndexedDB): bulkInsert validates atomically without partial commits", async () => {
+  const idb = new IndexedDBBackend({
+    name: `cpk_idb_bulk_atomic_${Date.now()}_${Math.random()}`,
+    version: 1,
+  });
+  await idb.connect();
+
+  try {
+    // 1. Second instance has null composite PK component: must reject with 0 rows committed
+    const validInst = new CpkPureJunction();
+    validInst.tenantId.set(1);
+    validInst.memberCode.set("M-1");
+
+    const invalidInst = new CpkPureJunction();
+    invalidInst.tenantId.set(2);
+    // memberCode intentionally left null
+
+    await assertRejects(
+      () => idb.bulkInsert([validInst, invalidInst]),
+      Error,
+      "must be non-null",
+    );
+
+    const afterInvalid = await CpkPureJunction.objects.using(idb).all().fetch();
+    assertEquals(afterInvalid.array().length, 0);
+
+    // 2. Seed one row, then bulkInsert [newValidRow, duplicateRow]: must roll back newValidRow
+    await CpkPureJunction.objects.using(idb).create({
+      tenantId: 10,
+      memberCode: "EXISTING",
+    });
+
+    const newRow = new CpkPureJunction();
+    newRow.tenantId.set(10);
+    newRow.memberCode.set("NEW-SHOULD-ROLLBACK");
+
+    const dupRow = new CpkPureJunction();
+    dupRow.tenantId.set(10);
+    dupRow.memberCode.set("EXISTING");
+
+    await assertRejects(() => idb.bulkInsert([newRow, dupRow]));
+
+    const afterDup = await CpkPureJunction.objects.using(idb).all().fetch();
+    assertEquals(
+      afterDup.array().map((r) => r.pk),
+      [[10, "EXISTING"]],
+    );
+  } finally {
+    await idb.disconnect();
+  }
 });

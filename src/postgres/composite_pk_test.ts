@@ -302,3 +302,73 @@ Deno.test("PostgresQueryBuilder: toField FK selectRelated, cross-relation filter
     "virtual/composite",
   );
 });
+
+Deno.test("PostgresQueryBuilder: ModelMeta.ordering expands pk/virtual CPK and direct filter/orderBy resolve custom dbColumn", () => {
+  class PgMetaOrderedDescPk extends Model {
+    id = new CompositePrimaryKey("obligation", "periodKey");
+    obligation = new ForeignKey(PgObligation, {
+      onDelete: OnDelete.CASCADE,
+    });
+    periodKey = new CharField({ maxLength: 20, dbColumn: "period_key" });
+
+    static objects = new Manager(PgMetaOrderedDescPk);
+    static override meta = {
+      dbTable: "pg_cpk_meta_desc_pk",
+      ordering: ["-pk"],
+    };
+  }
+
+  class PgMetaOrderedVirtual extends Model {
+    cpk = new CompositePrimaryKey("obligation", "periodKey");
+    obligation = new ForeignKey(PgObligation, {
+      onDelete: OnDelete.CASCADE,
+    });
+    periodKey = new CharField({ maxLength: 20, dbColumn: "period_key" });
+
+    static objects = new Manager(PgMetaOrderedVirtual);
+    static override meta = {
+      dbTable: "pg_cpk_meta_virtual",
+      ordering: ["cpk"],
+    };
+  }
+
+  // 1. ModelMeta.ordering = ["-pk"] expands to constituent columns
+  const descPkCompiled = new PostgresQueryBuilder(
+    PgMetaOrderedDescPk.objects.all().state,
+  ).buildSelect();
+  assertStringIncludes(
+    descPkCompiled.sql!,
+    'ORDER BY "obligation_id" DESC, "period_key" DESC',
+  );
+  assertEquals(descPkCompiled.sql!.includes('"pk"'), false);
+
+  // 2. ModelMeta.ordering = ["cpk"] (virtual CompositePrimaryKey field name)
+  const virtualCompiled = new PostgresQueryBuilder(
+    PgMetaOrderedVirtual.objects.all().state,
+  ).buildSelect();
+  assertStringIncludes(
+    virtualCompiled.sql!,
+    'ORDER BY "obligation_id" ASC, "period_key" ASC',
+  );
+  assertEquals(virtualCompiled.sql!.includes('"cpk"'), false);
+
+  // 3. Direct filter() and orderBy() translate custom dbColumn ("period_key")
+  const directCompiled = new PostgresQueryBuilder(
+    PgObligationCompletion.objects
+      .filter({ periodKey: "2026-01" })
+      .orderBy("-periodKey")
+      .state,
+  ).buildSelect();
+  assertStringIncludes(
+    directCompiled.sql!,
+    'WHERE "public"."pg_cpk_obligation_completions"."period_key" = $1',
+  );
+  assertStringIncludes(directCompiled.sql!, 'ORDER BY "period_key" DESC');
+  assertEquals(directCompiled.params, ["2026-01"]);
+
+  // 4. Raw QueryState.ordering without joins still resolves custom dbColumn
+  const rawState = PgObligationCompletion.objects.all().state;
+  rawState.ordering = [{ field: "periodKey", direction: "ASC" }];
+  const rawCompiled = new PostgresQueryBuilder(rawState).buildSelect();
+  assertStringIncludes(rawCompiled.sql!, 'ORDER BY "period_key" ASC');
+});
