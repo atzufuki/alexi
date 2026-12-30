@@ -123,10 +123,17 @@ export class IndexedDBSchemaEditor
       ? instance.getFields()
       : this._extractFieldsFallback(instance);
 
+    const pkFields = typeof instance.getPrimaryKeyFields === "function"
+      ? instance.getPrimaryKeyFields()
+      : [];
     const pkField = typeof instance.getPrimaryKeyField === "function"
       ? instance.getPrimaryKeyField()
       : undefined;
-    const keyPath = pkField?.getColumnName() ?? "id";
+    const isCompositePk = pkFields.length > 1;
+    const keyPath: string | string[] = isCompositePk
+      ? pkFields.map((f) => f.getColumnName())
+      : (pkField?.getColumnName() ?? "id");
+    const autoIncrement = !isCompositePk;
 
     const plannedIndexes = this._collectModelIndexes(model, tableName, fields);
 
@@ -142,7 +149,7 @@ export class IndexedDBSchemaEditor
         if (!db.objectStoreNames.contains(tableName)) {
           store = db.createObjectStore(tableName, {
             keyPath,
-            autoIncrement: true,
+            autoIncrement,
           });
         } else {
           store = tx.objectStore(tableName);
@@ -777,7 +784,9 @@ export class IndexedDBSchemaEditor
     field: AnyField,
   ): string | null {
     const typeName = this._getFieldTypeName(field);
-    if (typeName === "ManyToManyField") {
+    if (
+      typeName === "ManyToManyField" || typeName === "CompositePrimaryKey"
+    ) {
       return null;
     }
     if (typeof field.getColumnName === "function") {

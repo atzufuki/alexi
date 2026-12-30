@@ -9,6 +9,7 @@
 
 import type { Model } from "../models/model.ts";
 import type { Field } from "../fields/field.ts";
+import { CompositePrimaryKey } from "../fields/composite_pk.ts";
 
 // Use unknown for generic field type in migration context
 // deno-lint-ignore no-explicit-any
@@ -521,6 +522,12 @@ export class MigrationSchemaEditor {
     fieldName: string,
     field: AnyField,
   ): Promise<void> {
+    if (field instanceof CompositePrimaryKey) {
+      throw new Error(
+        `Cannot add CompositePrimaryKey '${fieldName}' to existing model '${model.name}' via addField(). ` +
+          `Changing a table's primary key requires recreating the table or using schema.executeSQL().`,
+      );
+    }
     const tableName = this._getTableName(model);
 
     this._log(`Adding field ${fieldName} to ${model.name}...`);
@@ -581,6 +588,12 @@ export class MigrationSchemaEditor {
     const resolvedField: AnyField | undefined = field ??
       // deno-lint-ignore no-explicit-any
       (new (model as any)())[fieldName] as AnyField | undefined;
+    if (resolvedField instanceof CompositePrimaryKey) {
+      throw new Error(
+        `Cannot deprecate CompositePrimaryKey '${fieldName}' on '${model.name}' via deprecateField(). ` +
+          `Changing a table's primary key requires recreating the table or using schema.executeSQL().`,
+      );
+    }
     const columnName = resolvedField
       ? this._resolveColumnName(fieldName, resolvedField)
       : fieldName;
@@ -679,6 +692,12 @@ export class MigrationSchemaEditor {
     newField: AnyField,
     options?: AlterFieldOptions,
   ): Promise<void> {
+    if (newField instanceof CompositePrimaryKey) {
+      throw new Error(
+        `Cannot alter CompositePrimaryKey '${fieldName}' on '${model.name}' via alterField(). ` +
+          `Changing a table's primary key requires recreating the table or using schema.executeSQL().`,
+      );
+    }
     const tableName = this._getTableName(model);
     const columnName = this._resolveColumnName(fieldName, newField);
     const deprecatedName = this._getDeprecatedName(columnName);

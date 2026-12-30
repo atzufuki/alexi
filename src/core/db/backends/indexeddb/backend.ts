@@ -427,9 +427,34 @@ export class IndexedDBBackend extends DatabaseBackend {
    * Any caller that needs to use `this._db` after this call must also await
    * `this._ensureStoreQueue` to ensure no concurrent upgrade is in progress.
    */
+  private _getStoreKeyConfig<T extends Model>(
+    instance: T,
+  ): { keyPath: string | string[]; autoIncrement: boolean; pkCols: string[] } {
+    const pkCols = this.getPrimaryKeyColumns(instance);
+    if (pkCols.length > 1) {
+      return { keyPath: pkCols, autoIncrement: false, pkCols };
+    }
+    return { keyPath: pkCols[0], autoIncrement: true, pkCols };
+  }
+
+  private _pkMatches(
+    record: Record<string, unknown>,
+    pkCols: string[],
+    excludeId: unknown,
+  ): boolean {
+    if (excludeId === undefined) return false;
+    if (pkCols.length > 1) {
+      if (!Array.isArray(excludeId) || excludeId.length !== pkCols.length) {
+        return false;
+      }
+      return pkCols.every((col, i) => record[col] === excludeId[i]);
+    }
+    return record[pkCols[0]] === excludeId;
+  }
+
   async ensureStore(
     storeName: string,
-    keyPath = "id",
+    keyPath: string | string[] = "id",
     autoIncrement = true,
   ): Promise<void> {
     if (this._storeNames.has(storeName)) {
@@ -456,7 +481,7 @@ export class IndexedDBBackend extends DatabaseBackend {
    */
   private async _doEnsureStore(
     storeName: string,
-    keyPath = "id",
+    keyPath: string | string[] = "id",
     autoIncrement = true,
   ): Promise<void> {
     // Double-check: a previous queued call may have already created the store.
@@ -485,11 +510,11 @@ export class IndexedDBBackend extends DatabaseBackend {
 
     const instance = new state.model();
     const tableName = instance.getTableName();
-    const pkCol = this.getPrimaryKeyColumn(instance);
+    const { keyPath, autoIncrement } = this._getStoreKeyConfig(instance);
 
     // Ensure the store exists, then wait for all queued upgrades to settle
     // before using this._db (a concurrent upgrade closes/reopens the connection).
-    await this.ensureStore(tableName, pkCol);
+    await this.ensureStore(tableName, keyPath, autoIncrement);
     await this._ensureStoreQueue;
 
     // Resolve nested FK lookups (e.g., projectRole__project = 123)
@@ -554,14 +579,42 @@ export class IndexedDBBackend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
-    const pkCol = this.getPrimaryKeyColumn(instance);
-    await this.ensureStore(tableName, pkCol);
+    const { keyPath, autoIncrement, pkCols } = this._getStoreKeyConfig(
+      instance,
+    );
+    const isComposite = pkCols.length > 1;
+    await this.ensureStore(tableName, keyPath, autoIncrement);
 
     const data = instance.toDB();
 
     // Check unique field constraints before inserting
     await this._validateUniqueFields(instance, data);
 
+    if (isComposite) {
+      if (pkCols.some((c) => data[c] === null || data[c] === undefined)) {
+        throw new Error(
+          `Cannot insert '${instance.constructor.name}': all composite primary key columns (${
+            pkCols.join(", ")
+          }) must be non-null.`,
+        );
+      }
+
+      return new Promise((resolve, reject) => {
+        const tx = this._db!.transaction(tableName, "readwrite");
+        const store = tx.objectStore(tableName);
+        const request = store.add(data);
+
+        request.onsuccess = () => {
+          resolve(data);
+        };
+
+        request.onerror = () => {
+          reject(request.error);
+        };
+      });
+    }
+
+    const pkCol = pkCols[0];
     // If PK is null/undefined, IndexedDB will auto-generate it
     const hasId = data[pkCol] !== null && data[pkCol] !== undefined;
 
@@ -596,13 +649,19 @@ export class IndexedDBBackend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
-    const pkCol = this.getPrimaryKeyColumn(instance);
-    await this.ensureStore(tableName, pkCol);
+    const { keyPath, autoIncrement, pkCols } = this._getStoreKeyConfig(
+      instance,
+    );
+    const isComposite = pkCols.length > 1;
+    await this.ensureStore(tableName, keyPath, autoIncrement);
 
     const data = instance.toDB();
-    const id = data[pkCol];
+    const id = isComposite ? pkCols.map((c) => data[c]) : data[pkCols[0]];
+    const hasId = isComposite
+      ? (id as unknown[]).every((v) => v !== null && v !== undefined)
+      : id !== null && id !== undefined;
 
-    if (id === null || id === undefined) {
+    if (!hasId) {
       throw new Error("Cannot update a record without an ID");
     }
 
@@ -631,8 +690,12 @@ export class IndexedDBBackend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
-    const pkCol = this.getPrimaryKeyColumn(instance);
-    await this.ensureStore(tableName, pkCol);
+    const { keyPath, autoIncrement, pkCols } = this._getStoreKeyConfig(
+      instance,
+    );
+    const isComposite = pkCols.length > 1;
+    const pkColSet = new Set(pkCols);
+    await this.ensureStore(tableName, keyPath, autoIncrement);
 
     const id = instance.pk;
 
@@ -660,14 +723,26 @@ export class IndexedDBBackend extends DatabaseBackend {
     const newData = instance.toDB();
     const merged: Record<string, unknown> = {
       ...(existing ?? {}),
-      [pkCol]: id,
     };
+    if (isComposite && Array.isArray(id)) {
+      for (let i = 0; i < pkCols.length; i++) {
+        merged[pkCols[i]] = id[i];
+      }
+    } else {
+      merged[pkCols[0]] = id;
+    }
 
     for (const fieldName of fields) {
       const colName = this.resolveFieldColumnName(instance, fieldName);
-      if (Object.prototype.hasOwnProperty.call(newData, colName)) {
+      if (
+        !pkColSet.has(colName) &&
+        Object.prototype.hasOwnProperty.call(newData, colName)
+      ) {
         merged[colName] = newData[colName];
-      } else if (Object.prototype.hasOwnProperty.call(newData, fieldName)) {
+      } else if (
+        !pkColSet.has(fieldName) &&
+        Object.prototype.hasOwnProperty.call(newData, fieldName)
+      ) {
         merged[fieldName] = newData[fieldName];
       }
     }
@@ -700,7 +775,7 @@ export class IndexedDBBackend extends DatabaseBackend {
   ): Promise<void> {
     const fields = instance.getFields();
     const tableName = instance.getTableName();
-    const pkCol = this.getPrimaryKeyColumn(instance);
+    const pkCols = this.getPrimaryKeyColumns(instance);
 
     if (!this._storeNames.has(tableName)) {
       return; // Store doesn't exist yet, no conflicts possible
@@ -731,7 +806,7 @@ export class IndexedDBBackend extends DatabaseBackend {
 
         for (const record of allRecords) {
           // Skip the current record if updating
-          if (excludeId !== undefined && record[pkCol] === excludeId) continue;
+          if (this._pkMatches(record, pkCols, excludeId)) continue;
 
           // Check if field value matches (case-insensitive for strings)
           const existingValue = record[colName];
@@ -816,6 +891,10 @@ export class IndexedDBBackend extends DatabaseBackend {
 
     const instance = new model();
     const tableName = instance.getTableName();
+    const entries = this.resolvePrimaryKeyEntries(instance, id);
+    const lookupKey = entries.length > 1
+      ? entries.map((e) => e.value)
+      : entries[0].value;
 
     if (!this._storeNames.has(tableName)) {
       return null;
@@ -824,7 +903,7 @@ export class IndexedDBBackend extends DatabaseBackend {
     return new Promise((resolve, reject) => {
       const tx = this._db!.transaction(tableName, "readonly");
       const store = tx.objectStore(tableName);
-      const request = store.get(id as IDBValidKey);
+      const request = store.get(lookupKey as IDBValidKey);
 
       request.onsuccess = () => {
         resolve((request.result as Record<string, unknown>) ?? null);
@@ -858,8 +937,11 @@ export class IndexedDBBackend extends DatabaseBackend {
     }
 
     const tableName = instances[0].getTableName();
-    const pkCol = this.getPrimaryKeyColumn(instances[0]);
-    await this.ensureStore(tableName, pkCol);
+    const { keyPath, autoIncrement, pkCols } = this._getStoreKeyConfig(
+      instances[0],
+    );
+    const isComposite = pkCols.length > 1;
+    await this.ensureStore(tableName, keyPath, autoIncrement);
 
     const results: Record<string, unknown>[] = [];
 
@@ -872,21 +954,38 @@ export class IndexedDBBackend extends DatabaseBackend {
 
       for (const instance of instances) {
         const data = instance.toDB();
-        const hasId = data[pkCol] !== null && data[pkCol] !== undefined;
-
         let request: IDBRequest<IDBValidKey>;
 
-        if (hasId) {
-          request = store.put(data);
+        if (isComposite) {
+          if (pkCols.some((c) => data[c] === null || data[c] === undefined)) {
+            hasError = true;
+            reject(
+              new Error(
+                `Cannot bulkInsert '${instance.constructor.name}': all composite primary key columns (${
+                  pkCols.join(", ")
+                }) must be non-null.`,
+              ),
+            );
+            return;
+          }
+          request = store.add(data);
         } else {
-          const insertData = { ...data };
-          delete insertData[pkCol];
-          request = store.add(insertData);
+          const pkCol = pkCols[0];
+          const hasId = data[pkCol] !== null && data[pkCol] !== undefined;
+          if (hasId) {
+            request = store.put(data);
+          } else {
+            const insertData = { ...data };
+            delete insertData[pkCol];
+            request = store.add(insertData);
+          }
         }
 
         request.onsuccess = () => {
           if (hasError) return;
-          data[pkCol] = request.result as unknown;
+          if (!isComposite) {
+            data[pkCols[0]] = request.result as unknown;
+          }
           results.push(data);
           completed++;
 
@@ -915,15 +1014,24 @@ export class IndexedDBBackend extends DatabaseBackend {
     }
 
     const tableName = instances[0].getTableName();
-    const pkCol = this.getPrimaryKeyColumn(instances[0]);
-    await this.ensureStore(tableName, pkCol);
+    const { keyPath, autoIncrement, pkCols } = this._getStoreKeyConfig(
+      instances[0],
+    );
+    const isComposite = pkCols.length > 1;
+    const pkColSet = new Set(pkCols);
+    await this.ensureStore(tableName, keyPath, autoIncrement);
 
     // Prepare merged records for each instance that has a primary key
     const toWrite: Record<string, unknown>[] = [];
     for (const instance of instances) {
       const newData = instance.toDB();
-      const id = newData[pkCol];
-      if (id === null || id === undefined) continue;
+      const id = isComposite
+        ? pkCols.map((c) => newData[c])
+        : newData[pkCols[0]];
+      const hasId = isComposite
+        ? (id as unknown[]).every((v) => v !== null && v !== undefined)
+        : id !== null && id !== undefined;
+      if (!hasId) continue;
 
       const existing = await new Promise<Record<string, unknown> | undefined>(
         (resolve, reject) => {
@@ -938,19 +1046,26 @@ export class IndexedDBBackend extends DatabaseBackend {
 
       const merged: Record<string, unknown> = {
         ...(existing ?? {}),
-        [pkCol]: id,
       };
+      if (isComposite && Array.isArray(id)) {
+        for (let i = 0; i < pkCols.length; i++) {
+          merged[pkCols[i]] = id[i];
+        }
+      } else {
+        merged[pkCols[0]] = id;
+      }
+
       let hasUpdates = false;
       for (const fieldName of fields) {
         const colName = this.resolveFieldColumnName(instance, fieldName);
         if (
-          colName !== pkCol &&
+          !pkColSet.has(colName) &&
           Object.prototype.hasOwnProperty.call(newData, colName)
         ) {
           merged[colName] = newData[colName];
           hasUpdates = true;
         } else if (
-          fieldName !== pkCol &&
+          !pkColSet.has(fieldName) &&
           Object.prototype.hasOwnProperty.call(newData, fieldName)
         ) {
           merged[fieldName] = newData[fieldName];
@@ -1054,7 +1169,8 @@ export class IndexedDBBackend extends DatabaseBackend {
     const records = await this.execute(state);
     const instance = new state.model();
     const tableName = instance.getTableName();
-    const pkCol = this.getPrimaryKeyColumn(instance);
+    const pkCols = this.getPrimaryKeyColumns(instance);
+    const isComposite = pkCols.length > 1;
 
     if (records.length === 0) {
       return 0;
@@ -1068,7 +1184,10 @@ export class IndexedDBBackend extends DatabaseBackend {
       let hasError = false;
 
       for (const record of records) {
-        const request = store.delete(record[pkCol] as IDBValidKey);
+        const key = isComposite
+          ? pkCols.map((c) => record[c])
+          : record[pkCols[0]];
+        const request = store.delete(key as IDBValidKey);
 
         request.onsuccess = () => {
           if (hasError) return;

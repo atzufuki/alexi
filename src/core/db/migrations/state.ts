@@ -9,6 +9,7 @@
  */
 
 import type { Field } from "../fields/field.ts";
+import { CompositePrimaryKey } from "../fields/composite_pk.ts";
 import type { IndexDefinition, Model, ModelMeta } from "../models/model.ts";
 import type { DatabaseBackend } from "../backends/backend.ts";
 import type { LoadedMigration } from "./loader.ts";
@@ -37,6 +38,10 @@ export interface FieldState {
    * `ManyToManyField`), normalized to a string class name (or `"self"`).
    */
   relatedModel?: string;
+  /**
+   * Ordered constituent field names for {@link CompositePrimaryKey} fields.
+   */
+  compositeFields?: string[];
 }
 
 /**
@@ -56,6 +61,10 @@ export function fieldToState(field: Field<unknown>): FieldState {
     options,
     columnName: field.getColumnName(),
   };
+
+  if (field instanceof CompositePrimaryKey) {
+    state.compositeFields = [...field.fields];
+  }
 
   // Capture target model name for relation fields whose first constructor arg
   // is stored on the field instance rather than inside `field.options`.

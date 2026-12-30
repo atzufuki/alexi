@@ -17,7 +17,11 @@
  */
 
 import type { AdminSite } from "../site.ts";
-import { type ModelAdmin, normalizeQueryset } from "../model_admin.ts";
+import {
+  encodeObjectPk,
+  type ModelAdmin,
+  normalizeQueryset,
+} from "../model_admin.ts";
 import type { DatabaseBackend } from "../../db/mod.ts";
 import { getModelFields, getModelMeta } from "../introspection.ts";
 import {
@@ -440,9 +444,9 @@ export async function renderChangeList(
   // --- Build table rows ---
   const emptyDisplay = modelAdmin.emptyValueDisplay ?? "-";
   const rows = allData.map((item) => {
-    const id = String(
-      item[pkFieldName] ?? item.id ?? item[fields[0]?.name] ?? "",
-    );
+    const id = meta.isCompositePrimaryKey
+      ? encodeObjectPk(modelAdmin.model, item)
+      : String(item[pkFieldName] ?? item.id ?? item[fields[0]?.name] ?? "");
     const changeUrl = modelAdmin.getDetailUrl(id);
 
     const cells = listDisplay.map((fieldName) => ({

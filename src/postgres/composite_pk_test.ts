@@ -1,0 +1,180 @@
+/**
+ * PostgreSQL CompositePrimaryKey SchemaEditor & QueryBuilder Tests
+ *
+ * Pure unit tests (no live Postgres server required) verifying:
+ * - `PostgresSchemaEditor` dry-run DDL emits `PRIMARY KEY ("col1", "col2")`
+ * - `PostgresSchemaEditor` rejects `ForeignKey` targeting composite-PK models
+ * - `PostgresQueryBuilder` builds composite-PK `UPDATE`, `DELETE`, `GROUP BY`,
+ *   and reversed `ORDER BY` SQL accurately
+ */
+
+import {
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+} from "jsr:@std/assert@1";
+import {
+  AutoField,
+  CharField,
+  CompositePrimaryKey,
+  Count,
+  ForeignKey,
+  IntegerField,
+  Manager,
+  Model,
+  OnDelete,
+} from "@alexi/core/db";
+import { PostgresQueryBuilder } from "./query_builder.ts";
+import { PostgresSchemaEditor } from "./schema_editor.ts";
+
+class PgObligation extends Model {
+  id = new AutoField({ primaryKey: true });
+  name = new CharField({ maxLength: 100 });
+
+  static objects = new Manager(PgObligation);
+  static override meta = { dbTable: "pg_cpk_obligations" };
+}
+
+class PgObligationCompletion extends Model {
+  id = new CompositePrimaryKey("obligation", "periodKey");
+  obligation = new ForeignKey(PgObligation, { onDelete: OnDelete.CASCADE });
+  periodKey = new CharField({ maxLength: 20, dbColumn: "period_key" });
+  status = new CharField({ maxLength: 20, default: "done" });
+  externalCode = new CharField({ maxLength: 50, unique: true, null: true });
+
+  static objects = new Manager(PgObligationCompletion);
+  static override meta = { dbTable: "pg_cpk_obligation_completions" };
+}
+
+class PgBadFkChild extends Model {
+  id = new AutoField({ primaryKey: true });
+  completion = new ForeignKey(PgObligationCompletion, {
+    onDelete: OnDelete.CASCADE,
+  });
+
+  static override meta = { dbTable: "pg_cpk_bad_fk_child" };
+}
+
+class PgValidToFieldChild extends Model {
+  id = new AutoField({ primaryKey: true });
+  completion = new ForeignKey(PgObligationCompletion, {
+    toField: "externalCode",
+    onDelete: OnDelete.CASCADE,
+  });
+
+  static override meta = { dbTable: "pg_cpk_valid_to_field_child" };
+}
+
+const dummyPool = {
+  query: async () => ({ rows: [] }),
+};
+
+Deno.test("PostgresSchemaEditor: CompositePrimaryKey DDL & ForeignKey target rejection", async () => {
+  const editor = new PostgresSchemaEditor(dummyPool, {
+    schema: "public",
+    dryRun: true,
+  });
+
+  await editor.createTable(PgObligationCompletion);
+  const stmts = editor.getGeneratedSQL().map((s) => s.sql);
+  const createSql = stmts.find((s) =>
+    s.includes('"pg_cpk_obligation_completions"')
+  )!;
+
+  assertStringIncludes(
+    createSql,
+    'PRIMARY KEY ("obligation_id", "period_key")',
+  );
+  assertStringIncludes(createSql, '"obligation_id" INTEGER NOT NULL');
+  assertStringIncludes(createSql, '"period_key" VARCHAR(20) NOT NULL');
+  assertStringIncludes(
+    createSql,
+    'FOREIGN KEY ("obligation_id") REFERENCES "public"."pg_cpk_obligations"("id") ON DELETE CASCADE',
+  );
+  // Virtual CompositePrimaryKey field must NOT emit an "id" column definition
+  assertEquals(createSql.includes('"id" '), false);
+
+  // ForeignKey targeting composite-PK model is rejected
+  await assertRejects(
+    () => editor.createTable(PgBadFkChild),
+    Error,
+    "CompositePrimaryKey",
+  );
+
+  // ForeignKey targeting a separate single unique column via toField succeeds
+  await editor.createTable(PgValidToFieldChild);
+  const childSql = editor
+    .getGeneratedSQL()
+    .map((s) => s.sql)
+    .find((s) => s.includes('"pg_cpk_valid_to_field_child"'))!;
+  assertStringIncludes(
+    childSql,
+    'REFERENCES "public"."pg_cpk_obligation_completions"("externalCode")',
+  );
+});
+
+Deno.test("PostgresQueryBuilder: composite PK UPDATE, DELETE, GROUP BY, reversed ORDER BY, and pk lookups", () => {
+  // buildUpdate with composite PK
+  const upd = PostgresQueryBuilder.buildUpdate(
+    "pg_cpk_obligation_completions",
+    [42, "2026-01"],
+    { status: "verified" },
+    "public",
+    ["obligation_id", "period_key"],
+  );
+  assertEquals(
+    upd.sql,
+    'UPDATE "public"."pg_cpk_obligation_completions" SET "status" = $1 WHERE "obligation_id" = $2 AND "period_key" = $3 RETURNING *',
+  );
+  assertEquals(upd.params, ["verified", 42, "2026-01"]);
+
+  // buildDelete with composite PK
+  const del = PostgresQueryBuilder.buildDelete(
+    "pg_cpk_obligation_completions",
+    [42, "2026-01"],
+    "public",
+    ["obligation_id", "period_key"],
+  );
+  assertEquals(
+    del.sql,
+    'DELETE FROM "public"."pg_cpk_obligation_completions" WHERE "obligation_id" = $1 AND "period_key" = $2',
+  );
+  assertEquals(del.params, [42, "2026-01"]);
+
+  // QuerySet with pk, pk__in, annotate (GROUP BY), and reverse()
+  const pkQs = PgObligationCompletion.objects.filter({
+    pk: [42, "2026-01"],
+  });
+  const pkCompiled = new PostgresQueryBuilder(pkQs.state).buildSelect();
+  assertStringIncludes(
+    pkCompiled.sql!,
+    'WHERE "public"."pg_cpk_obligation_completions"."obligation_id" = $1 AND "public"."pg_cpk_obligation_completions"."period_key" = $2',
+  );
+  assertEquals(pkCompiled.params, [42, "2026-01"]);
+
+  const inQs = PgObligationCompletion.objects.filter({
+    pk__in: [
+      [1, "2026-01"],
+      [2, "2026-02"],
+    ],
+  });
+  const inCompiled = new PostgresQueryBuilder(inQs.state).buildSelect();
+  assertStringIncludes(
+    inCompiled.sql!,
+    '("public"."pg_cpk_obligation_completions"."obligation_id" = $1 AND "public"."pg_cpk_obligation_completions"."period_key" = $2) OR ("public"."pg_cpk_obligation_completions"."obligation_id" = $3 AND "public"."pg_cpk_obligation_completions"."period_key" = $4)',
+  );
+  assertEquals(inCompiled.params, [1, "2026-01", 2, "2026-02"]);
+
+  const aggQs = PgObligationCompletion.objects
+    .annotate({ total: Count("*") })
+    .reverse();
+  const aggCompiled = new PostgresQueryBuilder(aggQs.state).buildSelect();
+  assertStringIncludes(
+    aggCompiled.sql!,
+    'GROUP BY "public"."pg_cpk_obligation_completions"."obligation_id", "public"."pg_cpk_obligation_completions"."period_key"',
+  );
+  assertStringIncludes(
+    aggCompiled.sql!,
+    'ORDER BY "obligation_id" DESC, "period_key" DESC',
+  );
+});

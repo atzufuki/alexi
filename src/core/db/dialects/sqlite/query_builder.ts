@@ -93,11 +93,15 @@ export class SQLiteQueryBuilder<T extends Model> {
   }
 
   /**
-   * Get the primary key column name for the queried model.
+   * Get the primary key column names for the queried model.
    */
-  private getPrimaryKeyColumn(): string {
+  private getPrimaryKeyColumns(): string[] {
     const instance = new this.state.model();
-    return instance.getPrimaryKeyField()?.getColumnName() ?? "id";
+    const pkFields = instance.getPrimaryKeyFields();
+    if (pkFields.length > 0) {
+      return pkFields.map((f) => f.getColumnName());
+    }
+    return ["id"];
   }
 
   /**
@@ -160,8 +164,10 @@ export class SQLiteQueryBuilder<T extends Model> {
 
     // GROUP BY (required when annotations are present)
     if (Object.keys(this.state.annotations).length > 0) {
-      const pkCol = this.getPrimaryKeyColumn();
-      const groupCols = [`${this.quote(this.tableName)}.${this.quote(pkCol)}`];
+      const pkCols = this.getPrimaryKeyColumns();
+      const groupCols = pkCols.map(
+        (pkCol) => `${this.quote(this.tableName)}.${this.quote(pkCol)}`,
+      );
       parts.push("GROUP BY", groupCols.join(", "));
     }
 
@@ -836,11 +842,14 @@ export class SQLiteQueryBuilder<T extends Model> {
 
     if (ordering.length === 0) {
       if (this.state.reversed) {
-        const pk = this.getPrimaryKeyColumn();
-        const col = hasJoins
-          ? `${this.quote(this.tableName)}.${this.quote(pk)}`
-          : this.quote(pk);
-        return `${col} DESC`;
+        return this.getPrimaryKeyColumns()
+          .map((pk) => {
+            const col = hasJoins
+              ? `${this.quote(this.tableName)}.${this.quote(pk)}`
+              : this.quote(pk);
+            return `${col} DESC`;
+          })
+          .join(", ");
       }
       return null;
     }
@@ -933,23 +942,39 @@ export class SQLiteQueryBuilder<T extends Model> {
   }
 
   /**
-   * Build an `UPDATE … SET … WHERE id = ?` query.
+   * Build an `UPDATE … SET … WHERE …` query for single or composite primary keys.
    *
    * @param tableName - The target table.
-   * @param id - The primary key value.
-   * @param data - Column → value map (must not include `id`).
-   * @param idColumn - Name of the primary key column. Defaults to `"id"`.
+   * @param id - Primary key value (scalar for single PK, tuple array for composite PK).
+   * @param data - Column → value map (must not include PK columns).
+   * @param idColumn - Name(s) of the primary key column(s). Defaults to `"id"`.
    */
   static buildUpdate(
     tableName: string,
     id: unknown,
     data: Record<string, unknown>,
-    idColumn = "id",
+    idColumn: string | string[] = "id",
   ): CompiledQuery {
     const columns = Object.keys(data);
-    const params = [...Object.values(data), id];
     const setClauses = columns.map((col) => `"${col}" = ?`);
 
+    if (Array.isArray(idColumn)) {
+      if (!Array.isArray(id) || id.length !== idColumn.length) {
+        throw new Error(
+          `Composite primary key update on '${tableName}' requires ${idColumn.length} values (${
+            idColumn.join(", ")
+          }).`,
+        );
+      }
+      const whereClauses = idColumn.map((col) => `"${col}" = ?`).join(" AND ");
+      const params = [...Object.values(data), ...id];
+      const sql = `UPDATE "${tableName}" SET ${
+        setClauses.join(", ")
+      } WHERE ${whereClauses}`;
+      return { sql, params };
+    }
+
+    const params = [...Object.values(data), id];
     const sql = `UPDATE "${tableName}" SET ${
       setClauses.join(", ")
     } WHERE "${idColumn}" = ?`;
@@ -958,17 +983,32 @@ export class SQLiteQueryBuilder<T extends Model> {
   }
 
   /**
-   * Build a `DELETE FROM … WHERE id = ?` query.
+   * Build a `DELETE FROM … WHERE …` query for single or composite primary keys.
    *
    * @param tableName - The target table.
-   * @param id - The primary key value.
-   * @param idColumn - Name of the primary key column. Defaults to `"id"`.
+   * @param id - Primary key value (scalar for single PK, tuple array for composite PK).
+   * @param idColumn - Name(s) of the primary key column(s). Defaults to `"id"`.
    */
   static buildDelete(
     tableName: string,
     id: unknown,
-    idColumn = "id",
+    idColumn: string | string[] = "id",
   ): CompiledQuery {
+    if (Array.isArray(idColumn)) {
+      if (!Array.isArray(id) || id.length !== idColumn.length) {
+        throw new Error(
+          `Composite primary key delete on '${tableName}' requires ${idColumn.length} values (${
+            idColumn.join(", ")
+          }).`,
+        );
+      }
+      const whereClauses = idColumn.map((col) => `"${col}" = ?`).join(" AND ");
+      return {
+        sql: `DELETE FROM "${tableName}" WHERE ${whereClauses}`,
+        params: [...id],
+      };
+    }
+
     return {
       sql: `DELETE FROM "${tableName}" WHERE "${idColumn}" = ?`,
       params: [id],

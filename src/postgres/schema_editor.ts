@@ -11,6 +11,7 @@
  */
 
 import {
+  CompositePrimaryKey,
   type Field,
   type Model,
   type ModelMeta,
@@ -194,8 +195,38 @@ export class PostgresSchemaEditor
   ): { column: string; sqlType: string } {
     const modelClass = this.resolveRelatedModelClass(relatedModel);
     if (modelClass) {
+      let inst: Model | null = null;
       try {
-        const inst = new modelClass();
+        inst = new modelClass();
+      } catch {
+        // Fallback when related model cannot be instantiated
+      }
+      if (inst) {
+        const pkField = inst.getPrimaryKeyField();
+        if (pkField instanceof CompositePrimaryKey) {
+          const target = toField ? inst.getFields()[toField] : undefined;
+          if (
+            !toField ||
+            toField === pkField.name ||
+            !target ||
+            target instanceof CompositePrimaryKey ||
+            !target.contributesToColumns() ||
+            !target.options.unique
+          ) {
+            throw new Error(
+              `ForeignKey cannot reference model '${modelClass.name}' because it uses a ` +
+                `CompositePrimaryKey (${pkField.fields.join(", ")}). ` +
+                `ForeignKey targeting composite primary keys is not supported (Django 5.2 limitation).`,
+            );
+          }
+          const targetType = getFieldType(target);
+          return {
+            column: target.getColumnName(),
+            sqlType: targetType
+              ? this.mapFkTargetSqlType(targetType, getFieldOptions(target))
+              : "INTEGER",
+          };
+        }
         if (toField && toField !== "id") {
           const target = inst.getFields()[toField];
           const targetType = getFieldType(target);
@@ -206,7 +237,6 @@ export class PostgresSchemaEditor
               : "INTEGER",
           };
         }
-        const pkField = inst.getPrimaryKeyField();
         const pkType = getFieldType(pkField);
         return {
           column: pkField?.getColumnName() ?? "id",
@@ -214,8 +244,6 @@ export class PostgresSchemaEditor
             ? this.mapFkTargetSqlType(pkType, getFieldOptions(pkField))
             : "INTEGER",
         };
-      } catch {
-        // Fallback when related model cannot be instantiated
       }
     }
     return { column: toField ?? "id", sqlType: "INTEGER" };
@@ -292,8 +320,11 @@ export class PostgresSchemaEditor
     field: unknown,
     explicitColumnName?: string,
     stagingRelaxed = false,
+    inCompositePk = false,
   ): string | null {
-    if (fieldType === "ManyToManyField") {
+    if (
+      fieldType === "ManyToManyField" || fieldType === "CompositePrimaryKey"
+    ) {
       return null;
     }
 
@@ -339,15 +370,19 @@ export class PostgresSchemaEditor
 
     const parts: string[] = [this.quote(columnName), sqlType];
 
-    // PRIMARY KEY (for non-AutoField primary keys like UUIDField, CharField)
+    // PRIMARY KEY (for non-AutoField single primary keys like UUIDField, CharField)
     if (
-      !stagingRelaxed && options.primaryKey && !sqlType.includes("PRIMARY KEY")
+      !stagingRelaxed && !inCompositePk && options.primaryKey &&
+      !sqlType.includes("PRIMARY KEY")
     ) {
       parts.push("PRIMARY KEY");
     }
 
-    // NOT NULL
-    if (!stagingRelaxed && options.null === false && !options.primaryKey) {
+    // NOT NULL (constituent columns of a composite primary key are always NOT NULL)
+    if (
+      !stagingRelaxed &&
+      (inCompositePk || (options.null === false && !options.primaryKey))
+    ) {
       parts.push("NOT NULL");
     }
 
@@ -403,6 +438,20 @@ export class PostgresSchemaEditor
     const dbIndexColumns: string[] = [];
     const m2mFields: Array<{ name: string; field: unknown }> = [];
 
+    // Detect CompositePrimaryKey (Django 5.2-style virtual field)
+    let compositePkField: CompositePrimaryKey | null = null;
+    const compositePkFieldSet = new Set<string>();
+    for (const [fieldName, field] of Object.entries(instance)) {
+      if (fieldName.startsWith("_") || fieldName === "pk") continue;
+      if (field instanceof CompositePrimaryKey) {
+        compositePkField = field;
+        for (const f of field.fields) {
+          compositePkFieldSet.add(f);
+        }
+        break;
+      }
+    }
+
     for (const [fieldName, field] of Object.entries(instance)) {
       if (fieldName.startsWith("_") || fieldName === "pk") {
         continue;
@@ -413,12 +462,24 @@ export class PostgresSchemaEditor
         continue;
       }
 
+      if (fieldType === "CompositePrimaryKey") {
+        continue;
+      }
+
       if (fieldType === "ManyToManyField") {
         m2mFields.push({ name: fieldName, field });
         continue;
       }
 
-      const columnDef = this.buildColumnDefinition(fieldName, fieldType, field);
+      const inCompositePk = compositePkFieldSet.has(fieldName);
+      const columnDef = this.buildColumnDefinition(
+        fieldName,
+        fieldType,
+        field,
+        undefined,
+        false,
+        inCompositePk,
+      );
       if (columnDef) {
         columns.push(columnDef);
         const opts = getFieldOptions(field);
@@ -452,6 +513,19 @@ export class PostgresSchemaEditor
 
     if (columns.length === 0) {
       throw new Error(`Model ${model.name} has no valid fields`);
+    }
+
+    // CompositePrimaryKey table-level PRIMARY KEY constraint
+    if (compositePkField) {
+      const pkCols = compositePkField.fields.map((f) => {
+        if (!(f in instance)) {
+          throw new Error(
+            `CompositePrimaryKey on '${model.name}' references nonexistent field '${f}'.`,
+          );
+        }
+        return this.quote(this.resolveColumnName(instance, f));
+      });
+      constraints.unshift(`PRIMARY KEY (${pkCols.join(", ")})`);
     }
 
     // ModelMeta.uniqueTogether constraints

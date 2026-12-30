@@ -515,8 +515,48 @@ export abstract class DatabaseBackend {
    * Defaults to `"id"` if the model declares no explicit primary key field.
    */
   protected getPrimaryKeyColumn<T extends Model>(instance: T): string {
-    const pkField = instance.getPrimaryKeyField();
-    return pkField?.getColumnName() ?? "id";
+    const pkCols = this.getPrimaryKeyColumns(instance);
+    return pkCols[0] ?? "id";
+  }
+
+  /**
+   * Get all database column names composing the model's primary key.
+   *
+   * - Single-PK models return a 1-element array (e.g. `["id"]`).
+   * - Composite-PK models return the constituent column names in declared order
+   *   (e.g. `["obligation_id", "period_key"]`).
+   */
+  protected getPrimaryKeyColumns<T extends Model>(instance: T): string[] {
+    const pkFields = instance.getPrimaryKeyFields();
+    if (pkFields.length > 0) {
+      return pkFields.map((f) => f.getColumnName());
+    }
+    return ["id"];
+  }
+
+  /**
+   * Resolve a primary key value (scalar or composite tuple) into ordered
+   * `{ column, value }` pairs for the given model class.
+   */
+  protected resolvePrimaryKeyEntries<T extends Model>(
+    modelOrInstance: (new () => T) | T,
+    id: unknown,
+  ): Array<{ column: string; value: unknown }> {
+    const instance = typeof modelOrInstance === "function"
+      ? new modelOrInstance()
+      : modelOrInstance;
+    const pkCols = this.getPrimaryKeyColumns(instance);
+    if (pkCols.length > 1) {
+      if (!Array.isArray(id) || id.length !== pkCols.length) {
+        throw new Error(
+          `Composite primary key for '${instance.constructor.name}' requires an array of ${pkCols.length} values (${
+            pkCols.join(", ")
+          }).`,
+        );
+      }
+      return pkCols.map((column, i) => ({ column, value: id[i] }));
+    }
+    return [{ column: pkCols[0], value: id }];
   }
 
   /**

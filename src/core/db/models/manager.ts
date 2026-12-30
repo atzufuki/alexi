@@ -8,6 +8,7 @@
  */
 
 import { isAbstractModel, Model, ModelRegistry } from "./model.ts";
+import { CompositePrimaryKey } from "../fields/composite_pk.ts";
 import { QuerySet } from "../query/queryset.ts";
 import type { Q } from "../query/q.ts";
 import type { DatabaseBackend } from "../backends/backend.ts";
@@ -374,10 +375,23 @@ export class Manager<T extends Model> {
 
     // Set field values from data
     for (const [key, value] of Object.entries(data)) {
+      if (key === "pk") {
+        instance.pk = value;
+        continue;
+      }
       const field = (instance as Record<string, unknown>)[key];
       if (field && typeof field === "object" && "set" in field) {
         (field as { set: (v: unknown) => void }).set(value);
       }
+    }
+
+    const pkField = instance.getPrimaryKeyField();
+    if (pkField instanceof CompositePrimaryKey && !instance.isPkSet()) {
+      throw new Error(
+        `Cannot create ${this._modelClass.name}: all composite primary key fields (${
+          pkField.fields.join(", ")
+        }) must be non-null.`,
+      );
     }
 
     // Emit preSave signal before inserting
@@ -561,10 +575,23 @@ export class Manager<T extends Model> {
       instance.getFields();
 
       for (const [key, value] of Object.entries(data)) {
+        if (key === "pk") {
+          instance.pk = value;
+          continue;
+        }
         const field = (instance as Record<string, unknown>)[key];
         if (field && typeof field === "object" && "set" in field) {
           (field as { set: (v: unknown) => void }).set(value);
         }
+      }
+
+      const pkField = instance.getPrimaryKeyField();
+      if (pkField instanceof CompositePrimaryKey && !instance.isPkSet()) {
+        throw new Error(
+          `Cannot create ${this._modelClass.name}: all composite primary key fields (${
+            pkField.fields.join(", ")
+          }) must be non-null.`,
+        );
       }
 
       instances.push(instance);

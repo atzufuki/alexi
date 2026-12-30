@@ -591,25 +591,81 @@ export class DenoKVBackend extends DatabaseBackend {
   // CRUD Operations
   // ============================================================================
 
+  private _buildKvKey(tableName: string, pk: unknown): Deno.KvKey {
+    if (Array.isArray(pk)) {
+      return [tableName, ...(pk as Deno.KvKeyPart[])];
+    }
+    return [tableName, pk as Deno.KvKeyPart];
+  }
+
+  private _extractRecordPk(
+    instance: Model,
+    record: Record<string, unknown>,
+  ): unknown {
+    const pkCols = this.getPrimaryKeyColumns(instance);
+    if (pkCols.length > 1) {
+      return pkCols.map((c) => record[c]);
+    }
+    return record[pkCols[0]];
+  }
+
+  private _pkMatches(
+    record: Record<string, unknown>,
+    pkCols: string[],
+    excludeId: unknown,
+  ): boolean {
+    if (excludeId === undefined) return false;
+    if (pkCols.length > 1) {
+      if (!Array.isArray(excludeId) || excludeId.length !== pkCols.length) {
+        return false;
+      }
+      return pkCols.every((col, i) => record[col] === excludeId[i]);
+    }
+    return record[pkCols[0]] === excludeId;
+  }
+
   async insert<T extends Model>(
     instance: T,
   ): Promise<Record<string, unknown>> {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
-    const pkCol = this.getPrimaryKeyColumn(instance);
+    const pkCols = this.getPrimaryKeyColumns(instance);
+    const isComposite = pkCols.length > 1;
     const data = instance.toDB();
 
     // Check unique field constraints before inserting
     await this._validateUniqueFields(instance, data);
 
-    // Generate ID if not provided
-    if (data[pkCol] === null || data[pkCol] === undefined) {
-      data[pkCol] = await this._generateId(tableName);
+    let key: Deno.KvKey;
+    if (isComposite) {
+      const pkVals = pkCols.map((c) => data[c]);
+      if (pkVals.some((v) => v === null || v === undefined)) {
+        throw new Error(
+          `Cannot insert '${instance.constructor.name}': all composite primary key columns (${
+            pkCols.join(", ")
+          }) must be non-null.`,
+        );
+      }
+      key = this._buildKvKey(tableName, pkVals);
+      const existing = await this._kv!.get(key);
+      if (existing.value !== null) {
+        throw new Error(
+          `Unique constraint violation: composite primary key (${
+            pkCols.join(", ")
+          }) already exists in ${tableName}`,
+        );
+      }
+    } else {
+      const pkCol = pkCols[0];
+      // Generate ID if not provided
+      if (data[pkCol] === null || data[pkCol] === undefined) {
+        data[pkCol] = await this._generateId(tableName);
+      }
+      key = [tableName, data[pkCol] as Deno.KvKeyPart];
     }
 
     // Store the record
-    const key: Deno.KvKey = [tableName, data[pkCol] as Deno.KvKeyPart];
     await this._kv!.set(key, data);
 
     return data;
@@ -625,7 +681,7 @@ export class DenoKVBackend extends DatabaseBackend {
   ): Promise<void> {
     const fields = instance.getFields();
     const tableName = instance.getTableName();
-    const pkCol = this.getPrimaryKeyColumn(instance);
+    const pkCols = this.getPrimaryKeyColumns(instance);
 
     for (const [fieldName, field] of Object.entries(fields)) {
       if (field.options.unique && !field.options.primaryKey) {
@@ -641,7 +697,7 @@ export class DenoKVBackend extends DatabaseBackend {
         for await (const entry of entries) {
           const record = entry.value;
           // Skip the current record if updating
-          if (excludeId !== undefined && record[pkCol] === excludeId) continue;
+          if (this._pkMatches(record, pkCols, excludeId)) continue;
 
           // Check if field value matches (case-insensitive for strings)
           const existingValue = record[colName];
@@ -684,7 +740,7 @@ export class DenoKVBackend extends DatabaseBackend {
         });
         for await (const entry of entries) {
           const record = entry.value;
-          if (excludeId !== undefined && record[pkCol] === excludeId) continue;
+          if (this._pkMatches(record, pkCols, excludeId)) continue;
           const allMatch = colValues.every(({ col, value }) =>
             record[col] === value
           );
@@ -704,18 +760,23 @@ export class DenoKVBackend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
-    const pkCol = this.getPrimaryKeyColumn(instance);
+    const pkCols = this.getPrimaryKeyColumns(instance);
+    const isComposite = pkCols.length > 1;
     const data = instance.toDB();
-    const id = data[pkCol];
+    const id = isComposite ? pkCols.map((c) => data[c]) : data[pkCols[0]];
 
-    if (id === null || id === undefined) {
+    const hasId = isComposite
+      ? (id as unknown[]).every((v) => v !== null && v !== undefined)
+      : id !== null && id !== undefined;
+
+    if (!hasId) {
       throw new Error("Cannot update a record without an ID");
     }
 
     // Check unique field constraints before updating (exclude current record)
     await this._validateUniqueFields(instance, data, id);
 
-    const key: Deno.KvKey = [tableName, id as Deno.KvKeyPart];
+    const key = this._buildKvKey(tableName, id);
     await this._kv!.set(key, data);
   }
 
@@ -726,14 +787,15 @@ export class DenoKVBackend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
-    const pkCol = this.getPrimaryKeyColumn(instance);
+    const pkCols = this.getPrimaryKeyColumns(instance);
+    const isComposite = pkCols.length > 1;
     const id = instance.pk;
 
     if (id === null || id === undefined) {
       throw new Error("Cannot partially update a record without an ID");
     }
 
-    const key: Deno.KvKey = [tableName, id as Deno.KvKeyPart];
+    const key = this._buildKvKey(tableName, id);
 
     // Fetch the current stored record so we can merge only the changed fields
     const entry = await this._kv!.get<Record<string, unknown>>(key);
@@ -741,13 +803,27 @@ export class DenoKVBackend extends DatabaseBackend {
 
     // Build the new data snapshot with only the listed fields overwritten
     const newData = instance.toDB();
-    const merged: Record<string, unknown> = { ...existing, [pkCol]: id };
+    const merged: Record<string, unknown> = { ...existing };
+    if (isComposite && Array.isArray(id)) {
+      for (let i = 0; i < pkCols.length; i++) {
+        merged[pkCols[i]] = id[i];
+      }
+    } else {
+      merged[pkCols[0]] = id;
+    }
 
+    const pkColSet = new Set(pkCols);
     for (const fieldName of fields) {
       const colName = this.resolveFieldColumnName(instance, fieldName);
-      if (Object.prototype.hasOwnProperty.call(newData, colName)) {
+      if (
+        !pkColSet.has(colName) &&
+        Object.prototype.hasOwnProperty.call(newData, colName)
+      ) {
         merged[colName] = newData[colName];
-      } else if (Object.prototype.hasOwnProperty.call(newData, fieldName)) {
+      } else if (
+        !pkColSet.has(fieldName) &&
+        Object.prototype.hasOwnProperty.call(newData, fieldName)
+      ) {
         merged[fieldName] = newData[fieldName];
       }
     }
@@ -768,7 +844,7 @@ export class DenoKVBackend extends DatabaseBackend {
       throw new Error("Cannot delete a record without an ID");
     }
 
-    const key: Deno.KvKey = [tableName, id as Deno.KvKeyPart];
+    const key = this._buildKvKey(tableName, id);
     await this._kv!.delete(key);
   }
 
@@ -779,7 +855,7 @@ export class DenoKVBackend extends DatabaseBackend {
       throw new Error("Cannot delete a record without an ID");
     }
 
-    const key: Deno.KvKey = [tableName, id as Deno.KvKeyPart];
+    const key = this._buildKvKey(tableName, id);
     await this._kv!.delete(key);
   }
 
@@ -797,15 +873,30 @@ export class DenoKVBackend extends DatabaseBackend {
 
     for (const instance of instances) {
       const tableName = instance.getTableName();
-      const pkCol = this.getPrimaryKeyColumn(instance);
+      const pkCols = this.getPrimaryKeyColumns(instance);
+      const isComposite = pkCols.length > 1;
       const data = instance.toDB();
 
-      // Generate ID if not provided
-      if (data[pkCol] === null || data[pkCol] === undefined) {
-        data[pkCol] = await this._generateId(tableName);
+      let key: Deno.KvKey;
+      if (isComposite) {
+        const pkVals = pkCols.map((c) => data[c]);
+        if (pkVals.some((v) => v === null || v === undefined)) {
+          throw new Error(
+            `Cannot bulkInsert '${instance.constructor.name}': all composite primary key columns (${
+              pkCols.join(", ")
+            }) must be non-null.`,
+          );
+        }
+        key = this._buildKvKey(tableName, pkVals);
+      } else {
+        const pkCol = pkCols[0];
+        // Generate ID if not provided
+        if (data[pkCol] === null || data[pkCol] === undefined) {
+          data[pkCol] = await this._generateId(tableName);
+        }
+        key = [tableName, data[pkCol] as Deno.KvKeyPart];
       }
 
-      const key: Deno.KvKey = [tableName, data[pkCol] as Deno.KvKeyPart];
       atomic.set(key, data);
       results.push(data);
     }
@@ -833,29 +924,42 @@ export class DenoKVBackend extends DatabaseBackend {
 
     for (const instance of instances) {
       const tableName = instance.getTableName();
-      const pkCol = this.getPrimaryKeyColumn(instance);
+      const pkCols = this.getPrimaryKeyColumns(instance);
+      const isComposite = pkCols.length > 1;
+      const pkColSet = new Set(pkCols);
       const newData = instance.toDB();
-      const id = newData[pkCol];
+      const id = isComposite
+        ? pkCols.map((c) => newData[c])
+        : newData[pkCols[0]];
+      const hasId = isComposite
+        ? (id as unknown[]).every((v) => v !== null && v !== undefined)
+        : id !== null && id !== undefined;
 
-      if (id !== null && id !== undefined) {
-        const key: Deno.KvKey = [tableName, id as Deno.KvKeyPart];
+      if (hasId) {
+        const key = this._buildKvKey(tableName, id);
         const existingEntry = await this._kv!.get<Record<string, unknown>>(key);
         const merged: Record<string, unknown> = {
           ...(existingEntry.value ?? {}),
-          [pkCol]: id,
         };
+        if (isComposite && Array.isArray(id)) {
+          for (let i = 0; i < pkCols.length; i++) {
+            merged[pkCols[i]] = id[i];
+          }
+        } else {
+          merged[pkCols[0]] = id;
+        }
 
         let hasUpdates = false;
         for (const fieldName of fields) {
           const colName = this.resolveFieldColumnName(instance, fieldName);
           if (
-            colName !== pkCol &&
+            !pkColSet.has(colName) &&
             Object.prototype.hasOwnProperty.call(newData, colName)
           ) {
             merged[colName] = newData[colName];
             hasUpdates = true;
           } else if (
-            fieldName !== pkCol &&
+            !pkColSet.has(fieldName) &&
             Object.prototype.hasOwnProperty.call(newData, fieldName)
           ) {
             merged[fieldName] = newData[fieldName];
@@ -891,7 +995,6 @@ export class DenoKVBackend extends DatabaseBackend {
     const records = await this.execute(state);
     const instance = new state.model();
     const tableName = instance.getTableName();
-    const pkCol = this.getPrimaryKeyColumn(instance);
     const atomic = this._kv!.atomic();
 
     for (const record of records) {
@@ -906,7 +1009,10 @@ export class DenoKVBackend extends DatabaseBackend {
           : val;
       }
       const updated = { ...record, ...resolvedValues };
-      const key: Deno.KvKey = [tableName, record[pkCol] as Deno.KvKeyPart];
+      const key = this._buildKvKey(
+        tableName,
+        this._extractRecordPk(instance, record),
+      );
       atomic.set(key, updated);
     }
 
@@ -924,11 +1030,13 @@ export class DenoKVBackend extends DatabaseBackend {
     const records = await this.execute(state);
     const instance = new state.model();
     const tableName = instance.getTableName();
-    const pkCol = this.getPrimaryKeyColumn(instance);
     const atomic = this._kv!.atomic();
 
     for (const record of records) {
-      const key: Deno.KvKey = [tableName, record[pkCol] as Deno.KvKeyPart];
+      const key = this._buildKvKey(
+        tableName,
+        this._extractRecordPk(instance, record),
+      );
       atomic.delete(key);
     }
 
@@ -1154,7 +1262,11 @@ export class DenoKVBackend extends DatabaseBackend {
 
     const instance = new model();
     const tableName = instance.getTableName();
-    const key: Deno.KvKey = [tableName, id as Deno.KvKeyPart];
+    const entries = this.resolvePrimaryKeyEntries(instance, id);
+    const key = this._buildKvKey(
+      tableName,
+      entries.length > 1 ? entries.map((e) => e.value) : entries[0].value,
+    );
 
     const entry = await this._kv!.get<Record<string, unknown>>(key);
     return entry.value;

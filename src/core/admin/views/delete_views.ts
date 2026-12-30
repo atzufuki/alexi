@@ -95,9 +95,15 @@ function buildObjectSummary(
     return v;
   };
 
-  const pkValue = readField(pkField);
+  const pkValue = meta.isCompositePrimaryKey
+    ? (Array.isArray(instance.pk)
+      ? `(${instance.pk.join(", ")})`
+      : String(instance.pk ?? ""))
+    : readField(pkField);
+  const pkFieldSet = new Set(meta.primaryKeyFields);
   const displayField = fields.find((f) =>
-    f.name !== pkField && (f.type === "CharField" || f.type === "TextField")
+    !pkFieldSet.has(f.name) &&
+    (f.type === "CharField" || f.type === "TextField")
   );
   const rawDisplay = displayField
     ? String(readField(displayField.name) ?? "")

@@ -21,6 +21,7 @@ import { atomic, type DatabaseBackend, type Model } from "../../db/mod.ts";
 import type { AdminSite } from "../site.ts";
 import {
   coercePrimaryKey,
+  encodeObjectPk,
   type ModelAdmin,
   normalizeQueryset,
 } from "../model_admin.ts";
@@ -182,7 +183,15 @@ function serializeInstance(
   return obj;
 }
 
-function readPrimaryKey(instance: Model, pkName: string): unknown {
+function readPrimaryKey(
+  model: ModelAdmin["model"],
+  instance: Model,
+  pkName: string,
+): unknown {
+  const meta = getModelMeta(model);
+  if (meta.isCompositePrimaryKey) {
+    return encodeObjectPk(model, instance);
+  }
   const r = instance as unknown as Record<string, unknown>;
   const field = r[pkName];
   if (field && typeof field === "object" && "get" in field) {
@@ -290,7 +299,14 @@ function buildFieldsetsContext(
   isViewOnly: boolean,
   mediaUrl?: string,
 ): FieldsetContext[] {
-  const readonlyFields = modelAdmin.readonlyFields ?? [];
+  const meta = getModelMeta(modelAdmin.model);
+  const compositePkReadonly = !isAdd && meta.isCompositePrimaryKey
+    ? meta.primaryKeyFields
+    : [];
+  const readonlyFields = [
+    ...(modelAdmin.readonlyFields ?? []),
+    ...compositePkReadonly,
+  ];
   const emptyDisplay = modelAdmin.emptyValueDisplay ?? "-";
   const fieldByName = new Map(allFields.map((f) => [f.name, f]));
 
@@ -414,7 +430,15 @@ async function processAndValidateForm(
   request: Request,
   existingInstance: Model | null,
 ): Promise<FormProcessingResult> {
-  const readonlyFields = modelAdmin.readonlyFields ?? [];
+  const meta = getModelMeta(modelAdmin.model);
+  const compositePkReadonly = existingInstance !== null &&
+      meta.isCompositePrimaryKey
+    ? meta.primaryKeyFields
+    : [];
+  const readonlyFields = [
+    ...(modelAdmin.readonlyFields ?? []),
+    ...compositePkReadonly,
+  ];
   const data: Record<string, unknown> = {};
   const validationInput: Record<string, unknown> = {};
   const errors: Record<string, string[]> = {};
@@ -643,7 +667,7 @@ async function saveViaModelAdmin(
       }
 
       await modelAdmin.saveModel(request, existingInstance, data, true);
-      const id = readPrimaryKey(existingInstance, pkName);
+      const id = readPrimaryKey(modelAdmin.model, existingInstance, pkName);
       return { success: true, id };
     } else {
       const instance = new modelAdmin.model();
@@ -667,7 +691,7 @@ async function saveViaModelAdmin(
       }
 
       await modelAdmin.saveModel(request, instance, data, false);
-      const id = readPrimaryKey(instance, pkName);
+      const id = readPrimaryKey(modelAdmin.model, instance, pkName);
       return { success: true, id };
     }
   } catch (err) {

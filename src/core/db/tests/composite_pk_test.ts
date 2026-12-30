@@ -1,0 +1,733 @@
+/**
+ * Comprehensive tests for Django 5.2-style CompositePrimaryKey support:
+ * - Field validation & Model API (`pk`, `isPkSet`, `getPrimaryKeyFields`, `refreshFromDb`)
+ * - Full ORM CRUD & QuerySet lookups on DenoKV and IndexedDB
+ * - `OnDelete.CASCADE` when parent FK of a composite-PK model is deleted
+ * - Migrations: `ModelState`, `StateComparator`, `generateMigrationFile`,
+ *   round-trip replay idempotency, and `MigrationSchemaEditor` guards
+ * - System checks (`models.E026`, `models.E042`, `fields.E347`)
+ */
+
+import "fake-indexeddb/auto";
+import {
+  assertEquals,
+  assertExists,
+  assertRejects,
+  assertStringIncludes,
+  assertThrows,
+} from "jsr:@std/assert@1";
+import {
+  AutoField,
+  CharField,
+  CompositePrimaryKey,
+  ForeignKey,
+  IntegerField,
+  isCompositePrimaryKey,
+  Manager,
+  ManyToManyField,
+  Model,
+  OnDelete,
+  OneToOneField,
+  Q,
+  serializePrimaryKeyValue,
+  ValidationError,
+} from "../mod.ts";
+import { DenoKVBackend } from "../backends/denokv/mod.ts";
+import { IndexedDBBackend } from "../backends/indexeddb/mod.ts";
+import {
+  buildProjectStateFromMigrations,
+  generateMigrationFile,
+  Migration,
+  MigrationSchemaEditor,
+  ModelState,
+  ProjectState,
+  StateComparator,
+} from "../migrations/mod.ts";
+import { checkModels } from "../../management/checks/builtins.ts";
+
+// ============================================================================
+// Test Models
+// ============================================================================
+
+class CpkObligation extends Model {
+  id = new AutoField({ primaryKey: true });
+  name = new CharField({ maxLength: 100 });
+
+  static objects = new Manager(CpkObligation);
+  static override meta = {
+    dbTable: "cpk_obligations",
+  };
+}
+
+class CpkObligationCompletion extends Model {
+  id = new CompositePrimaryKey("obligation", "periodKey");
+  obligation = new ForeignKey(CpkObligation, {
+    onDelete: OnDelete.CASCADE,
+    relatedName: "completions",
+  });
+  periodKey = new CharField({ maxLength: 20, dbColumn: "period_key" });
+  status = new CharField({ maxLength: 20, default: "done" });
+  notes = new CharField({ maxLength: 200, blank: true, default: "" });
+
+  static objects = new Manager(CpkObligationCompletion);
+  static override meta = {
+    dbTable: "cpk_obligation_completions",
+  };
+}
+
+class CpkPureJunction extends Model {
+  id = new CompositePrimaryKey("tenantId", "memberCode");
+  tenantId = new IntegerField();
+  memberCode = new CharField({ maxLength: 32 });
+
+  static objects = new Manager(CpkPureJunction);
+  static override meta = {
+    dbTable: "cpk_pure_junctions",
+  };
+}
+
+// ============================================================================
+// CompositePrimaryKey Field & Model API Tests
+// ============================================================================
+
+Deno.test("CompositePrimaryKey: constructor validation and metadata", () => {
+  assertThrows(
+    () => new CompositePrimaryKey(),
+    Error,
+    "at least 2 field names",
+  );
+  assertThrows(
+    () => new CompositePrimaryKey("onlyOne"),
+    Error,
+    "at least 2 field names",
+  );
+  assertThrows(
+    () => new CompositePrimaryKey("a", "a"),
+    Error,
+    "duplicate field name",
+  );
+  assertThrows(
+    () => new CompositePrimaryKey("a", "  "),
+    Error,
+    "non-empty strings",
+  );
+
+  const pk = new CompositePrimaryKey("obligation", "periodKey");
+  assertEquals(pk.fields, ["obligation", "periodKey"]);
+  assertEquals(pk.options.primaryKey, true);
+  assertEquals(pk.options.editable, false);
+  assertEquals(pk.contributesToColumns(), false);
+  assertEquals(isCompositePrimaryKey(pk), true);
+  assertEquals(isCompositePrimaryKey(new AutoField()), false);
+
+  const cloned = pk.clone();
+  assertEquals(cloned.fields, ["obligation", "periodKey"]);
+  assertEquals(pk.serialize().fields, ["obligation", "periodKey"]);
+  assertEquals(
+    serializePrimaryKeyValue([1, "2026-01"]),
+    JSON.stringify([1, "2026-01"]),
+  );
+});
+
+Deno.test("CompositePrimaryKey: Model pk getter, setter, isPkSet, toString, clone", () => {
+  const item = new CpkObligationCompletion();
+  assertEquals(item.hasCompositePrimaryKey(), true);
+  assertEquals(item.getPrimaryKeyFields().map((f) => f.name), [
+    "obligation",
+    "periodKey",
+  ]);
+  assertEquals(item.getPrimaryKeyFields().map((f) => f.getColumnName()), [
+    "obligation_id",
+    "period_key",
+  ]);
+  assertEquals(item.isPkSet(), false);
+  assertEquals(item.pk, null);
+  assertEquals(item.toString(), "<CpkObligationCompletion: unsaved>");
+
+  // Partial PK is still unset
+  item.obligation.set(10 as never);
+  assertEquals(item.isPkSet(), false);
+  assertEquals(item.pk, null);
+  assertEquals(item.getPrimaryKeyValues(), [10, null]);
+
+  // Complete PK
+  item.periodKey.set("2026-01");
+  assertEquals(item.isPkSet(), true);
+  assertEquals(item.pk, [10, "2026-01"]);
+  assertEquals(item.toString(), "<CpkObligationCompletion: (10, 2026-01)>");
+
+  // Setting via pk tuple
+  item.pk = [20, "2026-02"];
+  assertEquals(item.obligation.id, 20);
+  assertEquals(item.periodKey.get(), "2026-02");
+  assertEquals(item.pk, [20, "2026-02"]);
+
+  // Invalid pk tuple rejected
+  assertThrows(
+    () => {
+      item.pk = [20];
+    },
+    Error,
+    "expects an array of 2 values",
+  );
+  assertThrows(
+    () => {
+      item.pk = "20,2026-02";
+    },
+    Error,
+    "expects an array of 2 values",
+  );
+
+  // Clone preserves constituent values without touching virtual field
+  const cloned = item.clone();
+  assertEquals(cloned.pk, [20, "2026-02"]);
+  assertEquals(cloned.status.get(), "done");
+
+  // Clearing pk sets all components to null
+  item.pk = null;
+  assertEquals(item.isPkSet(), false);
+  assertEquals(item.obligation.id, null);
+  assertEquals(item.periodKey.get(), null);
+
+  // Model.create with pk tuple
+  const created = CpkObligationCompletion.create({
+    pk: [30, "2026-03"],
+    status: "pending",
+  });
+  assertEquals(created.pk, [30, "2026-03"]);
+  assertEquals(created.status.get(), "pending");
+});
+
+// ============================================================================
+// DenoKV Full CRUD, QuerySet Lookups, Validation & OnDelete Cascade
+// ============================================================================
+
+Deno.test("CompositePrimaryKey (DenoKV): full CRUD, lookups, refreshFromDb, validation, cascade", async () => {
+  const backend = new DenoKVBackend({
+    name: "cpk_denokv_test",
+    path: ":memory:",
+  });
+  await backend.connect();
+
+  try {
+    const schema = backend.getMigrationSchemaEditor();
+    await schema.createTable(CpkObligation);
+    await schema.createTable(CpkObligationCompletion);
+
+    const ob1 = await CpkObligation.objects.using(backend).create({
+      name: "Monthly VAT",
+    });
+    const ob2 = await CpkObligation.objects.using(backend).create({
+      name: "Payroll Tax",
+    });
+
+    // Create via Manager.create (using FK model instance + field)
+    const c1 = await CpkObligationCompletion.objects.using(backend).create({
+      obligation: ob1,
+      periodKey: "2026-01",
+      status: "done",
+      notes: "Filed on time",
+    });
+    assertEquals(c1.pk, [ob1.id.get(), "2026-01"]);
+
+    // Create via pk tuple
+    const c2 = await CpkObligationCompletion.objects.using(backend).create({
+      pk: [ob1.id.get(), "2026-02"],
+      status: "pending",
+    });
+    assertEquals(c2.pk, [ob1.id.get(), "2026-02"]);
+
+    // Create via Model.save()
+    const c3 = new CpkObligationCompletion();
+    c3.pk = [ob2.id.get(), "2026-01"];
+    c3.status.set("done");
+    await c3.save({ using: backend });
+    assertEquals(c3.isPersisted, true);
+
+    // Duplicate composite PK rejected on insert
+    const dup = new CpkObligationCompletion();
+    dup.pk = [ob1.id.get(), "2026-01"];
+    await assertRejects(
+      () => dup.save({ using: backend }),
+      Error,
+      "Unique constraint violation",
+    );
+
+    // validateUnique detects duplicate unsaved composite PK
+    await assertRejects(
+      () => dup.validateUnique([], { using: backend }),
+      ValidationError,
+    );
+
+    // Incomplete composite PK rejected on save
+    const incomplete = new CpkObligationCompletion();
+    incomplete.obligation.set(ob1);
+    await assertRejects(
+      () => incomplete.save({ using: backend }),
+      Error,
+      "all composite primary key fields",
+    );
+
+    // get({ pk: [...] }) — both raw ID and Model instance in tuple
+    const fetched1 = await CpkObligationCompletion.objects.using(backend).get({
+      pk: [ob1.id.get(), "2026-01"],
+    });
+    assertEquals(fetched1.notes.get(), "Filed on time");
+
+    const fetchedByInst = await CpkObligationCompletion.objects.using(backend)
+      .get({ pk: [ob1, "2026-01"] });
+    assertEquals(fetchedByInst.pk, [ob1.id.get(), "2026-01"]);
+
+    // filter({ pk__in: [...] })
+    const inMatches = await CpkObligationCompletion.objects.using(backend)
+      .filter({
+        pk__in: [
+          [ob1.id.get(), "2026-01"],
+          [ob2.id.get(), "2026-01"],
+        ],
+      })
+      .orderBy("pk")
+      .fetch();
+    assertEquals(inMatches.array().map((x) => x.pk), [
+      [ob1.id.get(), "2026-01"],
+      [ob2.id.get(), "2026-01"],
+    ]);
+
+    // exclude({ pk: [...] })
+    const excluded = await CpkObligationCompletion.objects.using(backend)
+      .exclude({ pk: [ob1.id.get(), "2026-02"] })
+      .orderBy("-pk")
+      .fetch();
+    assertEquals(excluded.array().map((x) => x.pk), [
+      [ob2.id.get(), "2026-01"],
+      [ob1.id.get(), "2026-01"],
+    ]);
+
+    // Q expression with composite pk
+    const qMatches = await CpkObligationCompletion.objects.using(backend)
+      .filter(
+        new Q({ pk: [ob1.id.get(), "2026-01"] }).or(
+          new Q({ pk: [ob2.id.get(), "2026-01"] }),
+        ),
+      )
+      .fetch();
+    assertEquals(qMatches.array().length, 2);
+
+    // Unsupported lookup on composite pk throws clearly
+    assertThrows(
+      () =>
+        CpkObligationCompletion.objects.using(backend).filter({
+          pk__contains: "2026",
+        }),
+      Error,
+      "Unsupported lookup 'contains' for CompositePrimaryKey",
+    );
+
+    // Update + partialUpdate (updateFields) + refreshFromDb
+    fetched1.status.set("audited");
+    fetched1.notes.set("Updated note");
+    await fetched1.save({ using: backend, updateFields: ["status"] });
+
+    await c1.refreshFromDb({ using: backend });
+    assertEquals(c1.status.get(), "audited");
+    assertEquals(c1.notes.get(), "Filed on time"); // untouched by updateFields
+
+    // Full save update
+    c1.notes.set("Full update note");
+    await c1.save({ using: backend });
+    await fetched1.refreshFromDb({ using: backend });
+    assertEquals(fetched1.notes.get(), "Full update note");
+
+    // bulkUpdate
+    c1.status.set("closed");
+    c2.status.set("closed");
+    const bulkCount = await CpkObligationCompletion.objects.using(backend)
+      .bulkUpdate([c1, c2], ["status"]);
+    assertEquals(bulkCount, 2);
+    await c2.refreshFromDb({ using: backend });
+    assertEquals(c2.status.get(), "closed");
+
+    // updateMany
+    const updatedMany = await CpkObligationCompletion.objects.using(backend)
+      .filter({ pk: [ob2.id.get(), "2026-01"] })
+      .update({ status: "archived" });
+    assertEquals(updatedMany, 1);
+    await c3.refreshFromDb({ using: backend });
+    assertEquals(c3.status.get(), "archived");
+
+    // Delete single instance
+    await c2.delete({ using: backend });
+    assertEquals(
+      await backend.existsById(CpkObligationCompletion, [
+        ob1.id.get(),
+        "2026-02",
+      ]),
+      false,
+    );
+
+    // Deleting parent obligation cascades to composite-PK child rows
+    await ob1.delete({ using: backend });
+    assertEquals(
+      await CpkObligationCompletion.objects.using(backend).filter({
+        obligation: ob1.id.get(),
+      }).count(),
+      0,
+    );
+    // ob2's completion remains intact
+    assertEquals(
+      await CpkObligationCompletion.objects.using(backend).count(),
+      1,
+    );
+  } finally {
+    await backend.disconnect();
+  }
+});
+
+// ============================================================================
+// IndexedDB Full CRUD & Compound keyPath Schema Editor
+// ============================================================================
+
+Deno.test("CompositePrimaryKey (IndexedDB): compound keyPath schema & CRUD", async () => {
+  const dbName = `cpk_idb_test_${Date.now()}_${Math.random()}`;
+  const backend = new IndexedDBBackend({ name: dbName, version: 1 });
+  await backend.connect();
+
+  try {
+    const schema = backend.getMigrationSchemaEditor();
+    await schema.createTable(CpkPureJunction);
+
+    // Create two records sharing tenantId but different memberCode
+    const j1 = await CpkPureJunction.objects.using(backend).create({
+      tenantId: 1,
+      memberCode: "alpha",
+    });
+    const j2 = await CpkPureJunction.objects.using(backend).create({
+      tenantId: 1,
+      memberCode: "beta",
+    });
+    assertEquals(j1.pk, [1, "alpha"]);
+    assertEquals(j2.pk, [1, "beta"]);
+
+    // Duplicate composite PK rejected by IndexedDB compound keyPath
+    await assertRejects(
+      () =>
+        CpkPureJunction.objects.using(backend).create({
+          tenantId: 1,
+          memberCode: "alpha",
+        }),
+    );
+
+    // getById / existsById / get({ pk }) / filter({ pk__in })
+    assertEquals(
+      await backend.existsById(CpkPureJunction, [1, "alpha"]),
+      true,
+    );
+    assertEquals(
+      await backend.existsById(CpkPureJunction, [1, "gamma"]),
+      false,
+    );
+    const fetched = await CpkPureJunction.objects.using(backend).get({
+      pk: [1, "beta"],
+    });
+    assertEquals(fetched.memberCode.get(), "beta");
+
+    // With mutable columns (CpkObligationCompletion)
+    await schema.createTable(CpkObligationCompletion);
+    const c1 = await CpkObligationCompletion.objects.using(backend).create({
+      pk: [7, "2026-04"],
+      status: "open",
+      notes: "initial",
+    });
+    c1.status.set("done");
+    await c1.save({ using: backend, updateFields: ["status"] });
+
+    const reloaded = new CpkObligationCompletion();
+    reloaded.pk = [7, "2026-04"];
+    await reloaded.refreshFromDb({ using: backend });
+    assertEquals(reloaded.status.get(), "done");
+    assertEquals(reloaded.notes.get(), "initial");
+
+    // bulkCreate + bulkUpdate + deleteMany
+    const batch = await CpkObligationCompletion.objects.using(backend)
+      .bulkCreate([
+        { pk: [8, "2026-01"], status: "open" },
+        { pk: [8, "2026-02"], status: "open" },
+      ]);
+    assertEquals(batch.length, 2);
+
+    batch[0].status.set("done");
+    batch[1].status.set("done");
+    const updated = await CpkObligationCompletion.objects.using(backend)
+      .bulkUpdate(batch, ["status"]);
+    assertEquals(updated, 2);
+
+    const deleted = await CpkObligationCompletion.objects.using(backend)
+      .filter({ pk__in: [[8, "2026-01"], [8, "2026-02"]] })
+      .delete();
+    assertEquals(deleted, 2);
+
+    // Single delete
+    await reloaded.delete({ using: backend });
+    assertEquals(
+      await backend.existsById(CpkObligationCompletion, [7, "2026-04"]),
+      false,
+    );
+  } finally {
+    await backend.disconnect();
+  }
+});
+
+// ============================================================================
+// Migrations: ModelState, StateComparator, Codegen & SchemaEditor Guards
+// ============================================================================
+
+Deno.test("CompositePrimaryKey: makemigrations codegen, diffing & replay idempotency", async () => {
+  const fromState = ProjectState.empty();
+  const toState = ProjectState.fromModels(
+    new Map<string, Array<new () => Model>>([
+      ["obligations", [CpkObligation, CpkObligationCompletion]],
+    ]),
+  );
+
+  // ModelState captures compositeFields
+  const compState = toState.getModel("obligations.CpkObligationCompletion");
+  assertExists(compState);
+  assertEquals(compState.getField("id")?.type, "CompositePrimaryKey");
+  assertEquals(compState.getField("id")?.compositeFields, [
+    "obligation",
+    "periodKey",
+  ]);
+
+  const comparator = new StateComparator();
+  const changes = comparator.compare(fromState, toState);
+  assertEquals(changes.length, 2);
+
+  const generated = generateMigrationFile({
+    appLabel: "obligations",
+    migrationName: "0001_initial",
+    changes,
+    fromState,
+    toState,
+    createdAt: "2026-01-01T00:00:00.000Z",
+  });
+
+  assertStringIncludes(generated, "CompositePrimaryKey");
+  assertStringIncludes(
+    generated,
+    `id = new CompositePrimaryKey("obligation", "periodKey");`,
+  );
+  assertStringIncludes(
+    generated,
+    `await schema.createModel(CpkObligationCompletion);`,
+  );
+
+  // Replay migration in record-only mode -> second makemigrations diff is EMPTY
+  class ReplayMigration extends Migration {
+    readonly name = "0001_initial";
+    async forwards(schema: MigrationSchemaEditor): Promise<void> {
+      await schema.createModel(CpkObligation);
+      await schema.createModel(CpkObligationCompletion);
+    }
+  }
+
+  const replayed = await buildProjectStateFromMigrations([
+    {
+      name: "0001_initial",
+      appLabel: "obligations",
+      filePath: "0001_initial.ts",
+      migration: new ReplayMigration(),
+    },
+  ]);
+  const secondDiff = comparator.compare(replayed, toState);
+  assertEquals(secondDiff, []);
+
+  // Changing CompositePrimaryKey fields is detected by comparator & flagged in codegen
+  class AlteredCompletion extends Model {
+    id = new CompositePrimaryKey("obligation", "periodKey", "status");
+    obligation = new ForeignKey(CpkObligation, {
+      onDelete: OnDelete.CASCADE,
+      relatedName: "completions",
+    });
+    periodKey = new CharField({ maxLength: 20, dbColumn: "period_key" });
+    status = new CharField({ maxLength: 20, default: "done" });
+    notes = new CharField({ maxLength: 200, blank: true, default: "" });
+
+    static override meta = {
+      dbTable: "cpk_obligation_completions",
+    };
+  }
+  Object.defineProperty(AlteredCompletion, "name", {
+    value: "CpkObligationCompletion",
+  });
+
+  const alteredState = ProjectState.fromModels(
+    new Map<string, Array<new () => Model>>([
+      ["obligations", [CpkObligation, AlteredCompletion]],
+    ]),
+  );
+  const alterDiff = comparator.compare(toState, alteredState);
+  assertEquals(alterDiff.length, 1);
+  assertEquals(alterDiff[0].type, "alter_field");
+  if (alterDiff[0].type === "alter_field") {
+    assertEquals(alterDiff[0].fieldName, "id");
+    assertEquals(alterDiff[0].changes, ["fields"]);
+  }
+
+  const alterCode = generateMigrationFile({
+    appLabel: "obligations",
+    migrationName: "0002_alter_pk",
+    changes: alterDiff,
+    fromState: toState,
+    toState: alteredState,
+  });
+  assertStringIncludes(
+    alterCode,
+    "Altering CompositePrimaryKey CpkObligationCompletion.id requires recreating the table",
+  );
+  assertStringIncludes(alterCode, "throw new Error(");
+});
+
+Deno.test("CompositePrimaryKey: MigrationSchemaEditor rejects addField/alterField/deprecateField", async () => {
+  const backend = new DenoKVBackend({
+    name: "cpk_mig_guard_test",
+    path: ":memory:",
+  });
+  await backend.connect();
+
+  try {
+    const editor = new MigrationSchemaEditor(
+      backend,
+      backend.getMigrationSchemaEditor({ dryRun: true }),
+      "0002_test",
+      { dryRun: true },
+    );
+
+    await assertRejects(
+      () =>
+        editor.addField(
+          CpkObligation,
+          "cpk",
+          new CompositePrimaryKey("id", "name"),
+        ),
+      Error,
+      "Cannot add CompositePrimaryKey",
+    );
+
+    await assertRejects(
+      () =>
+        editor.alterField(
+          CpkObligationCompletion,
+          "id",
+          new CompositePrimaryKey("obligation", "periodKey"),
+        ),
+      Error,
+      "Cannot alter CompositePrimaryKey",
+    );
+
+    await assertRejects(
+      () => editor.deprecateField(CpkObligationCompletion, "id"),
+      Error,
+      "Cannot deprecate CompositePrimaryKey",
+    );
+  } finally {
+    await backend.disconnect();
+  }
+});
+
+// ============================================================================
+// System Checks (models.E026, models.E042, fields.E347)
+// ============================================================================
+
+Deno.test("CompositePrimaryKey: system checks validate rules and reject ForeignKey targets", () => {
+  const ctx = (models: Array<new () => Model>) => ({
+    appConfigs: [],
+    models,
+    settings: null,
+    databases: null,
+  });
+
+  // Valid composite-PK model passes with 0 errors
+  const validMsgs = checkModels(ctx([CpkObligation, CpkObligationCompletion]));
+  assertEquals(validMsgs, []);
+
+  // Invalid: CompositePrimaryKey combined with another primaryKey: true -> models.E026
+  class DualPkModel extends Model {
+    pkField = new CompositePrimaryKey("a", "b");
+    a = new IntegerField({ primaryKey: true });
+    b = new CharField({ maxLength: 10 });
+    static override meta = { dbTable: "cpk_chk_dual" };
+  }
+  const dualMsgs = checkModels(ctx([DualPkModel]));
+  assertEquals(dualMsgs.some((m) => m.id === "models.E026"), true);
+
+  // Invalid: nonexistent, nullable, and AutoField members -> models.E042
+  class BadMembersModel extends Model {
+    id = new CompositePrimaryKey("missingField", "nullableCol", "autoCol");
+    nullableCol = new CharField({ maxLength: 10, null: true });
+    autoCol = new AutoField({ primaryKey: false });
+    static override meta = { dbTable: "cpk_chk_bad_members" };
+  }
+  const badMemberMsgs = checkModels(ctx([BadMembersModel]));
+  assertEquals(
+    badMemberMsgs.filter((m) => m.id === "models.E042").length,
+    3,
+  );
+
+  // Invalid: ForeignKey targeting a composite-PK model -> fields.E347
+  class ChildReferencingComposite extends Model {
+    id = new AutoField({ primaryKey: true });
+    completion = new ForeignKey(CpkObligationCompletion, {
+      onDelete: OnDelete.CASCADE,
+    });
+    static override meta = { dbTable: "cpk_chk_bad_fk" };
+  }
+  const fkMsgs = checkModels(
+    ctx([CpkObligation, CpkObligationCompletion, ChildReferencingComposite]),
+  );
+  assertEquals(fkMsgs.some((m) => m.id === "fields.E347"), true);
+
+  // Invalid: OneToOneField targeting composite-PK model -> fields.E347
+  class O2OReferencingComposite extends Model {
+    id = new AutoField({ primaryKey: true });
+    completion = new OneToOneField(CpkObligationCompletion, {
+      onDelete: OnDelete.CASCADE,
+    });
+    static override meta = { dbTable: "cpk_chk_bad_o2o" };
+  }
+  const o2oMsgs = checkModels(
+    ctx([CpkObligation, CpkObligationCompletion, O2OReferencingComposite]),
+  );
+  assertEquals(o2oMsgs.some((m) => m.id === "fields.E347"), true);
+
+  // Invalid: ManyToManyField on or targeting composite-PK model -> fields.E347
+  class M2MToComposite extends Model {
+    id = new AutoField({ primaryKey: true });
+    completions = new ManyToManyField(CpkObligationCompletion);
+    static override meta = { dbTable: "cpk_chk_bad_m2m" };
+  }
+  const m2mMsgs = checkModels(
+    ctx([CpkObligation, CpkObligationCompletion, M2MToComposite]),
+  );
+  assertEquals(m2mMsgs.some((m) => m.id === "fields.E347"), true);
+
+  // Valid: ForeignKey with explicit toField pointing to a separate single unique column
+  class CompositeWithUniqueCode extends Model {
+    id = new CompositePrimaryKey("tenantId", "seq");
+    tenantId = new IntegerField();
+    seq = new IntegerField();
+    externalCode = new CharField({ maxLength: 50, unique: true });
+    static override meta = { dbTable: "cpk_chk_unique_code" };
+  }
+  class ChildToUniqueCode extends Model {
+    id = new AutoField({ primaryKey: true });
+    target = new ForeignKey(CompositeWithUniqueCode, {
+      toField: "externalCode",
+      onDelete: OnDelete.CASCADE,
+    });
+    static override meta = { dbTable: "cpk_chk_valid_to_field" };
+  }
+  const validToFieldMsgs = checkModels(
+    ctx([CompositeWithUniqueCode, ChildToUniqueCode]),
+  );
+  assertEquals(validToFieldMsgs, []);
+});

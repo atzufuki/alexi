@@ -91,11 +91,15 @@ export class PostgresQueryBuilder<T extends Model> {
   }
 
   /**
-   * Get the primary key column name for the queried model.
+   * Get the primary key column names for the queried model.
    */
-  private getPrimaryKeyColumn(): string {
+  private getPrimaryKeyColumns(): string[] {
     const instance = new this.state.model();
-    return instance.getPrimaryKeyField()?.getColumnName() ?? "id";
+    const pkFields = instance.getPrimaryKeyFields();
+    if (pkFields.length > 0) {
+      return pkFields.map((f) => f.getColumnName());
+    }
+    return ["id"];
   }
 
   /**
@@ -171,14 +175,20 @@ export class PostgresQueryBuilder<T extends Model> {
 
     // GROUP BY (required when annotations are present)
     if (Object.keys(this.state.annotations).length > 0) {
-      const pkCol = this.getPrimaryKeyColumn();
-      const groupCols = [`${this.qualifiedTable()}.${this.quote(pkCol)}`];
+      const pkCols = this.getPrimaryKeyColumns();
+      const groupCols = pkCols.map(
+        (pkCol) => `${this.qualifiedTable()}.${this.quote(pkCol)}`,
+      );
       for (const join of this._joins.values()) {
         if (join.selectPath && join.relatedModel) {
-          const relPk = new join.relatedModel()
-            .getPrimaryKeyField()
-            ?.getColumnName() ?? "id";
-          groupCols.push(`${this.quote(join.alias)}.${this.quote(relPk)}`);
+          const relInst = new join.relatedModel();
+          const relPkFields = relInst.getPrimaryKeyFields();
+          const relPkCols = relPkFields.length > 0
+            ? relPkFields.map((f) => f.getColumnName())
+            : ["id"];
+          for (const relPk of relPkCols) {
+            groupCols.push(`${this.quote(join.alias)}.${this.quote(relPk)}`);
+          }
         }
       }
       parts.push("GROUP BY", groupCols.join(", "));
@@ -824,11 +834,14 @@ export class PostgresQueryBuilder<T extends Model> {
 
     if (ordering.length === 0) {
       if (this.state.reversed) {
-        const pk = this.getPrimaryKeyColumn();
-        const col = hasJoins
-          ? `${this.qualifiedTable()}.${this.quote(pk)}`
-          : this.quote(pk);
-        return `${col} DESC`;
+        return this.getPrimaryKeyColumns()
+          .map((pk) => {
+            const col = hasJoins
+              ? `${this.qualifiedTable()}.${this.quote(pk)}`
+              : this.quote(pk);
+            return `${col} DESC`;
+          })
+          .join(", ");
       }
       return null;
     }
@@ -940,20 +953,40 @@ export class PostgresQueryBuilder<T extends Model> {
   }
 
   /**
-   * Build UPDATE query for a single record
+   * Build UPDATE query for a single record (supports single or composite PK)
    */
   static buildUpdate(
     tableName: string,
     id: unknown,
     data: Record<string, unknown>,
     schema = "public",
-    idColumn = "id",
+    idColumn: string | string[] = "id",
   ): CompiledQuery {
     const columns = Object.keys(data);
     const params = Object.values(data);
     let paramIndex = 1;
 
     const setClauses = columns.map((col) => `"${col}" = $${paramIndex++}`);
+
+    if (Array.isArray(idColumn)) {
+      if (!Array.isArray(id) || id.length !== idColumn.length) {
+        throw new Error(
+          `Composite primary key update on '${tableName}' requires ${idColumn.length} values (${
+            idColumn.join(", ")
+          }).`,
+        );
+      }
+      const whereClauses = idColumn.map((col) => `"${col}" = $${paramIndex++}`)
+        .join(" AND ");
+      params.push(...id);
+
+      const sql = `UPDATE "${schema}"."${tableName}" ` +
+        `SET ${setClauses.join(", ")} ` +
+        `WHERE ${whereClauses} ` +
+        `RETURNING *`;
+      return { sql, params };
+    }
+
     params.push(id);
 
     const sql = `UPDATE "${schema}"."${tableName}" ` +
@@ -965,14 +998,30 @@ export class PostgresQueryBuilder<T extends Model> {
   }
 
   /**
-   * Build DELETE query for a single record
+   * Build DELETE query for a single record (supports single or composite PK)
    */
   static buildDelete(
     tableName: string,
     id: unknown,
     schema = "public",
-    idColumn = "id",
+    idColumn: string | string[] = "id",
   ): CompiledQuery {
+    if (Array.isArray(idColumn)) {
+      if (!Array.isArray(id) || id.length !== idColumn.length) {
+        throw new Error(
+          `Composite primary key delete on '${tableName}' requires ${idColumn.length} values (${
+            idColumn.join(", ")
+          }).`,
+        );
+      }
+      const whereClauses = idColumn.map((col, i) => `"${col}" = $${i + 1}`)
+        .join(" AND ");
+      return {
+        sql: `DELETE FROM "${schema}"."${tableName}" WHERE ${whereClauses}`,
+        params: [...id],
+      };
+    }
+
     return {
       sql: `DELETE FROM "${schema}"."${tableName}" WHERE "${idColumn}" = $1`,
       params: [id],
