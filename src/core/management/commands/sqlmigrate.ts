@@ -15,9 +15,11 @@ import type {
 import { configure } from "../settings_utils.ts";
 import {
   type CreateIndexOptions,
+  defaultIndexName,
   type IBackendSchemaEditor,
   MigrationLoader,
   MigrationSchemaEditor,
+  parseIndexField,
   type SQLStatement,
 } from "../../db/migrations/mod.ts";
 import {
@@ -463,13 +465,21 @@ class DryRunSchemaEditor implements IBackendSchemaEditor {
     columns: string[],
     options?: CreateIndexOptions,
   ): Promise<void> {
-    const indexName = options?.name ?? `idx_${tableName}_${columns.join("_")}`;
+    const indexName = options?.name ?? defaultIndexName(tableName, columns);
     const unique = options?.unique ? "UNIQUE " : "";
+    const columnList = columns
+      .map((c) => {
+        const { name, descending } = parseIndexField(c);
+        return descending ? `"${name}" DESC` : `"${name}"`;
+      })
+      .join(", ");
+    let sql =
+      `CREATE ${unique}INDEX IF NOT EXISTS "${indexName}" ON "${tableName}" (${columnList})`;
+    if (options?.where) {
+      sql += ` WHERE ${options.where}`;
+    }
     this._statements.push({
-      sql:
-        `CREATE ${unique}INDEX IF NOT EXISTS "${indexName}" ON "${tableName}" (${
-          columns.map((c) => `"${c}"`).join(", ")
-        })`,
+      sql,
       description: `Create index ${indexName}`,
     });
   }
