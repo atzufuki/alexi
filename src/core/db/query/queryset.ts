@@ -1310,18 +1310,13 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
       const relatedModelClass = firstField?.getRelatedModel();
 
       if (firstField && relatedModelClass) {
-        const sampleRelated = new relatedModelClass();
-        const relatedPkCol = sampleRelated.getPrimaryKeyField()
-          ?.getColumnName() ?? "id";
-        const lookupCol = firstField.toField && firstField.toField !== "id"
-          ? firstField.toField
-          : relatedPkCol;
+        const target = firstField.resolveTargetField(relatedModelClass);
 
         const relatedData = await backend.execute({
           model: relatedModelClass,
           filters: [
             {
-              field: lookupCol,
+              field: target.columnName,
               lookup: "in",
               value: Array.from(ids),
               negated: false,
@@ -1348,9 +1343,8 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
           (relatedInstance as any)._backend = unwrappedBackend;
           // deno-lint-ignore no-explicit-any
           (relatedInstance as any).fromDB(data);
-          const keyVal = firstField.toField && firstField.toField !== "id"
-            ? relatedInstance.getFields()[firstField.toField]?.get()
-            : relatedInstance.pk;
+          const keyVal = relatedInstance.getFields()[target.fieldName]?.get() ??
+            relatedInstance.pk;
           if (keyVal !== null && keyVal !== undefined) {
             relatedMap.set(String(keyVal), relatedInstance);
             allRelatedInstances.push(relatedInstance);
@@ -2232,12 +2226,11 @@ export class QuerySet<T extends Model> implements AsyncIterable<T> {
         const relatedModelClass = fkField.getRelatedModel();
         if (!relatedModelClass) continue;
 
-        // If the joined row's PK is null (LEFT JOIN miss / NULL FK), skip hydration
-        const sampleRel = new relatedModelClass();
-        const relPkCol = sampleRel.getPrimaryKeyField()?.getColumnName() ??
-          "id";
-        const relPkVal = relData[relPkCol];
-        if (relPkVal === null || relPkVal === undefined) {
+        // If the joined row's target column is null (LEFT JOIN miss / NULL FK), skip hydration
+        const target = fkField.resolveTargetField(relatedModelClass);
+        const relTargetVal = relData[target.columnName] ??
+          relData[target.fieldName];
+        if (relTargetVal === null || relTargetVal === undefined) {
           continue;
         }
 

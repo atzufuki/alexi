@@ -133,6 +133,12 @@ class D1ObligationCompletion extends Model {
   periodKey = new CharField({ maxLength: 20, dbColumn: "period_key" });
   status = new CharField({ maxLength: 20, default: "done" });
   attempts = new IntegerField({ default: 1 });
+  externalCode = new CharField({
+    maxLength: 50,
+    unique: true,
+    null: true,
+    dbColumn: "external_code",
+  });
 
   static objects = new Manager(D1ObligationCompletion);
   static override meta = { dbTable: "d1_cpk_obligation_completions" };
@@ -145,6 +151,20 @@ class D1BadFkChild extends Model {
   });
 
   static override meta = { dbTable: "d1_cpk_bad_fk_child" };
+}
+
+class D1CompletionAudit extends Model {
+  id = new AutoField({ primaryKey: true });
+  completion = new ForeignKey(D1ObligationCompletion, {
+    toField: "externalCode",
+    onDelete: OnDelete.CASCADE,
+    null: true,
+    relatedName: "audits",
+  });
+  note = new CharField({ maxLength: 100 });
+
+  static objects = new Manager(D1CompletionAudit);
+  static override meta = { dbTable: "d1_cpk_completion_audits" };
 }
 
 Deno.test("Cloudflare D1 CompositePrimaryKey: DDL, CRUD, atomic() batch, and FK rejection", async () => {
@@ -260,6 +280,42 @@ Deno.test("Cloudflare D1 CompositePrimaryKey: DDL, CRUD, atomic() batch, and FK 
         { id: ob.id.get(), count: 3 },
         { id: obEmpty.id.get(), count: 0 },
       ],
+    );
+
+    // toField FK selectRelated + cross-relation filtering on D1
+    await schema.createTable(D1CompletionAudit);
+    const tagged = await D1ObligationCompletion.objects.using(backend).create({
+      pk: [ob.id.get(), "2026-09"],
+      status: "verified",
+      attempts: 1,
+      externalCode: "D1-EXT-09",
+    });
+    await D1CompletionAudit.objects.using(backend).create({
+      completion: tagged,
+      note: "d1-audit-ok",
+    });
+    await D1CompletionAudit.objects.using(backend).create({
+      completion: null,
+      note: "d1-audit-null",
+    });
+
+    const d1Audits = await D1CompletionAudit.objects.using(backend)
+      .selectRelated("completion")
+      .filter({ completion__periodKey: "2026-09" })
+      .fetch();
+    assertEquals(d1Audits.array().length, 1);
+    assertEquals(d1Audits.array()[0].note.get(), "d1-audit-ok");
+    assertEquals(d1Audits.array()[0].completion.isLoaded(), true);
+    assertEquals(
+      d1Audits.array()[0].completion.get().pk,
+      [ob.id.get(), "2026-09"],
+    );
+    assertEquals(
+      await D1CompletionAudit.objects.using(backend)
+        .selectRelated("completion")
+        .filter({ completion__status: "verified" })
+        .count(),
+      1,
     );
   } finally {
     await backend.disconnect();

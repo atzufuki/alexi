@@ -389,8 +389,43 @@ export class ForeignKey<T> extends Field<T> {
       backend = getBackend();
     }
 
+    // Resolve the target column (respecting explicit `toField` and rejecting
+    // invalid/missing `toField` on composite-PK target models).
+    const target = this.resolveTargetField(modelClass);
+    const sample = new modelClass() as unknown as Model;
+    const pkFields = sample.getPrimaryKeyFields();
+    const isSinglePkTarget = pkFields.length === 1 &&
+      pkFields[0].getColumnName() === target.columnName;
+
     // Fetch the related object
-    const data = await backend.getById(modelClass, this._foreignKeyId);
+    let data: Record<string, unknown> | null = null;
+    if (isSinglePkTarget) {
+      data = await backend.getById(modelClass, this._foreignKeyId);
+    } else {
+      const rows = await backend.execute({
+        model: modelClass,
+        filters: [
+          {
+            field: target.columnName,
+            lookup: "exact",
+            value: this._foreignKeyId,
+            negated: false,
+          },
+        ],
+        qFilters: [],
+        ordering: [],
+        limit: 1,
+        offset: null,
+        distinctFields: [],
+        selectRelated: [],
+        prefetchRelated: [],
+        annotations: {},
+        selectFields: [],
+        deferFields: [],
+        reversed: false,
+      });
+      data = rows[0] ?? null;
+    }
     if (data) {
       const instance = new modelClass();
       // Assign _backend BEFORE fromDB() so nested ForeignKey fields receive it
@@ -471,6 +506,81 @@ export class ForeignKey<T> extends Field<T> {
   }
 
   /**
+   * Resolve the concrete target field and database column on the related model
+   * referenced by this foreign key (`options.toField` when explicitly provided,
+   * or the related model's single primary key column).
+   *
+   * Throws an explicit error if `toField` references a missing or
+   * virtual/composite field, or if the target model uses a composite primary
+   * key without an explicit single-column `toField`.
+   */
+  resolveTargetField(
+    relatedModel?: ModelClass<unknown>,
+  ): { fieldName: string; columnName: string; field?: Field<unknown> } {
+    const modelClass = relatedModel ?? this.getRelatedModel();
+    if (!modelClass) {
+      const explicitToField = typeof this.options.toField === "string"
+        ? this.options.toField
+        : undefined;
+      return {
+        fieldName: explicitToField ?? this.toField ?? "id",
+        columnName: explicitToField ?? this.toField ?? "id",
+      };
+    }
+
+    const relatedInst = new modelClass() as unknown as Model;
+    const fields = relatedInst.getFields();
+    const pkFields = relatedInst.getPrimaryKeyFields();
+    const explicitToField = typeof this.options.toField === "string"
+      ? this.options.toField
+      : (typeof this.toField === "string" && this.toField !== "id"
+        ? this.toField
+        : undefined);
+
+    if (explicitToField) {
+      const targetField = fields[explicitToField];
+      if (!targetField) {
+        if (explicitToField === "id" && pkFields.length === 1) {
+          return {
+            fieldName: pkFields[0].name,
+            columnName: pkFields[0].getColumnName(),
+            field: pkFields[0],
+          };
+        }
+        throw new Error(
+          `ForeignKey '${this.name}' specifies toField '${explicitToField}', which does not exist on model '${modelClass.name}'.`,
+        );
+      }
+      if (!targetField.contributesToColumns()) {
+        throw new Error(
+          `ForeignKey '${this.name}' cannot reference virtual/composite field '${explicitToField}' on model '${modelClass.name}'. Specify a single concrete unique column via 'toField'.`,
+        );
+      }
+      return {
+        fieldName: targetField.name || explicitToField,
+        columnName: targetField.getColumnName(),
+        field: targetField,
+      };
+    }
+
+    if (pkFields.length > 1) {
+      throw new Error(
+        `ForeignKey '${this.name}' cannot target composite primary key model '${modelClass.name}' without an explicit single-column 'toField'.`,
+      );
+    }
+
+    if (pkFields.length === 1) {
+      return {
+        fieldName: pkFields[0].name,
+        columnName: pkFields[0].getColumnName(),
+        field: pkFields[0],
+      };
+    }
+
+    return { fieldName: "id", columnName: "id" };
+  }
+
+  /**
    * Get the column name for the foreign key
    * By convention, FK columns are named `{fieldName}_id`
    */
@@ -539,7 +649,7 @@ export class ForeignKey<T> extends Field<T> {
       ...this.options,
       onDelete: this.onDelete,
       relatedName: this.relatedName,
-      toField: this.toField,
+      toField: (this.options as ForeignKeyOptions<T>).toField,
       ...options,
     } as ForeignKeyOptions<T>);
 
@@ -599,7 +709,7 @@ export class OneToOneField<T> extends ForeignKey<T> {
       ...this.options,
       onDelete: this.onDelete,
       relatedName: this.relatedName,
-      toField: this.toField,
+      toField: (this.options as ForeignKeyOptions<T>).toField,
       ...options,
     } as ForeignKeyOptions<T>);
 

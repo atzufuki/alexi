@@ -12,6 +12,7 @@ import {
   assertEquals,
   assertRejects,
   assertStringIncludes,
+  assertThrows,
 } from "jsr:@std/assert@1";
 import {
   AutoField,
@@ -55,6 +56,7 @@ class PgBadFkChild extends Model {
     onDelete: OnDelete.CASCADE,
   });
 
+  static objects = new Manager(PgBadFkChild);
   static override meta = { dbTable: "pg_cpk_bad_fk_child" };
 }
 
@@ -65,7 +67,19 @@ class PgValidToFieldChild extends Model {
     onDelete: OnDelete.CASCADE,
   });
 
+  static objects = new Manager(PgValidToFieldChild);
   static override meta = { dbTable: "pg_cpk_valid_to_field_child" };
+}
+
+class PgBadVirtualToFieldChild extends Model {
+  id = new AutoField({ primaryKey: true });
+  completion = new ForeignKey(PgObligationCompletion, {
+    toField: "id",
+    onDelete: OnDelete.CASCADE,
+  });
+
+  static objects = new Manager(PgBadVirtualToFieldChild);
+  static override meta = { dbTable: "pg_cpk_bad_virtual_tofield_child" };
 }
 
 const dummyPool = {
@@ -200,5 +214,91 @@ Deno.test("PostgresQueryBuilder: composite PK UPDATE, DELETE, GROUP BY, reversed
   assertEquals(
     revCompiled.sql!.includes('"pg_cpk_obligations_completions"."id"'),
     false,
+  );
+});
+
+Deno.test("PostgresQueryBuilder: toField FK selectRelated, cross-relation filtering, and invalid composite FK rejection", () => {
+  // 1. selectRelated() over toField joins on "externalCode" (not virtual "id")
+  const srQs = PgValidToFieldChild.objects.selectRelated("completion");
+  const srCompiled = new PostgresQueryBuilder(srQs.state).buildSelect();
+  assertStringIncludes(
+    srCompiled.sql!,
+    'LEFT JOIN "public"."pg_cpk_obligation_completions" AS "pg_cpk_valid_to_field_child_completion" ON "public"."pg_cpk_valid_to_field_child"."completion_id" = "pg_cpk_valid_to_field_child_completion"."externalCode"',
+  );
+  assertEquals(
+    srCompiled.sql!.includes('"pg_cpk_valid_to_field_child_completion"."id"'),
+    false,
+  );
+
+  // 2. Cross-relation filter over toField (with selectRelated + buildCount/buildExists)
+  const filterCountQs = PgValidToFieldChild.objects
+    .selectRelated("completion")
+    .filter({ completion__periodKey: "2026-01" });
+  const countCompiled = new PostgresQueryBuilder(filterCountQs.state)
+    .buildCount();
+  assertStringIncludes(
+    countCompiled.sql!,
+    'LEFT JOIN "public"."pg_cpk_obligation_completions" AS "pg_cpk_valid_to_field_child_completion" ON "public"."pg_cpk_valid_to_field_child"."completion_id" = "pg_cpk_valid_to_field_child_completion"."externalCode"',
+  );
+  assertStringIncludes(
+    countCompiled.sql!,
+    'WHERE "pg_cpk_valid_to_field_child_completion"."period_key" = $1',
+  );
+  assertEquals(countCompiled.params, ["2026-01"]);
+
+  // 3. Cross-relation filter WITHOUT selectRelated still adds the toField JOIN
+  const filterOnlyQs = PgValidToFieldChild.objects.filter({
+    completion__status: "done",
+  });
+  const filterSelect = new PostgresQueryBuilder(filterOnlyQs.state)
+    .buildSelect();
+  assertStringIncludes(
+    filterSelect.sql!,
+    'LEFT JOIN "public"."pg_cpk_obligation_completions" AS "pg_cpk_valid_to_field_child_completion" ON "public"."pg_cpk_valid_to_field_child"."completion_id" = "pg_cpk_valid_to_field_child_completion"."externalCode"',
+  );
+  assertStringIncludes(
+    filterSelect.sql!,
+    'WHERE "pg_cpk_valid_to_field_child_completion"."status" = $1',
+  );
+
+  const filterExists = new PostgresQueryBuilder(filterOnlyQs.state)
+    .buildExists();
+  assertStringIncludes(
+    filterExists.sql!,
+    'LEFT JOIN "public"."pg_cpk_obligation_completions" AS "pg_cpk_valid_to_field_child_completion"',
+  );
+
+  // 4. Invalid composite-PK FK (missing toField or virtual toField) throws clearly
+  assertThrows(
+    () =>
+      new PostgresQueryBuilder(
+        PgBadFkChild.objects.selectRelated("completion").state,
+      ).buildSelect(),
+    Error,
+    "toField",
+  );
+  assertThrows(
+    () =>
+      new PostgresQueryBuilder(
+        PgBadFkChild.objects.selectRelated("completion").state,
+      ).buildCount(),
+    Error,
+    "toField",
+  );
+  assertThrows(
+    () =>
+      new PostgresQueryBuilder(
+        PgBadFkChild.objects.filter({ completion__status: "done" }).state,
+      ).buildSelect(),
+    Error,
+    "toField",
+  );
+  assertThrows(
+    () =>
+      new PostgresQueryBuilder(
+        PgBadVirtualToFieldChild.objects.selectRelated("completion").state,
+      ).buildSelect(),
+    Error,
+    "virtual/composite",
   );
 });

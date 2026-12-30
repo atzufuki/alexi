@@ -550,6 +550,143 @@ Deno.test("CompositePrimaryKey (DenoKV): bulkInsert rejects in-batch and existin
   }
 });
 
+Deno.test("CompositePrimaryKey (DenoKV): concurrent insert() enforces uniqueness atomically without silent overwrite", async () => {
+  const backend = new DenoKVBackend({
+    name: "cpk_denokv_concurrent_insert_test",
+    path: ":memory:",
+  });
+  await backend.connect();
+
+  try {
+    const schema = backend.getMigrationSchemaEditor();
+    await schema.createTable(CpkObligation);
+    await schema.createTable(CpkObligationCompletion);
+
+    const ob = await CpkObligation.objects.using(backend).create({
+      name: "Race Target",
+    });
+
+    const writers = Array.from({ length: 8 }, (_, idx) => `writer-${idx}`);
+    const results = await Promise.allSettled(
+      writers.map((label) =>
+        CpkObligationCompletion.objects.using(backend).create({
+          pk: [ob.id.get(), "2026-race"],
+          status: label,
+          notes: `payload-${label}`,
+        })
+      ),
+    );
+
+    const fulfilled = results.filter(
+      (r): r is PromiseFulfilledResult<CpkObligationCompletion> =>
+        r.status === "fulfilled",
+    );
+    const rejected = results.filter(
+      (r): r is PromiseRejectedResult => r.status === "rejected",
+    );
+
+    assertEquals(fulfilled.length, 1);
+    assertEquals(rejected.length, writers.length - 1);
+    for (const rej of rejected) {
+      assertStringIncludes(
+        String(rej.reason),
+        "Unique constraint violation",
+      );
+    }
+
+    // Stored record matches the single winning writer (no silent overwrite)
+    const winnerLabel = fulfilled[0].value.status.get();
+    const stored = await CpkObligationCompletion.objects.using(backend).get({
+      pk: [ob.id.get(), "2026-race"],
+    });
+    assertEquals(stored.status.get(), winnerLabel);
+    assertEquals(stored.notes.get(), `payload-${winnerLabel}`);
+    assertEquals(
+      await CpkObligationCompletion.objects.using(backend).count(),
+      1,
+    );
+  } finally {
+    await backend.disconnect();
+  }
+});
+
+Deno.test("CompositePrimaryKey (DenoKV): toField selectRelated resolves custom dbColumn and rejects invalid composite FK", async () => {
+  class CpkTaggedTarget extends Model {
+    id = new CompositePrimaryKey("tenantId", "periodKey");
+    tenantId = new IntegerField();
+    periodKey = new CharField({ maxLength: 20, dbColumn: "period_key" });
+    externalCode = new CharField({
+      maxLength: 40,
+      unique: true,
+      dbColumn: "external_code",
+    });
+
+    static objects = new Manager(CpkTaggedTarget);
+    static override meta = { dbTable: "cpk_tagged_targets" };
+  }
+
+  class CpkValidRef extends Model {
+    id = new AutoField({ primaryKey: true });
+    target = new ForeignKey(CpkTaggedTarget, {
+      toField: "externalCode",
+      onDelete: OnDelete.CASCADE,
+    });
+    label = new CharField({ maxLength: 50 });
+
+    static objects = new Manager(CpkValidRef);
+    static override meta = { dbTable: "cpk_valid_refs" };
+  }
+
+  class CpkInvalidRef extends Model {
+    id = new AutoField({ primaryKey: true });
+    target = new ForeignKey(CpkTaggedTarget, {
+      onDelete: OnDelete.CASCADE,
+    });
+
+    static objects = new Manager(CpkInvalidRef);
+    static override meta = { dbTable: "cpk_invalid_refs" };
+  }
+
+  const backend = new DenoKVBackend({
+    name: "cpk_denokv_tofield_sr_test",
+    path: ":memory:",
+  });
+  await backend.connect();
+
+  try {
+    const t1 = await CpkTaggedTarget.objects.using(backend).create({
+      tenantId: 1,
+      periodKey: "2026-05",
+      externalCode: "CODE-5",
+    });
+    await CpkValidRef.objects.using(backend).create({
+      target: t1,
+      label: "linked",
+    });
+
+    const loaded = await CpkValidRef.objects.using(backend)
+      .selectRelated("target")
+      .fetch();
+    assertEquals(loaded.array().length, 1);
+    assertEquals(loaded.array()[0].target.isLoaded(), true);
+    assertEquals(loaded.array()[0].target.get().pk, [1, "2026-05"]);
+    assertEquals(loaded.array()[0].target.get().externalCode.get(), "CODE-5");
+
+    // Invalid composite-PK FK without toField fails clearly in selectRelated()
+    const bad = new CpkInvalidRef();
+    bad.target.set("CODE-5" as unknown as CpkTaggedTarget);
+    await bad.save({ using: backend });
+    await assertRejects(
+      () =>
+        CpkInvalidRef.objects.using(backend).selectRelated("target").fetch(),
+      Error,
+      "toField",
+    );
+  } finally {
+    await backend.disconnect();
+  }
+});
+
 // ============================================================================
 // IndexedDB Full CRUD & Compound keyPath Schema Editor
 // ============================================================================

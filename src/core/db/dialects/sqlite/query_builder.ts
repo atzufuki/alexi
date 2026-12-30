@@ -47,6 +47,7 @@ export class SQLiteQueryBuilder<T extends Model> {
   private params: unknown[] = [];
   private tableName: string;
   private _joins: Map<string, JoinClause> = new Map();
+  private _joinModels: Map<string, new () => Model> = new Map();
   private _selectRelatedModels: Map<string, new () => Model> = new Map();
   private _annotationExprs: Map<string, string> = new Map();
 
@@ -126,12 +127,14 @@ export class SQLiteQueryBuilder<T extends Model> {
    */
   buildSelect(): CompiledQuery {
     this._joins.clear();
+    this._joinModels.clear();
     this._selectRelatedModels.clear();
     this._annotationExprs.clear();
 
     // Prepare joins and annotation expressions up front so SELECT, FROM/JOIN,
     // WHERE, GROUP BY, HAVING, and ORDER BY share the same join aliases.
     this.prepareSelectRelatedJoins();
+    this.prepareFilterJoins();
     this.prepareAnnotations();
 
     const parts: string[] = [];
@@ -210,56 +213,105 @@ export class SQLiteQueryBuilder<T extends Model> {
   }
 
   /**
+   * Ensure LEFT JOIN clauses exist for a forward ForeignKey relation path.
+   * When `selectRelated` is true, marks each join so `buildSelectColumns()`
+   * selects its columns for single-query hydration.
+   */
+  private ensureRelationJoin(
+    relationParts: string[],
+    selectRelated: boolean,
+  ): void {
+    const registry = ModelRegistry.instance;
+    let currentModel: new () => Model = this.state.model;
+    let currentAlias = this.tableName;
+    const accumulatedPath: string[] = [];
+
+    for (const part of relationParts) {
+      accumulatedPath.push(part);
+      const pathKey = accumulatedPath.join("__");
+
+      const instance = new currentModel();
+      const field = instance.getFields()[part];
+
+      if (!(field instanceof ForeignKey)) {
+        break;
+      }
+
+      const relatedModel = field.getRelatedModel() ??
+        (typeof field.relatedModel === "string"
+          ? registry.get(field.relatedModel)
+          : undefined);
+
+      if (!relatedModel) {
+        break;
+      }
+
+      const relatedTable = this.getRelatedTableName(relatedModel);
+      const joinAlias = `${currentAlias}_${part}`;
+      const fkColumn = field.getColumnName();
+      const relatedTargetCol = field.resolveTargetField(relatedModel)
+        .columnName;
+
+      this.addJoin({
+        alias: joinAlias,
+        selectPath: selectRelated ? pathKey : undefined,
+        relatedModel,
+        sql: `LEFT JOIN ${this.quote(relatedTable)} AS ${
+          this.quote(joinAlias)
+        } ON ${this.quote(currentAlias)}.${this.quote(fkColumn)} = ${
+          this.quote(joinAlias)
+        }.${this.quote(relatedTargetCol)}`,
+      });
+      this._joinModels.set(joinAlias, relatedModel);
+      if (selectRelated) {
+        this._selectRelatedModels.set(pathKey, relatedModel);
+      }
+
+      currentModel = relatedModel;
+      currentAlias = joinAlias;
+    }
+  }
+
+  /**
    * Prepare LEFT JOIN clauses for `selectRelated` paths.
    */
   private prepareSelectRelatedJoins(): void {
     if (this.state.selectRelated.length === 0) return;
 
-    const registry = ModelRegistry.instance;
-
     for (const relatedPath of this.state.selectRelated) {
-      const parts = relatedPath.split("__");
-      let currentModel: new () => Model = this.state.model;
-      let currentAlias = this.tableName;
-      const accumulatedPath: string[] = [];
+      this.ensureRelationJoin(relatedPath.split("__"), true);
+    }
+  }
 
-      for (const part of parts) {
-        accumulatedPath.push(part);
-        const pathKey = accumulatedPath.join("__");
+  /**
+   * Prepare LEFT JOIN clauses for cross-relation filter paths (e.g. `author__name`)
+   * referenced by `state.filters` and `state.qFilters`.
+   */
+  private prepareFilterJoins(): void {
+    const visitFilter = (filter: ParsedFilter) => {
+      if (filter.field in this.state.annotations) return;
+      if (!filter.field.includes("__")) return;
+      const relationParts = filter.field.split("__").slice(0, -1);
+      if (relationParts.length > 0) {
+        this.ensureRelationJoin(relationParts, false);
+      }
+    };
 
-        const instance = new currentModel();
-        const field = instance.getFields()[part];
+    const visitQ = (node: ResolvedQ) => {
+      for (const cond of node.conditions) {
+        visitFilter(cond);
+      }
+      for (const child of node.children) {
+        visitQ(child);
+      }
+    };
 
-        if (field instanceof ForeignKey) {
-          const relatedModel = field.getRelatedModel() ??
-            (typeof field.relatedModel === "string"
-              ? registry.get(field.relatedModel)
-              : undefined);
-
-          if (relatedModel) {
-            const relatedTable = this.getRelatedTableName(relatedModel);
-            const joinAlias = `${currentAlias}_${part}`;
-            const fkColumn = field.getColumnName();
-            const relatedPkCol = new relatedModel()
-              .getPrimaryKeyField()
-              ?.getColumnName() ?? "id";
-
-            this.addJoin({
-              alias: joinAlias,
-              selectPath: pathKey,
-              relatedModel,
-              sql: `LEFT JOIN ${this.quote(relatedTable)} AS ${
-                this.quote(joinAlias)
-              } ON ${this.quote(currentAlias)}.${this.quote(fkColumn)} = ${
-                this.quote(joinAlias)
-              }.${this.quote(relatedPkCol)}`,
-            });
-            this._selectRelatedModels.set(pathKey, relatedModel);
-
-            currentModel = relatedModel;
-            currentAlias = joinAlias;
-          }
-        }
+    for (const filter of this.state.filters) {
+      visitFilter(filter);
+    }
+    if (this.state.qFilters) {
+      for (const qNode of this.state.qFilters) {
+        visitQ(qNode);
       }
     }
   }
@@ -307,12 +359,8 @@ export class SQLiteQueryBuilder<T extends Model> {
         if (relatedModel && !isLast) {
           const relatedTable = this.getRelatedTableName(relatedModel);
           const joinAlias = `${currentAlias}_${part}`;
-          const relatedInst = new relatedModel();
-          const relatedPkCol = (typeof field.options.toField === "string"
-            ? relatedInst.getFields()[field.options.toField]?.getColumnName()
-            : undefined) ??
-            relatedInst.getPrimaryKeyFields()[0]?.getColumnName() ??
-            "id";
+          const relatedPkCol = field.resolveTargetField(relatedModel)
+            .columnName;
           this.addJoin({
             alias: joinAlias,
             sql: `LEFT JOIN ${this.quote(relatedTable)} AS ${
@@ -321,6 +369,7 @@ export class SQLiteQueryBuilder<T extends Model> {
               this.quote(field.getColumnName())
             } = ${this.quote(joinAlias)}.${this.quote(relatedPkCol)}`,
           });
+          this._joinModels.set(joinAlias, relatedModel);
           currentModel = relatedModel;
           currentAlias = joinAlias;
           continue;
@@ -395,12 +444,9 @@ export class SQLiteQueryBuilder<T extends Model> {
           const childTable = this.getRelatedTableName(childModel);
           const fkField = childInst.getFields()[reverseFk.fieldName];
           const fkCol = fkField?.getColumnName() ?? `${reverseFk.fieldName}_id`;
-          const parentPkCol = (fkField instanceof ForeignKey &&
-              typeof fkField.options.toField === "string"
-            ? instance.getFields()[fkField.options.toField]?.getColumnName()
-            : undefined) ??
-            instance.getPrimaryKeyFields()[0]?.getColumnName() ??
-            "id";
+          const parentPkCol = fkField instanceof ForeignKey
+            ? fkField.resolveTargetField(currentModel).columnName
+            : (instance.getPrimaryKeyFields()[0]?.getColumnName() ?? "id");
           const childPkCol = childInst.getPrimaryKeyFields()[0]
             ?.getColumnName() ?? "id";
           const joinAlias = `${currentAlias}_${part}`;
@@ -540,63 +586,14 @@ export class SQLiteQueryBuilder<T extends Model> {
   }
 
   /**
-   * Build LEFT JOIN clauses for `selectRelated` paths.
+   * Build LEFT JOIN clauses for `selectRelated` and cross-relation filter paths.
    */
   private buildJoins(): string | null {
-    if (this.state.selectRelated.length === 0) {
-      return null;
-    }
-
-    const joins: string[] = [];
-    const registry = ModelRegistry.instance;
-
-    for (const relatedPath of this.state.selectRelated) {
-      const parts = relatedPath.split("__");
-      let currentModel = this.state.model;
-      let currentAlias = this.tableName;
-
-      for (const part of parts) {
-        const instance = new currentModel();
-        const field = (instance as Record<string, unknown>)[part];
-
-        if (field && typeof field === "object" && "relatedModel" in field) {
-          const relatedRef =
-            (field as { relatedModel: string | (new () => Model) })
-              .relatedModel;
-          const relatedModel = typeof relatedRef === "string"
-            ? registry.get(relatedRef)
-            : relatedRef;
-
-          if (relatedModel) {
-            const relatedTable = this.getRelatedTableName(relatedModel);
-            const joinAlias = `${currentAlias}_${part}`;
-            const colFn = (field as unknown as {
-              getColumnName?: () => string;
-            }).getColumnName;
-            const fkColumn = typeof colFn === "function"
-              ? colFn.call(field)
-              : `${part}_id`;
-            const relatedPkCol = new relatedModel()
-              .getPrimaryKeyField()
-              ?.getColumnName() ?? "id";
-
-            joins.push(
-              `LEFT JOIN ${this.quote(relatedTable)} AS ${
-                this.quote(joinAlias)
-              } ` +
-                `ON ${this.quote(currentAlias)}.${this.quote(fkColumn)} = ${
-                  this.quote(joinAlias)
-                }.${this.quote(relatedPkCol)}`,
-            );
-
-            currentModel = relatedModel as new () => T;
-            currentAlias = joinAlias;
-          }
-        }
-      }
-    }
-
-    return joins.length > 0 ? joins.join(" ") : null;
+    this._joins.clear();
+    this._joinModels.clear();
+    this.prepareSelectRelatedJoins();
+    this.prepareFilterJoins();
+    return this.getCompiledJoins();
   }
 
   /**
@@ -713,9 +710,22 @@ export class SQLiteQueryBuilder<T extends Model> {
   private buildColumnRef(field: string): string {
     if (field.includes("__")) {
       const parts = field.split("__");
-      const column = parts.pop()!;
-      const path = parts.join("_");
-      return `${this.quote(`${this.tableName}_${path}`)}.${this.quote(column)}`;
+      const leafName = parts.pop()!;
+      const joinAlias = `${this.tableName}_${parts.join("_")}`;
+      const targetModel = this._joinModels.get(joinAlias);
+      let column = leafName;
+      if (targetModel) {
+        try {
+          const targetInst = new targetModel();
+          const targetField = targetInst.getFields()[leafName];
+          if (targetField && targetField.contributesToColumns()) {
+            column = targetField.getColumnName();
+          }
+        } catch {
+          // fallback to raw column name
+        }
+      }
+      return `${this.quote(joinAlias)}.${this.quote(column)}`;
     }
     return `${this.quote(this.tableName)}.${this.quote(field)}`;
   }

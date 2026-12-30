@@ -648,14 +648,19 @@ export class DenoKVBackend extends DatabaseBackend {
         );
       }
       key = this._buildKvKey(tableName, pkVals);
-      const existing = await this._kv!.get(key);
-      if (existing.value !== null) {
+      const result = await this._kv!
+        .atomic()
+        .check({ key, versionstamp: null })
+        .set(key, data)
+        .commit();
+      if (!result || !result.ok) {
         throw new Error(
           `Unique constraint violation: composite primary key (${
             pkCols.join(", ")
           }) already exists in ${tableName}`,
         );
       }
+      return data;
     } else {
       const pkCol = pkCols[0];
       // Generate ID if not provided
