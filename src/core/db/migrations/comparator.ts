@@ -373,6 +373,13 @@ export class StateComparator {
       changedOptions.push("relatedModel");
     }
 
+    // Compare constituent fields (for CompositePrimaryKey)
+    if (
+      !this.optionsEqual(fromField.compositeFields, toField.compositeFields)
+    ) {
+      changedOptions.push("fields");
+    }
+
     // Compare options
     const allOptionKeys = new Set([
       ...Object.keys(fromField.options),

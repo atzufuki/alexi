@@ -49,6 +49,91 @@ Auto-incrementing integer primary key:
 id = new AutoField({ primaryKey: true });
 ```
 
+### `CompositePrimaryKey` (Django 5.2-style)
+
+Declare a natural multi-column primary key across two or more concrete fields on
+the same model using `CompositePrimaryKey`:
+
+```typescript
+import {
+  CharField,
+  CompositePrimaryKey,
+  DateTimeField,
+  ForeignKey,
+  Manager,
+  Model,
+  OnDelete,
+} from "@alexi/core/db";
+
+export class ObligationCompletion extends Model {
+  // Declare as `id` (or any field name other than `pk`, since `Model` defines
+  // the `get pk()` / `set pk()` accessor in TypeScript)
+  id = new CompositePrimaryKey("obligation", "periodKey");
+  obligation = new ForeignKey(Obligation, { onDelete: OnDelete.CASCADE });
+  periodKey = new CharField({ maxLength: 20, dbColumn: "period_key" });
+  completedAt = new DateTimeField({ autoNowAdd: true });
+
+  static objects = new Manager(ObligationCompletion);
+  static override meta = {
+    dbTable: "obligation_completions",
+  };
+}
+```
+
+`CompositePrimaryKey` is a virtual field (`contributesToColumns() === false`):
+it does not create an `id` column. Instead:
+
+- **SQLite / Cloudflare D1 & PostgreSQL** emit a table-level
+  `PRIMARY KEY ("obligation_id", "period_key")` constraint and mark constituent
+  columns `NOT NULL`.
+- **DenoKV** stores records under multi-part keys `[tableName, ...pkValues]`.
+- **IndexedDB** creates object stores with a compound
+  `keyPath: ["obligation_id", "period_key"]` and `autoIncrement: false`.
+- **ORM CRUD & Lookups:**
+  - `instance.pk` returns the tuple `[obligationId, periodKey]` when all
+    constituent fields are set, or `null` if any component is unset.
+  - `instance.pk = [42, "2026-01"]` assigns all constituent fields at once.
+  - `save()`, `save({ updateFields })`, `delete()`, `refresh()` /
+    `refreshFromDb()`, `bulkCreate()`, and `bulkUpdate()` all identify rows by
+    the full composite key.
+  - `QuerySet` supports `get({ pk: [42, "2026-01"] })`,
+    `filter({ pk: [42, "2026-01"] })`,
+    `filter({ pk__in: [[42, "2026-01"], [42, "2026-02"]] })`,
+    `exclude({ pk: ... })`, `Q({ pk: ... })`, and `orderBy("pk")` /
+    `orderBy("-pk")`. Other lookups on `pk` (e.g. `pk__contains`, `pk__gt`)
+    throw an explicit error.
+- **Admin:** `ModelAdmin` encodes composite keys in URLs as comma-separated,
+  tilde-escaped segments (e.g. `/admin/obligationcompletions/42,2026-01/`).
+  Constituent PK fields are editable on Add forms and read-only on Change forms.
+- **Migrations:** `makemigrations` serializes `new CompositePrimaryKey(...)`
+  into snapshot models for `createModel()`. Changing an existing table's primary
+  key (`add_field`, `remove_field`, `alter_field` on a `CompositePrimaryKey`) is
+  flagged as requiring explicit SQL / table rebuild.
+
+#### Limitations (Matching Django 5.2)
+
+- **No `ForeignKey` / `OneToOneField` targeting a composite primary key:**
+  Declaring a `ForeignKey` or `OneToOneField` to a composite-PK model (without
+  an explicit `toField` pointing to a separate single `unique: true` column) is
+  explicitly rejected by `manage.ts check` (`fields.E347`) and by SQL schema
+  editors (`BaseSQLiteSchemaEditor`, `PostgresSchemaEditor`).
+- **No `ManyToManyField` on or targeting a composite-PK model:** Rejected with
+  `fields.E347`.
+- **Constituent field rules (`models.E042`):** Requires at least 2 distinct
+  concrete column fields on the model; constituent fields cannot be `AutoField`,
+  `ManyToManyField`, or `null: true`, and `CompositePrimaryKey` cannot be
+  combined with `primaryKey: true` on another field (`models.E026`).
+
+#### Trade-offs: `CompositePrimaryKey` vs `AutoField` + `uniqueTogether`
+
+| Criterion                                    | `CompositePrimaryKey`                                                                                                  | `AutoField` + `meta.uniqueTogether`                                                                           |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| **Schema footprint**                         | No surrogate `id` column or extra unique index; ideal for lean SQLite/D1 completion or junction tables                 | Adds an `id` column plus a secondary `UNIQUE (...)` index                                                     |
+| **`ForeignKey` / `ManyToManyField` targets** | **Not supported** (unless targeting a separate `unique: true` column via `toField`)                                    | Fully supported everywhere                                                                                    |
+| **Changing the natural key later**           | Requires recreating the table / custom migration SQL                                                                   | Simple `alterUniqueTogether` migration without breaking FKs                                                   |
+| **REST / Admin URLs**                        | Composite URL tokens (e.g. `42,2026-01`)                                                                               | Simple opaque scalar IDs (`/items/42/`)                                                                       |
+| **Recommended default**                      | Use for leaf junction/fact/completion tables with a stable natural key that no other model references via `ForeignKey` | **Default choice** for most models, especially any entity referenced by `ForeignKey` or exposed via REST APIs |
+
 ### `CharField`
 
 Fixed-length string field:

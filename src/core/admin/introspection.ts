@@ -7,7 +7,7 @@
  * @module
  */
 
-import type { Field, Model } from "../db/mod.ts";
+import { CompositePrimaryKey, type Field, type Model } from "../db/mod.ts";
 
 // =============================================================================
 // Types
@@ -73,8 +73,12 @@ export interface ModelMeta {
   verboseName: string;
   /** Human-readable plural name */
   verboseNamePlural: string;
-  /** Primary key field name */
+  /** Primary key field name (or CompositePrimaryKey field name) */
   primaryKey: string;
+  /** Constituent column field names making up the primary key */
+  primaryKeyFields: string[];
+  /** Whether this model uses a CompositePrimaryKey */
+  isCompositePrimaryKey: boolean;
   /** Default ordering */
   ordering?: string[];
 }
@@ -103,6 +107,9 @@ export function getModelFields(modelClass: ModelClass): FieldInfo[] {
   const modelFields = instance.getFields();
 
   for (const [name, field] of Object.entries(modelFields)) {
+    if (field instanceof CompositePrimaryKey) {
+      continue;
+    }
     fields.push(getFieldInfo(name, field));
   }
 
@@ -271,9 +278,13 @@ export function getModelMeta(modelClass: ModelClass): ModelMeta {
   const verboseNamePlural = modelMeta.verboseNamePlural ??
     `${verboseName}s`;
 
-  // Get primary key field name
+  // Get primary key field name(s)
   const pkField = instance.getPrimaryKeyField();
+  const isCompositePrimaryKey = pkField instanceof CompositePrimaryKey;
   const primaryKey = pkField?.name ?? "id";
+  const primaryKeyFields = isCompositePrimaryKey
+    ? [...pkField.fields]
+    : [primaryKey];
 
   // Get ordering
   const ordering = modelMeta.ordering;
@@ -284,6 +295,8 @@ export function getModelMeta(modelClass: ModelClass): ModelMeta {
     verboseName,
     verboseNamePlural,
     primaryKey,
+    primaryKeyFields,
+    isCompositePrimaryKey,
     ordering,
   };
 }

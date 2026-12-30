@@ -822,6 +822,20 @@ export function serializeFieldState(
   const imports = new Set<string>([fieldType]);
   const todos: string[] = [];
 
+  // CompositePrimaryKey takes variadic field names: new CompositePrimaryKey("a", "b")
+  if (fieldType === "CompositePrimaryKey") {
+    const compositeFields = field.compositeFields ??
+      (Array.isArray(field.options?.fields)
+        ? (field.options.fields as string[])
+        : []);
+    const args = compositeFields.map((f) => JSON.stringify(f)).join(", ");
+    return {
+      expression: `new CompositePrimaryKey(${args})`,
+      imports: ["CompositePrimaryKey"],
+      todos,
+    };
+  }
+
   const rawOptions: Record<string, unknown> = { ...(field.options ?? {}) };
 
   // Strip internal/redundant options already set by the field constructor
@@ -1192,6 +1206,14 @@ function serializeChangeOperation(
       break;
 
     case "add_field": {
+      if (change.field.type === "CompositePrimaryKey") {
+        lines.push(
+          `    // TODO: Adding CompositePrimaryKey ${change.modelName}.${change.fieldName} requires recreating the table or using schema.executeSQL().`,
+        );
+        unimplemented =
+          `add CompositePrimaryKey ${change.modelName}.${change.fieldName}`;
+        break;
+      }
       const fieldRes = serializeFieldState(change.field, {
         fieldName: `${change.modelName}.${change.fieldName}`,
         availableModelNames,
@@ -1209,6 +1231,14 @@ function serializeChangeOperation(
     }
 
     case "remove_field": {
+      if (change.field.type === "CompositePrimaryKey") {
+        lines.push(
+          `    // TODO: Removing CompositePrimaryKey ${change.modelName}.${change.fieldName} requires recreating the table or using schema.executeSQL().`,
+        );
+        unimplemented =
+          `remove CompositePrimaryKey ${change.modelName}.${change.fieldName}`;
+        break;
+      }
       if (needsExplicitFieldForDeprecate(change.field)) {
         const fieldRes = serializeFieldState(change.field, {
           fieldName: `${change.modelName}.${change.fieldName}`,
@@ -1234,6 +1264,17 @@ function serializeChangeOperation(
     }
 
     case "alter_field": {
+      if (
+        change.oldField.type === "CompositePrimaryKey" ||
+        change.newField.type === "CompositePrimaryKey"
+      ) {
+        lines.push(
+          `    // TODO: Altering CompositePrimaryKey ${change.modelName}.${change.fieldName} requires recreating the table or using schema.executeSQL().`,
+        );
+        unimplemented =
+          `alter CompositePrimaryKey ${change.modelName}.${change.fieldName}`;
+        break;
+      }
       const fieldRes = serializeFieldState(change.newField, {
         fieldName: `${change.modelName}.${change.fieldName}`,
         availableModelNames,

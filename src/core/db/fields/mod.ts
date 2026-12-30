@@ -10,6 +10,13 @@
 export { Field, FieldValidationError } from "./field.ts";
 export type { FieldOptions, ValidationResult, Validator } from "./field.ts";
 
+// Composite primary key field
+export {
+  CompositePrimaryKey,
+  isCompositePrimaryKey,
+  serializePrimaryKeyValue,
+} from "./composite_pk.ts";
+
 // Concrete field types
 export {
   AutoField,

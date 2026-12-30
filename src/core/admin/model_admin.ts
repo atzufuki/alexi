@@ -8,6 +8,7 @@
  * @module
  */
 
+import { CompositePrimaryKey, ForeignKey } from "../db/mod.ts";
 import type { DatabaseBackend, Model } from "../db/mod.ts";
 import { Q } from "../db/mod.ts";
 import type {
@@ -110,18 +111,176 @@ export function normalizeQueryset(
 }
 
 /**
- * Coerce a primary key string value to the field's expected runtime type
- * (number for AutoField / IntegerField, string otherwise).
+ * Encode a composite primary key tuple into a lossless, URL-segment-safe string.
+ *
+ * Uses `,` as the component separator and `~` escaping (`~t` for `~`, `~c` for
+ * `,`, `~s` for `/`, `~p` for `%`) so values remain safe across URL routing
+ * and percent-decoding layers while keeping common keys readable
+ * (e.g. `[42, "2026-01"]` → `"42,2026-01"`).
+ */
+export function encodeCompositePk(values: readonly unknown[]): string {
+  return values
+    .map((v) =>
+      String(v ?? "")
+        .replaceAll("~", "~t")
+        .replaceAll(",", "~c")
+        .replaceAll("/", "~s")
+        .replaceAll("%", "~p")
+    )
+    .join(",");
+}
+
+/**
+ * Decode a URL-encoded composite primary key string back into raw component
+ * strings.
+ *
+ * Throws if the decoded component count does not match `expectedLength`.
+ */
+export function decodeCompositePk(
+  raw: string,
+  expectedLength: number,
+): string[] {
+  const parts = raw.split(",");
+  if (parts.length !== expectedLength) {
+    throw new Error(
+      `Invalid composite primary key "${raw}": expected ${expectedLength} components, got ${parts.length}.`,
+    );
+  }
+  return parts.map((part) =>
+    part.replace(/~([tcsp])/g, (_match, code: string) => {
+      switch (code) {
+        case "t":
+          return "~";
+        case "c":
+          return ",";
+        case "s":
+          return "/";
+        case "p":
+          return "%";
+        default:
+          return _match;
+      }
+    })
+  );
+}
+
+/**
+ * Encode a model instance's (or plain serialized row's) primary key into its
+ * admin URL identifier string (handles both single and composite primary keys).
+ */
+export function encodeObjectPk(
+  model: ModelClass,
+  instanceOrRow: Model | Record<string, unknown>,
+): string {
+  const meta = getModelMeta(model);
+  if (meta.isCompositePrimaryKey) {
+    if (
+      "pk" in instanceOrRow &&
+      Array.isArray((instanceOrRow as { pk?: unknown }).pk)
+    ) {
+      return encodeCompositePk(
+        (instanceOrRow as { pk: unknown[] }).pk,
+      );
+    }
+    const r = instanceOrRow as Record<string, unknown>;
+    const values = meta.primaryKeyFields.map((fieldName) => {
+      const v = r[fieldName];
+      if (v && typeof v === "object") {
+        if ("isLoaded" in v) return (v as unknown as { id: unknown }).id;
+        if ("get" in v) return (v as { get(): unknown }).get();
+      }
+      return v;
+    });
+    return encodeCompositePk(values);
+  }
+
+  const r = instanceOrRow as Record<string, unknown>;
+  const fieldVal = r[meta.primaryKey];
+  if (fieldVal && typeof fieldVal === "object") {
+    if ("isLoaded" in fieldVal) {
+      return String((fieldVal as unknown as { id: unknown }).id ?? "");
+    }
+    if ("get" in fieldVal) {
+      return String((fieldVal as { get(): unknown }).get() ?? "");
+    }
+  }
+  if (fieldVal !== undefined && fieldVal !== null) {
+    return String(fieldVal);
+  }
+  return String((instanceOrRow as { pk?: unknown }).pk ?? "");
+}
+
+function coerceSingleFieldValue(
+  field: unknown,
+  rawVal: unknown,
+): unknown {
+  if (typeof rawVal === "number") return rawVal;
+  if (typeof rawVal !== "string") return rawVal;
+
+  const fieldType = (field as { constructor?: { name?: string } })?.constructor
+    ?.name;
+  let isInteger = fieldType === "AutoField" || fieldType === "IntegerField";
+
+  if (!isInteger && field instanceof ForeignKey) {
+    const relatedModel = field.getRelatedModel();
+    if (relatedModel) {
+      try {
+        const relInst = new relatedModel() as Model;
+        const target = field.toField && field.toField !== "id"
+          ? relInst.getFields()[field.toField]
+          : relInst.getPrimaryKeyField();
+        const targetType = target?.constructor?.name;
+        if (targetType === "AutoField" || targetType === "IntegerField") {
+          isInteger = true;
+        }
+      } catch {
+        // Fallback to integer heuristic below
+      }
+    } else if (/^-?\d+$/.test(rawVal)) {
+      isInteger = true;
+    }
+  }
+
+  if (isInteger) {
+    const parsed = parseInt(rawVal, 10);
+    if (!Number.isNaN(parsed) && String(parsed) === rawVal.trim()) {
+      return parsed;
+    }
+  }
+  return rawVal;
+}
+
+/**
+ * Coerce a primary key value (or URL-encoded composite primary key string) to
+ * the model's expected runtime primary key type:
+ * - Single PK: number for AutoField / IntegerField, string otherwise.
+ * - Composite PK: coerced tuple array `[v1, v2, ...]`.
  */
 export function coercePrimaryKey(
   model: ModelClass,
   rawId: unknown,
 ): unknown {
+  const instance = new model();
+  const pkField = instance.getPrimaryKeyField();
+
+  if (pkField instanceof CompositePrimaryKey) {
+    const pkFields = instance.getPrimaryKeyFields();
+    const rawParts = Array.isArray(rawId)
+      ? rawId
+      : decodeCompositePk(String(rawId), pkFields.length);
+    if (rawParts.length !== pkFields.length) {
+      throw new Error(
+        `Invalid composite primary key for ${model.name}: expected ${pkFields.length} components, got ${rawParts.length}.`,
+      );
+    }
+    return pkFields.map((f, i) => coerceSingleFieldValue(f, rawParts[i]));
+  }
+
   if (typeof rawId === "number") return rawId;
   const fields = getModelFields(model);
-  const pkField = fields.find((f) => f.isPrimaryKey);
-  const isIntegerPk = pkField?.type === "AutoField" ||
-    pkField?.type === "IntegerField";
+  const metaPk = fields.find((f) => f.isPrimaryKey);
+  const isIntegerPk = metaPk?.type === "AutoField" ||
+    metaPk?.type === "IntegerField";
   if (isIntegerPk && typeof rawId === "string") {
     const parsed = parseInt(rawId, 10);
     if (!Number.isNaN(parsed)) return parsed;
@@ -637,7 +796,7 @@ export class ModelAdmin implements ModelAdminBase {
   validateForm(
     data: Record<string, unknown>,
     _request?: Request,
-    _obj?: Model | null,
+    obj?: Model | null,
   ):
     | {
       valid: boolean;
@@ -649,6 +808,10 @@ export class ModelAdmin implements ModelAdminBase {
     }> {
     const errors: Record<string, string[]> = {};
     const fields = getModelFields(this.model);
+    const meta = getModelMeta(this.model);
+    const compositePkReadonly = obj != null && meta.isCompositePrimaryKey
+      ? new Set(meta.primaryKeyFields)
+      : null;
 
     // Respect explicit fieldsets / fields configuration when present
     let activeFieldNames: Set<string> | null = null;
@@ -663,7 +826,8 @@ export class ModelAdmin implements ModelAdminBase {
         !fieldInfo.isEditable ||
         fieldInfo.isAuto ||
         fieldInfo.isPrimaryKey ||
-        this.readonlyFields.includes(fieldInfo.name)
+        this.readonlyFields.includes(fieldInfo.name) ||
+        compositePkReadonly?.has(fieldInfo.name)
       ) {
         continue;
       }

@@ -654,12 +654,24 @@ export class PostgresBackend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
-    const pkCol = this.getPrimaryKeyColumn(instance);
+    const pkCols = this.getPrimaryKeyColumns(instance);
+    const isComposite = pkCols.length > 1;
     const data = this.prepareData(instance.toDB());
 
-    // Remove null PK to let PostgreSQL generate it
-    if (data[pkCol] === null || data[pkCol] === undefined) {
-      delete data[pkCol];
+    if (isComposite) {
+      if (pkCols.some((col) => data[col] === null || data[col] === undefined)) {
+        throw new Error(
+          `Cannot insert '${instance.constructor.name}': all composite primary key columns (${
+            pkCols.join(", ")
+          }) must be non-null.`,
+        );
+      }
+    } else {
+      // Remove null PK to let PostgreSQL generate it
+      const pkCol = pkCols[0];
+      if (data[pkCol] === null || data[pkCol] === undefined) {
+        delete data[pkCol];
+      }
     }
 
     const compiled = PostgresQueryBuilder.buildInsert(
@@ -683,23 +695,38 @@ export class PostgresBackend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
-    const pkCol = this.getPrimaryKeyColumn(instance);
+    const pkCols = this.getPrimaryKeyColumns(instance);
+    const isComposite = pkCols.length > 1;
     const data = this.prepareData(instance.toDB());
-    const id = data[pkCol];
 
-    if (id === null || id === undefined) {
-      throw new Error("Cannot update a record without an ID");
+    let id: unknown;
+    if (isComposite) {
+      const pkVals = pkCols.map((col) => data[col]);
+      if (pkVals.some((v) => v === null || v === undefined)) {
+        throw new Error(
+          "Cannot update a record without a complete primary key",
+        );
+      }
+      id = pkVals;
+      for (const col of pkCols) {
+        delete data[col];
+      }
+    } else {
+      id = data[pkCols[0]];
+      if (id === null || id === undefined) {
+        throw new Error("Cannot update a record without an ID");
+      }
+      delete data[pkCols[0]];
     }
 
-    // Remove PK from update data
-    delete data[pkCol];
+    if (Object.keys(data).length === 0) return;
 
     const compiled = PostgresQueryBuilder.buildUpdate(
       tableName,
       id,
       data,
       this._schema,
-      pkCol,
+      isComposite ? pkCols : pkCols[0],
     );
 
     if (this._debug) {
@@ -716,12 +743,25 @@ export class PostgresBackend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
-    const pkCol = this.getPrimaryKeyColumn(instance);
+    const pkCols = this.getPrimaryKeyColumns(instance);
+    const isComposite = pkCols.length > 1;
+    const pkColSet = new Set(pkCols);
     const fullData = this.prepareData(instance.toDB());
-    const id = fullData[pkCol];
 
-    if (id === null || id === undefined) {
-      throw new Error("Cannot update a record without an ID");
+    let id: unknown;
+    if (isComposite) {
+      const pkVals = pkCols.map((col) => fullData[col]);
+      if (pkVals.some((v) => v === null || v === undefined)) {
+        throw new Error(
+          "Cannot update a record without a complete primary key",
+        );
+      }
+      id = pkVals;
+    } else {
+      id = fullData[pkCols[0]];
+      if (id === null || id === undefined) {
+        throw new Error("Cannot update a record without an ID");
+      }
     }
 
     // Keep only the requested fields, mapping model field names to column names
@@ -729,9 +769,9 @@ export class PostgresBackend extends DatabaseBackend {
     const data: Record<string, unknown> = {};
     for (const fieldName of fields) {
       const colName = this.resolveFieldColumnName(instance, fieldName);
-      if (colName !== pkCol && colName in fullData) {
+      if (!pkColSet.has(colName) && colName in fullData) {
         data[colName] = fullData[colName];
-      } else if (fieldName !== pkCol && fieldName in fullData) {
+      } else if (!pkColSet.has(fieldName) && fieldName in fullData) {
         data[fieldName] = fullData[fieldName];
       }
     }
@@ -743,7 +783,7 @@ export class PostgresBackend extends DatabaseBackend {
       id,
       data,
       this._schema,
-      pkCol,
+      isComposite ? pkCols : pkCols[0],
     );
 
     if (this._debug) {
@@ -761,18 +801,23 @@ export class PostgresBackend extends DatabaseBackend {
     this.ensureConnected();
 
     const tableName = instance.getTableName();
-    const pkCol = this.getPrimaryKeyColumn(instance);
+    const pkCols = this.getPrimaryKeyColumns(instance);
+    const isComposite = pkCols.length > 1;
     const id = instance.pk;
 
     if (id === null || id === undefined) {
       throw new Error("Cannot delete a record without an ID");
     }
 
+    const preparedId = isComposite && Array.isArray(id)
+      ? id.map((v) => toPostgresValue(v))
+      : toPostgresValue(id);
+
     const compiled = PostgresQueryBuilder.buildDelete(
       tableName,
-      id,
+      preparedId,
       this._schema,
-      pkCol,
+      isComposite ? pkCols : pkCols[0],
     );
 
     if (this._debug) {
@@ -836,11 +881,25 @@ export class PostgresBackend extends DatabaseBackend {
 
       for (const instance of instances) {
         const tableName = instance.getTableName();
-        const pkCol = this.getPrimaryKeyColumn(instance);
+        const pkCols = this.getPrimaryKeyColumns(instance);
+        const isComposite = pkCols.length > 1;
         const data = this.prepareData(instance.toDB());
 
-        if (data[pkCol] === null || data[pkCol] === undefined) {
-          delete data[pkCol];
+        if (isComposite) {
+          if (
+            pkCols.some((col) => data[col] === null || data[col] === undefined)
+          ) {
+            throw new Error(
+              `Cannot bulkInsert '${instance.constructor.name}': all composite primary key columns (${
+                pkCols.join(", ")
+              }) must be non-null.`,
+            );
+          }
+        } else {
+          const pkCol = pkCols[0];
+          if (data[pkCol] === null || data[pkCol] === undefined) {
+            delete data[pkCol];
+          }
         }
 
         const compiled = PostgresQueryBuilder.buildInsert(
@@ -872,17 +931,24 @@ export class PostgresBackend extends DatabaseBackend {
 
       for (const instance of instances) {
         const tableName = instance.getTableName();
-        const pkCol = this.getPrimaryKeyColumn(instance);
+        const pkCols = this.getPrimaryKeyColumns(instance);
+        const isComposite = pkCols.length > 1;
+        const pkColSet = new Set(pkCols);
         const fullData = this.prepareData(instance.toDB());
-        const id = fullData[pkCol];
+        const id = isComposite
+          ? pkCols.map((col) => fullData[col])
+          : fullData[pkCols[0]];
+        const hasValidPk = isComposite
+          ? (id as unknown[]).every((v) => v !== null && v !== undefined)
+          : id !== null && id !== undefined;
 
-        if (id !== null && id !== undefined) {
+        if (hasValidPk) {
           const updateData: Record<string, unknown> = {};
           for (const fieldName of fields) {
             const colName = this.resolveFieldColumnName(instance, fieldName);
-            if (colName !== pkCol && colName in fullData) {
+            if (!pkColSet.has(colName) && colName in fullData) {
               updateData[colName] = fullData[colName];
-            } else if (fieldName !== pkCol && fieldName in fullData) {
+            } else if (!pkColSet.has(fieldName) && fieldName in fullData) {
               updateData[fieldName] = fullData[fieldName];
             }
           }
@@ -893,7 +959,7 @@ export class PostgresBackend extends DatabaseBackend {
             id,
             updateData,
             this._schema,
-            pkCol,
+            isComposite ? pkCols : pkCols[0],
           );
           await executor.query(compiled.sql!, compiled.params);
           count++;
@@ -1134,11 +1200,15 @@ export class PostgresBackend extends DatabaseBackend {
 
     const instance = new model();
     const tableName = instance.getTableName();
-    const pkCol = this.getPrimaryKeyColumn(instance);
+    const entries = this.resolvePrimaryKeyEntries(instance, id);
+    const whereClause = entries
+      .map((e, i) => `"${e.column}" = $${i + 1}`)
+      .join(" AND ");
+    const params = entries.map((e) => toPostgresValue(e.value));
 
     const result = await this._getQueryExecutor().query(
-      `SELECT * FROM "${this._schema}"."${tableName}" WHERE "${pkCol}" = $1`,
-      [id],
+      `SELECT * FROM "${this._schema}"."${tableName}" WHERE ${whereClause}`,
+      params,
     );
 
     if (result.rows.length === 0) {
@@ -1159,11 +1229,15 @@ export class PostgresBackend extends DatabaseBackend {
 
     const instance = new model();
     const tableName = instance.getTableName();
-    const pkCol = this.getPrimaryKeyColumn(instance);
+    const entries = this.resolvePrimaryKeyEntries(instance, id);
+    const whereClause = entries
+      .map((e, i) => `"${e.column}" = $${i + 1}`)
+      .join(" AND ");
+    const params = entries.map((e) => toPostgresValue(e.value));
 
     const result = await this._getQueryExecutor().query(
-      `SELECT EXISTS (SELECT 1 FROM "${this._schema}"."${tableName}" WHERE "${pkCol}" = $1)`,
-      [id],
+      `SELECT EXISTS (SELECT 1 FROM "${this._schema}"."${tableName}" WHERE ${whereClause})`,
+      params,
     );
 
     return result.rows[0]?.exists === true;

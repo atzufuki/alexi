@@ -4,6 +4,7 @@
  */
 
 import { Field } from "../fields/field.ts";
+import { CompositePrimaryKey } from "../fields/composite_pk.ts";
 import {
   AutoField,
   DateField,
@@ -788,11 +789,17 @@ export abstract class Model {
   }
 
   /**
-   * Get the primary key field
+   * Get the primary key field (either a single PK field or a
+   * {@link CompositePrimaryKey} virtual field).
    */
   getPrimaryKeyField(): Field<unknown> | null {
     this._ensureFieldsInitialized();
     const fields = this.getFields();
+    for (const field of Object.values(fields)) {
+      if (field instanceof CompositePrimaryKey) {
+        return field as unknown as Field<unknown>;
+      }
+    }
     for (const field of Object.values(fields)) {
       if (field.options.primaryKey) {
         return field;
@@ -802,24 +809,134 @@ export abstract class Model {
   }
 
   /**
-   * Get the primary key value
+   * Return the concrete column {@link Field} instances that make up this
+   * model's primary key.
+   *
+   * - Single-PK models return a 1-element array `[pkField]`.
+   * - Composite-PK models return the constituent fields in declared order.
+   * - Models with no primary key field return `[]`.
+   */
+  getPrimaryKeyFields(): Field<unknown>[] {
+    this._ensureFieldsInitialized();
+    const pkField = this.getPrimaryKeyField();
+    if (!pkField) {
+      return [];
+    }
+    if (pkField instanceof CompositePrimaryKey) {
+      const fields = this.getFields();
+      return pkField.fields.map((name) => {
+        const constituent = fields[name];
+        if (!constituent) {
+          throw new Error(
+            `CompositePrimaryKey on '${this.constructor.name}' references nonexistent field '${name}'.`,
+          );
+        }
+        return constituent;
+      });
+    }
+    return [pkField];
+  }
+
+  /**
+   * Return whether this model uses a {@link CompositePrimaryKey}.
+   */
+  hasCompositePrimaryKey(): boolean {
+    return this.getPrimaryKeyField() instanceof CompositePrimaryKey;
+  }
+
+  /**
+   * Read the raw values of all primary key constituent fields in declared order
+   * (including `null` for unset components).
+   */
+  getPrimaryKeyValues(): unknown[] {
+    const pkFields = this.getPrimaryKeyFields();
+    return pkFields.map((field) =>
+      field instanceof ForeignKey ? field.id : field.get()
+    );
+  }
+
+  /**
+   * Return whether this instance has a complete (non-null) primary key.
+   *
+   * For composite primary keys, every constituent field must be non-null and
+   * non-undefined (matching Django 5.2's `Model._is_pk_set()`).
+   */
+  isPkSet(): boolean {
+    const pkFields = this.getPrimaryKeyFields();
+    if (pkFields.length === 0) {
+      return false;
+    }
+    return this.getPrimaryKeyValues().every(
+      (v) => v !== null && v !== undefined,
+    );
+  }
+
+  /**
+   * Get the primary key value.
+   *
+   * - Single-PK models return the scalar primary key value (or `null`).
+   * - Composite-PK models return a tuple `[v1, v2, ...]` when all constituent
+   *   fields are set, or `null` if any component is unset.
    */
   get pk(): unknown {
     this._ensureFieldsInitialized();
     const pkField = this.getPrimaryKeyField();
-    return pkField?.get() ?? null;
+    if (!pkField) {
+      return null;
+    }
+    if (pkField instanceof CompositePrimaryKey) {
+      const values = this.getPrimaryKeyValues();
+      if (values.some((v) => v === null || v === undefined)) {
+        return null;
+      }
+      return values;
+    }
+    return (pkField instanceof ForeignKey ? pkField.id : pkField.get()) ?? null;
   }
 
   /**
-   * Set the primary key value
+   * Set the primary key value.
+   *
+   * For composite-PK models, accepts either `null` (clears all constituent
+   * fields) or an array/tuple matching the number of constituent fields.
    */
   set pk(value: unknown) {
     this._ensureFieldsInitialized();
     const pkField = this.getPrimaryKeyField();
-    if (pkField) {
-      pkField.set(value as never);
-      this._data[pkField.name] = value;
+    if (!pkField) {
+      return;
     }
+    if (pkField instanceof CompositePrimaryKey) {
+      const pkFields = this.getPrimaryKeyFields();
+      if (value === null || value === undefined) {
+        for (const f of pkFields) {
+          f.set(null as never);
+          this._data[f.name] = null;
+        }
+        return;
+      }
+      if (!Array.isArray(value) || value.length !== pkFields.length) {
+        throw new Error(
+          `Composite primary key for ${this.constructor.name} expects an array of ${pkFields.length} values (${
+            pkField.fields.join(", ")
+          }), got ${
+            Array.isArray(value)
+              ? `array of length ${value.length}`
+              : typeof value
+          }.`,
+        );
+      }
+      for (let i = 0; i < pkFields.length; i++) {
+        const f = pkFields[i];
+        f.set(value[i] as never);
+        this._data[f.name] = f instanceof ForeignKey ? f.id : f.get();
+      }
+      return;
+    }
+    pkField.set(value as never);
+    this._data[pkField.name] = pkField instanceof ForeignKey
+      ? pkField.id
+      : pkField.get();
   }
 
   /**
@@ -1034,14 +1151,90 @@ export abstract class Model {
     const ModelClass = this.constructor as new () => Model;
     const fields = this.getColumnFields();
     const pkField = this.getPrimaryKeyField();
-    const pkCol = pkField?.getColumnName() ?? "id";
+    const pkFields = this.getPrimaryKeyFields();
+    const isCompositePk = pkField instanceof CompositePrimaryKey;
+    const pkCol = !isCompositePk ? (pkField?.getColumnName() ?? "id") : null;
     const ownPk = this.pk;
-    const hasOwnPk = this._persisted && ownPk !== null && ownPk !== undefined;
+    const hasOwnPk = this._persisted && this.isPkSet();
+
+    const buildSelfExclude = () => {
+      if (!hasOwnPk) {
+        return { extraFilters: [], extraQFilters: [] };
+      }
+      if (isCompositePk && Array.isArray(ownPk)) {
+        return {
+          extraFilters: [],
+          extraQFilters: [
+            {
+              conditions: pkFields.map((f, i) => ({
+                field: f.getColumnName(),
+                lookup: "exact" as const,
+                value: ownPk[i],
+                negated: false,
+              })),
+              connector: "AND" as const,
+              negated: true,
+              children: [],
+            },
+          ],
+        };
+      }
+      return {
+        extraFilters: [
+          {
+            field: pkCol!,
+            lookup: "exact" as const,
+            value: ownPk,
+            negated: true,
+          },
+        ],
+        extraQFilters: [],
+      };
+    };
 
     const addError = (key: string, msg: string) => {
       if (!errors[key]) errors[key] = [];
       errors[key].push(msg);
     };
+
+    // 0. Composite primary key uniqueness check on unsaved instances
+    if (
+      isCompositePk &&
+      !this._persisted &&
+      this.isPkSet() &&
+      Array.isArray(ownPk) &&
+      !pkField.fields.some((f) => excludeSet.has(f))
+    ) {
+      const pkFilters = pkFields.map((f, i) => ({
+        field: f.getColumnName(),
+        lookup: "exact" as const,
+        value: ownPk[i],
+        negated: false,
+      }));
+      const existingCount = await backend.count({
+        model: ModelClass,
+        filters: pkFilters,
+        qFilters: [],
+        ordering: [],
+        selectFields: [],
+        deferFields: [],
+        selectRelated: [],
+        prefetchRelated: [],
+        annotations: {},
+        distinctFields: [],
+        limit: 1,
+        offset: null,
+        reversed: false,
+      });
+      if (existingCount > 0) {
+        addError(
+          "__all__",
+          `${this.constructor.name} with this ${
+            pkField.fields.join(" and ")
+          } already exists.`,
+        );
+      }
+    }
 
     // 1. Single-field `unique: true` checks
     for (const [key, field] of Object.entries(fields)) {
@@ -1052,6 +1245,7 @@ export abstract class Model {
       const rawVal = field instanceof ForeignKey ? field.id : field.get();
       if (rawVal === null || rawVal === undefined) continue;
 
+      const { extraFilters, extraQFilters } = buildSelfExclude();
       const filters = [
         {
           field: colName,
@@ -1059,20 +1253,13 @@ export abstract class Model {
           value: rawVal,
           negated: false,
         },
+        ...extraFilters,
       ];
-      if (hasOwnPk) {
-        filters.push({
-          field: pkCol,
-          lookup: "exact" as const,
-          value: ownPk,
-          negated: true,
-        });
-      }
 
       const existingCount = await backend.count({
         model: ModelClass,
         filters,
-        qFilters: [],
+        qFilters: extraQFilters,
         ordering: [],
         selectFields: [],
         deferFields: [],
@@ -1130,19 +1317,13 @@ export abstract class Model {
 
         if (skipTuple || filters.length === 0) continue;
 
-        if (hasOwnPk) {
-          filters.push({
-            field: pkCol,
-            lookup: "exact",
-            value: ownPk,
-            negated: true,
-          });
-        }
+        const { extraFilters, extraQFilters } = buildSelfExclude();
+        filters.push(...extraFilters);
 
         const existingCount = await backend.count({
           model: ModelClass,
           filters,
-          qFilters: [],
+          qFilters: extraQFilters,
           ordering: [],
           selectFields: [],
           deferFields: [],
@@ -1268,10 +1449,19 @@ export abstract class Model {
     const instance = new this();
 
     for (const [key, value] of Object.entries(data)) {
+      if (key === "pk") {
+        instance.pk = value;
+        for (const f of instance.getPrimaryKeyFields()) {
+          (instance as Model)._dirty.add(f.name);
+        }
+        continue;
+      }
       const field = (instance as Record<string, unknown>)[key];
       if (field instanceof Field) {
         field.set(value as never);
-        (instance as Model)._data[key] = value;
+        (instance as Model)._data[key] = field instanceof ForeignKey
+          ? field.id
+          : value;
         (instance as Model)._dirty.add(key);
       }
     }
@@ -1287,13 +1477,14 @@ export abstract class Model {
     const Constructor = this.constructor as new () => this;
     const instance = new Constructor();
 
-    const fields = this.getFields();
+    const fields = this.getColumnFields();
     for (const [key, field] of Object.entries(fields)) {
       const clonedField = (instance as Record<string, unknown>)[key] as Field<
         unknown
       >;
-      clonedField.set(field.get());
-      (instance as Model)._data[key] = field.get();
+      const val = field instanceof ForeignKey ? field.id : field.get();
+      clonedField.set(val);
+      (instance as Model)._data[key] = val;
     }
 
     return instance;
@@ -1312,7 +1503,7 @@ export abstract class Model {
 
     for (const [key, field] of Object.entries(fields)) {
       if (field.contributesToColumns()) {
-        obj[key] = field.get();
+        obj[key] = field instanceof ForeignKey ? field.id : field.get();
       }
     }
 
@@ -1326,7 +1517,10 @@ export abstract class Model {
     this._ensureFieldsInitialized();
     const name = this.constructor.name;
     const pk = this.pk;
-    return `<${name}: ${pk ?? "unsaved"}>`;
+    const pkLabel = Array.isArray(pk)
+      ? `(${pk.join(", ")})`
+      : String(pk ?? "unsaved");
+    return `<${name}: ${pkLabel}>`;
   }
 
   /**
@@ -1395,8 +1589,15 @@ export abstract class Model {
     const usingName = typeof options?.using === "string"
       ? options.using
       : undefined;
-    const pk = this.pk;
-    const hasPk = pk !== null && pk !== undefined;
+    const pkField = this.getPrimaryKeyField();
+    const hasPk = this.isPkSet();
+    if (pkField instanceof CompositePrimaryKey && !hasPk) {
+      throw new Error(
+        `Cannot save ${this.constructor.name}: all composite primary key fields (${
+          pkField.fields.join(", ")
+        }) must be non-null.`,
+      );
+    }
     const isCreate = forceInsert ||
       (!forceUpdate && !hasUpdateFields && (!this._persisted || !hasPk));
 
@@ -1473,8 +1674,7 @@ export abstract class Model {
 
     this._ensureFieldsInitialized();
 
-    const pk = this.pk;
-    if (pk === null || pk === undefined) {
+    if (!this.isPkSet()) {
       throw new Error("Cannot delete an instance without a primary key");
     }
 
@@ -1617,7 +1817,7 @@ export abstract class Model {
     this._ensureFieldsInitialized();
 
     const pk = this.pk;
-    if (pk === null || pk === undefined) {
+    if (!this.isPkSet()) {
       throw new Error("Cannot refresh an instance without a primary key");
     }
 
@@ -1629,12 +1829,24 @@ export abstract class Model {
     const data = await backend.getById(ModelClass, pk);
 
     if (!data) {
-      throw new Error(`${this.constructor.name} with pk=${pk} does not exist`);
+      const pkLabel = Array.isArray(pk) ? `(${pk.join(", ")})` : String(pk);
+      throw new Error(
+        `${this.constructor.name} with pk=${pkLabel} does not exist`,
+      );
     }
 
     this._backend = unwrapTransactionBackend(backend);
     this.fromDB(data);
     this.clearDirty();
     return this;
+  }
+
+  /**
+   * Reload this model's field values from the database.
+   *
+   * Django-aligned alias for {@link refresh} (`Model.refresh_from_db()`).
+   */
+  async refreshFromDb(options?: ModelOperationOptions): Promise<this> {
+    return await this.refresh(options);
   }
 }
