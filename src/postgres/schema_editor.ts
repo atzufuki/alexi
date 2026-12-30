@@ -17,10 +17,12 @@ import {
   ModelRegistry,
 } from "@alexi/core/db";
 import type { SchemaEditor } from "@alexi/core/db";
-import type {
-  CreateIndexOptions,
-  IBackendSchemaEditor,
-  SQLStatement,
+import {
+  type CreateIndexOptions,
+  defaultIndexName,
+  type IBackendSchemaEditor,
+  parseIndexField,
+  type SQLStatement,
 } from "@alexi/core/db/migrations";
 import { FIELD_TYPE_MAP } from "./types.ts";
 
@@ -480,7 +482,11 @@ export class PostgresSchemaEditor
     if (meta.indexes && meta.indexes.length > 0) {
       for (const idx of meta.indexes) {
         if (!idx.fields || idx.fields.length === 0) continue;
-        const cols = idx.fields.map((f) => this.resolveColumnName(instance, f));
+        const cols = idx.fields.map((f) => {
+          const { name, descending } = parseIndexField(f);
+          const col = this.resolveColumnName(instance, name);
+          return descending ? `-${col}` : col;
+        });
         await this.createIndex(tableName, cols, {
           name: idx.name,
           unique: idx.unique,
@@ -786,9 +792,14 @@ export class PostgresSchemaEditor
     const tableName = typeof modelOrTable === "string"
       ? modelOrTable
       : modelOrTable.getTableName();
-    const indexName = options?.name ?? `idx_${tableName}_${columns.join("_")}`;
+    const indexName = options?.name ?? defaultIndexName(tableName, columns);
     const unique = options?.unique ? "UNIQUE " : "";
-    const columnList = columns.map((c) => this.quote(c)).join(", ");
+    const columnList = columns
+      .map((c) => {
+        const { name, descending } = parseIndexField(c);
+        return descending ? `${this.quote(name)} DESC` : this.quote(name);
+      })
+      .join(", ");
 
     let sql = `CREATE ${unique}INDEX IF NOT EXISTS ${
       this.quote(indexName)

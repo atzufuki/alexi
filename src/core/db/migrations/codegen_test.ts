@@ -770,3 +770,135 @@ Deno.test("codegen: alter_unique_together emits fieldColumns for removed Foreign
 
   await assertDenoCheckPasses(code, "0002_replace_fk_in_unique_together");
 });
+
+Deno.test("codegen: descending index direction change detects diff, drops before creating, and passes deno check", async () => {
+  class EntryV1 extends Model {
+    static override meta: ModelMeta = {
+      dbTable: "entries",
+      indexes: [
+        { fields: ["created_at"] },
+        { fields: ["account", "document_date"], name: "idx_entries_acct_date" },
+      ],
+    };
+    id = new AutoField({ primaryKey: true });
+    account = new CharField({ maxLength: 64 });
+    created_at = new DateTimeField();
+    document_date = new DateField();
+  }
+  Object.defineProperty(EntryV1, "name", { value: "Entry" });
+
+  class EntryV2 extends Model {
+    static override meta: ModelMeta = {
+      dbTable: "entries",
+      indexes: [
+        { fields: ["-created_at"] },
+        {
+          fields: ["account", "-document_date"],
+          name: "idx_entries_acct_date",
+        },
+      ],
+    };
+    id = new AutoField({ primaryKey: true });
+    account = new CharField({ maxLength: 64 });
+    created_at = new DateTimeField();
+    document_date = new DateField();
+  }
+  Object.defineProperty(EntryV2, "name", { value: "Entry" });
+
+  const fromState = ProjectState.fromModels(new Map([["ledger", [EntryV1]]]));
+  const toState = ProjectState.fromModels(new Map([["ledger", [EntryV2]]]));
+  const comparator = new StateComparator({ detectRenames: false });
+
+  // Forward change: ASC -> DESC
+  const changes = comparator.compare(fromState, toState);
+  assertEquals(changes.length, 4);
+
+  const code = generateMigrationFile({
+    appLabel: "ledger",
+    migrationName: "0002_desc_indexes",
+    dependencies: ["0001_initial"],
+    changes,
+    fromState,
+    toState,
+    createdAt: "2026-01-07T00:00:00.000Z",
+  });
+
+  // Auto-named index updates from idx_entries_created_at -> idx_entries_created_at_desc
+  assertStringIncludes(
+    code,
+    'await schema.dropIndex(Entry, "idx_entries_created_at");',
+  );
+  assertStringIncludes(
+    code,
+    'await schema.createIndex(Entry, ["-created_at"], { name: "idx_entries_created_at_desc" });',
+  );
+  // Same-name index replacement drops BEFORE re-creating
+  const dropAcctPos = code.indexOf(
+    'await schema.dropIndex(Entry, "idx_entries_acct_date");',
+  );
+  const createAcctPos = code.indexOf(
+    'await schema.createIndex(Entry, ["account", "-document_date"], { name: "idx_entries_acct_date" });',
+  );
+  assertEquals(dropAcctPos !== -1 && createAcctPos !== -1, true);
+  assertEquals(dropAcctPos < createAcctPos, true);
+
+  // Reverse change: DESC -> ASC is also detected (never a no-op)
+  const reverseChanges = comparator.compare(toState, fromState);
+  assertEquals(reverseChanges.length, 4);
+
+  // Identical descending state produces no diff
+  assertEquals(comparator.compare(toState, toState).length, 0);
+
+  // Column order change on mixed-direction index is detected
+  class EntryReordered extends Model {
+    static override meta: ModelMeta = {
+      dbTable: "entries",
+      indexes: [
+        { fields: ["-created_at"] },
+        {
+          fields: ["-document_date", "account"],
+          name: "idx_entries_acct_date",
+        },
+      ],
+    };
+    id = new AutoField({ primaryKey: true });
+    account = new CharField({ maxLength: 64 });
+    created_at = new DateTimeField();
+    document_date = new DateField();
+  }
+  Object.defineProperty(EntryReordered, "name", { value: "Entry" });
+  const reorderedState = ProjectState.fromModels(
+    new Map([["ledger", [EntryReordered]]]),
+  );
+  assertEquals(comparator.compare(toState, reorderedState).length, 2);
+
+  await assertDenoCheckPasses(code, "0002_desc_indexes");
+});
+
+Deno.test("codegen: create_model preserves descending index fields in static override meta", () => {
+  class Event extends Model {
+    static override meta: ModelMeta = {
+      dbTable: "events",
+      indexes: [{ fields: ["tenant", "-occurred_at"] }],
+    };
+    id = new AutoField({ primaryKey: true });
+    tenant = new CharField({ maxLength: 64 });
+    occurred_at = new DateTimeField();
+  }
+
+  const toState = ProjectState.fromModels(new Map([["audit", [Event]]]));
+  const comparator = new StateComparator({ detectRenames: false });
+  const changes = comparator.compare(ProjectState.empty(), toState);
+
+  const code = generateMigrationFile({
+    appLabel: "audit",
+    migrationName: "0001_initial",
+    dependencies: [],
+    changes,
+    fromState: ProjectState.empty(),
+    toState,
+    createdAt: "2026-01-07T00:00:00.000Z",
+  });
+
+  assertStringIncludes(code, 'fields: ["tenant", "-occurred_at"]');
+});

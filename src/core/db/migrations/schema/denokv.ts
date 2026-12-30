@@ -12,10 +12,11 @@
 import type { Model } from "../../models/model.ts";
 import type { Field } from "../../fields/field.ts";
 import type { SchemaEditor } from "../../backends/backend.ts";
-import type {
-  CreateIndexOptions,
-  IBackendSchemaEditor,
-  SQLStatement,
+import {
+  type CreateIndexOptions,
+  defaultIndexName,
+  type IBackendSchemaEditor,
+  type SQLStatement,
 } from "../schema_editor.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -338,7 +339,7 @@ export class DenoKVMigrationSchemaEditor
     const tableName = typeof modelOrTable === "string"
       ? modelOrTable
       : modelOrTable.getTableName();
-    const indexName = options?.name ?? `idx_${tableName}_${columns.join("_")}`;
+    const indexName = options?.name ?? defaultIndexName(tableName, columns);
 
     this._log(
       `CREATE INDEX ${indexName} ON ${tableName}(${columns.join(", ")})`,

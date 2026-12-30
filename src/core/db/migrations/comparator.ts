@@ -8,6 +8,7 @@
  */
 
 import { FieldState, ModelState, ProjectState } from "./state.ts";
+import { defaultIndexName } from "./schema_editor.ts";
 
 // ============================================================================
 // Change Types
@@ -468,7 +469,7 @@ export class StateComparator {
           appLabel,
           modelName,
           indexName: index.name ??
-            `idx_${toModel.dbTable}_${index.fields.join("_")}`,
+            defaultIndexName(toModel.dbTable, index.fields),
           fields: index.fields,
           unique: index.unique ?? false,
         });
@@ -484,7 +485,7 @@ export class StateComparator {
           appLabel,
           modelName,
           indexName: index.name ??
-            `idx_${fromModel.dbTable}_${index.fields.join("_")}`,
+            defaultIndexName(fromModel.dbTable, index.fields),
           fields: index.fields,
         });
       }
@@ -494,10 +495,10 @@ export class StateComparator {
   }
 
   /**
-   * Create a unique key for an index
+   * Create a unique key for an index preserving column order and direction
    */
   private indexKey(index: { fields: string[]; unique?: boolean }): string {
-    return `${[...index.fields].sort().join(",")}:${index.unique ?? false}`;
+    return `${index.fields.join(",")}:${index.unique ?? false}`;
   }
 
   /**

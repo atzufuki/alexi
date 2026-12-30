@@ -117,6 +117,36 @@ export interface AlterUniqueTogetherOptions {
 }
 
 /**
+ * Parse a Django-style index field entry (`"created_at"` or `"-created_at"`).
+ */
+export function parseIndexField(
+  field: string,
+): { name: string; descending: boolean } {
+  if (field.startsWith("-")) {
+    return { name: field.slice(1), descending: true };
+  }
+  return { name: field, descending: false };
+}
+
+/**
+ * Build the default auto-generated index name for a table and index fields.
+ *
+ * Strips any leading `"-"` descending prefix and appends `_desc` for
+ * descending columns so identifiers stay valid and distinct from ascending
+ * indexes on the same column (e.g., `["-created_at"]` → `idx_posts_created_at_desc`).
+ */
+export function defaultIndexName(
+  tableName: string,
+  fields: string[],
+): string {
+  const parts = fields.map((f) => {
+    const { name, descending } = parseIndexField(f);
+    return descending ? `${name}_desc` : name;
+  });
+  return `idx_${tableName}_${parts.join("_")}`;
+}
+
+/**
  * Options for creating an index
  */
 export interface CreateIndexOptions {
@@ -880,7 +910,7 @@ export class MigrationSchemaEditor {
 
     // Resolve the index name the same way the backend would
     const resolvedIndexName = options?.name ??
-      `idx_${tableName}_${fields.join("_")}`;
+      defaultIndexName(tableName, fields);
     this._operationLog.push({
       type: "createIndex",
       model,

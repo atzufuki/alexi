@@ -93,7 +93,12 @@ export interface SchemaEditor {
   addField(model: typeof Model, fieldName: string): Promise<void>;
   /** Remove a field from a model's table */
   removeField(model: typeof Model, fieldName: string): Promise<void>;
-  /** Create an index on a model or table */
+  /**
+   * Create an index on a model or table.
+   *
+   * Prefix a field/column name with `"-"` for a descending index column
+   * (e.g., `["account", "-document_date"]`).
+   */
   createIndex(
     modelOrTable: typeof Model | string,
     fields: string[],
